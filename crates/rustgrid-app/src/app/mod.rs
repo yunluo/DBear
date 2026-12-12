@@ -10,12 +10,12 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Corners,
     CursorStyle, DismissEvent, DispatchPhase, Div, DragMoveEvent, Entity, ExternalPaths,
     FocusHandle, FontWeight, HighlightStyle, ImageSource, KeyBinding, KeyDownEvent, Keystroke,
-    ListHorizontalSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta, ScrollEvent,
-    ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription, Svg,
-    TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle, WindowId,
-    WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size, svg,
-    uniform_list,
+    ListHorizontalSizingBehavior, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta,
+    ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription,
+    Svg, TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba,
+    size, svg, uniform_list,
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
@@ -56,7 +56,8 @@ use crate::theme::{ConnectionColor, Theme};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::calendar::CalendarState;
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{AppMenuBar, PopupMenu, PopupMenuItem};
+use gpui_kit::component::GlobalState;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
@@ -162,6 +163,11 @@ gpui::actions!(
         RefreshPage
     ]
 );
+
+// Top menu-bar commands (the DBeaver-style menu under the titlebar). They dispatch at app level
+// like the workspace commands, so they fire wherever the focus is; the menu bar itself only
+// displays them. FormatSql is dispatched at view level instead — its handler needs the window.
+gpui::actions!(menubar, [NewConnection, DisconnectAll, OpenSettings, OpenAbout, FormatSql]);
 
 /// The keymap's marker for a workspace-wide command: bound with no key context, so it fires
 /// whatever has focus (or nothing), and handled at app level (`AppView::new`).
@@ -2511,6 +2517,10 @@ pub struct AppView {
     session_signature_saved: u64,
     session_save_pending: bool,
     runtime: Arc<Runtime>,
+    /// The DBeaver-style menu bar rendered under the titlebar. Its items are gpui actions read
+    /// from `set_menus`; the handlers live in `AppView::new` (app level) and in the root
+    /// `on_action` (view level, for the ones needing the window).
+    menu_bar: Entity<AppMenuBar>,
     connections: Vec<ConnectionNode>,
     grids: Vec<Entity<GridView>>,
     designs: Vec<Entity<design::TableDesignView>>,
@@ -3561,9 +3571,30 @@ impl AppView {
             (**cx).on_action(move |_: &PrevTab, cx: &mut App| {
                 let _ = weak.update(cx, |view, cx| view.cycle_tab(-1, cx));
             });
+            // Menu-bar commands. They reuse the toolbar/tree behaviors: 新建连接 opens the same
+            // engine dropdown as the toolbar button, 断开所有 disconnects every live connection,
+            // 选项/关于 open the Options window (关于 directly on its page).
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &NewConnection, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.start_new_connection(cx));
+            });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &DisconnectAll, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.disconnect_all_connections(cx));
+            });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &OpenSettings, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.open_options(cx));
+            });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &OpenAbout, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.open_about(cx));
+            });
         }
         let app = cx.weak_entity();
         let app_entity = cx.entity();
+        // The menu bar reads the app's menus (`set_menus`) and only needs the App-level cx.
+        let menu_bar = AppMenuBar::new(&mut **cx);
         let tree_pane = cx.new(|cx| TreePane::new(app.clone(), cx));
         let sidebar_host = cx.new(|cx| SidebarHost::new(app.clone(), &app_entity, cx));
         let info_pane = cx.new(|cx| InfoPane::new(app.clone(), &app_entity, &tree_pane, cx));
@@ -3587,6 +3618,7 @@ impl AppView {
             session_signature_saved: 0,
             session_save_pending: false,
             runtime,
+            menu_bar,
             connections,
             grids: Vec::new(),
             designs: Vec::new(),
@@ -4148,6 +4180,10 @@ impl AppView {
         }
         self.language = language;
         rust_i18n::set_locale(language.locale());
+        // The menu bar bakes its labels at `set_menus` time, so it follows the locale like the
+        // rest of the baked text above.
+        install_app_menus(&mut **cx);
+        self.menu_bar.update(cx, |bar, cx| bar.reload(cx));
         // The newer release's notes are fetched in the UI language (see `changelog`), so an
         // available release's notes have to be re-read in the new one.
         self.refresh_update_notes(cx);
@@ -4155,6 +4191,39 @@ impl AppView {
         self.persist_settings();
         self.notify_object_pane(cx);
         cx.notify();
+    }
+
+    /// The menu bar's 新建连接: the same engine dropdown as the toolbar button (its engine menu
+    /// anchors under the toolbar's first button, which is where the menu appears from either
+    /// entry point).
+    pub(super) fn start_new_connection(&mut self, cx: &mut Context<'_, Self>) {
+        self.connect_menu_open = true;
+        self.theme_menu_open = false;
+        self.import_submenu = false;
+        // A menu- or toolbar-initiated New Connection is never filed under a group.
+        self.connect_menu_group = None;
+        self.pending_group = None;
+        cx.notify();
+    }
+
+    /// The menu bar's 断开所有连接: disconnect every live connection, like selecting the whole
+    /// tree and pressing 断开.
+    pub(super) fn disconnect_all_connections(&mut self, cx: &mut Context<'_, Self>) {
+        let indexes: Vec<usize> = self
+            .connections
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| matches!(node.status, ConnectionStatus::Connected(_)))
+            .map(|(index, _)| index)
+            .collect();
+        if !indexes.is_empty() {
+            self.disconnect_many(indexes, cx);
+        }
+    }
+
+    /// The menu bar's 关于: open the Options window directly on its About page.
+    pub(super) fn open_about(&mut self, cx: &mut Context<'_, Self>) {
+        self.open_options_at(OptionsSection::About, "", cx);
     }
 
     /// Re-translate the search fields' baked-in placeholders after a language change. Most
@@ -5418,6 +5487,51 @@ fn vscode_style(color: u32) -> gpui_kit::component::highlighter::ThemeStyle {
 /// editor highlight theme. The wrapped SQL editor (gpui-kit's `Editor`) takes these from the global
 /// `highlight_theme`. The SQL syntax colors are intentionally left at gpui-kit's default palette so
 /// the editor matches the table info pane's DDL view, which renders with that same palette.
+/// The DBeaver-style top menu bar's menus (数据库 / 编辑 / 查询 / 窗口 / 帮助). Labels resolve
+/// through `t!` at build time, so a language change rebuilds (see `set_language`) and reloads
+/// the bar's entities. Every item dispatches an existing action; the handlers live at app level
+/// in `AppView::new` and at view level on the root div (`FormatSql`).
+fn app_menus() -> Vec<Menu> {
+    vec![
+        Menu::new(t!("menu.database")).items([
+            MenuItem::action(t!("main.new_connection"), NewConnection),
+            MenuItem::action(t!("menu.disconnect_all"), DisconnectAll),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.refresh"), RefreshPage),
+        ]),
+        Menu::new(t!("menu.edit")).items([
+            MenuItem::action(t!("menu.format_sql"), FormatSql),
+            MenuItem::action(t!("query.run_selected"), RunSelectedQuery),
+        ]),
+        Menu::new(t!("menu.query")).items([
+            MenuItem::action(t!("main.new_query"), NewQueryTab),
+            MenuItem::action(t!("query.run"), RunQuery),
+            MenuItem::action(t!("query.save"), SaveQuery),
+        ]),
+        Menu::new(t!("menu.window")).items([
+            MenuItem::action(t!("tab.close"), CloseActiveTab),
+            MenuItem::action(t!("tab.close_other"), CloseOtherTabs),
+            MenuItem::action(t!("tab.close_all"), CloseAllTabs),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.next_tab"), NextTab),
+            MenuItem::action(t!("menu.prev_tab"), PrevTab),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.options"), OpenSettings),
+        ]),
+        Menu::new(t!("menu.help")).items([MenuItem::action(t!("menu.about"), OpenAbout)]),
+    ]
+}
+
+/// Install the menu bar's menus into both stores that read them: gpui's platform state (native
+/// integration) and gpui-kit's `GlobalState`, which the `AppMenuBar` actually renders from —
+/// `cx.set_menus` never touches the latter.
+pub(crate) fn install_app_menus(cx: &mut App) {
+    cx.set_menus(app_menus());
+    GlobalState::init(cx);
+    let owned = app_menus().into_iter().map(|menu| menu.owned()).collect();
+    GlobalState::global_mut(cx).set_app_menus(owned);
+}
+
 fn install_editor_highlight_theme(theme: Theme, cx: &mut App) {
     use gpui::Hsla;
     use gpui_kit::component::ThemeMode;
@@ -5812,7 +5926,23 @@ impl Render for AppView {
                     }
                 }),
             )
+            // Menu-bar actions that need the window (格式化 SQL re-focuses the editor) dispatch at
+            // view level; the rest are handled at app level in `AppView::new` so they work from
+            // any focus.
+            .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
+                this.format_query(window, cx);
+            }))
+            // The titlebar must stay the root's first child — it owns the top drag/inset area of
+            // the kit's client-side frame; the menu bar renders under it, DBeaver-style. The bar
+            // itself renders `size_full`, so it is clamped to a fixed menu-strip height here —
+            // otherwise its full-size div would swallow the whole column's layout.
             .child(self.render_titlebar(cx))
+            .child(
+                div()
+                    .h(px(28.0))
+                    .overflow_hidden()
+                    .child(self.menu_bar.clone()),
+            )
             .child(self.render_main_toolbar(cx))
             .child(body)
             .child(self.render_status_bar(window_radii, cx));
