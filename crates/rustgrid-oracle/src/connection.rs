@@ -348,6 +348,7 @@ impl Connection for OracleConnection {
                         ObjectKind::Table
                     },
                     updatable: false,
+                    ..Default::default()
                 });
             }
             Ok(tables)

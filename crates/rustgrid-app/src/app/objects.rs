@@ -1427,6 +1427,8 @@ impl AppView {
             .iter()
             .filter(|table| {
                 matches!(table.kind, rustgrid_core::ObjectKind::View) == want_view
+                    // Partitions nest under their parent, so they are not counted here either.
+                    && table.partition_of.is_none()
                     && in_schema(&table.name)
             })
             .count()
@@ -1641,6 +1643,9 @@ impl ObjectPane {
                     .iter()
                     .filter(|table| {
                         matches!(table.kind, rustgrid_core::ObjectKind::View) == want_view
+                            // A partition nests under its parent in the navigator, never in the
+                            // flat object list.
+                            && table.partition_of.is_none()
                             && schema
                                 .as_deref()
                                 .is_none_or(|scope| schema_of(&table.name) == Some(scope))

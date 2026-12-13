@@ -236,6 +236,7 @@ impl Connection for SqliteConnection {
                 },
                 // SQLite has no cheap "is updatable" flag; the designer reports it as false.
                 updatable: false,
+                ..Default::default()
             });
         }
         Ok(tables)

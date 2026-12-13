@@ -408,6 +408,7 @@ impl Connection for SqlServerConnection {
                 name,
                 kind,
                 updatable: kind == ObjectKind::View && updatable,
+                ..Default::default()
             });
         }
         Ok(tables)

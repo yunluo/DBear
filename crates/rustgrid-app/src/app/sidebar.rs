@@ -83,6 +83,7 @@ impl TreeDatabase {
         match &self.tables {
             Loadable::Loaded(tables) => tables.iter().any(|table| {
                 table.is_view == want_view
+                    && !table.is_partition
                     && schema.is_none_or(|scope| table.schema.as_deref() == Some(scope))
             }),
             _ => false,
@@ -103,6 +104,14 @@ struct TreeTable {
     /// loaded columns (idle while never expanded, loading while the catalog query runs).
     expanded: bool,
     columns: Option<Loadable<Vec<rustgrid_core::ColumnInfo>>>,
+    /// Whether the table is partitioned (PostgreSQL); expanding it shows its partitions as the
+    /// leaves instead of its columns.
+    partitioned: bool,
+    /// Whether this row itself is a partition of a partitioned parent (it only ever appears
+    /// nested under that parent's row).
+    is_partition: bool,
+    /// The table's partitions (child tables), nested here and kept out of the flat table list.
+    partitions: Vec<TreeTable>,
 }
 
 /// Split a schema-qualified object name (`dbo.users`) into `(schema, object)`.
@@ -159,6 +168,9 @@ fn tree_table(table: &rustgrid_core::TableInfo, details: Option<&TableTreeDetail
         schema,
         expanded: details.is_some_and(|details| details.expanded),
         columns: details.and_then(|details| details.columns.clone()),
+        partitioned: table.partitioned,
+        is_partition: table.partition_of.is_some(),
+        partitions: Vec::new(),
     }
 }
 
@@ -517,10 +529,26 @@ fn snapshot_database(
             Loadable::Idle => Loadable::Idle,
             Loadable::Loading => Loadable::Loading,
             Loadable::Failed(error) => Loadable::Failed(error.clone()),
+            // A partition of a partitioned table nests under its parent (DBeaver-style): the
+            // flat list keeps only standalone tables, and each partitioned parent carries its
+            // partitions as leaves.
             Loadable::Loaded(tables) => Loadable::Loaded(
                 tables
                     .iter()
-                    .map(|table| tree_table(table, database.table_details.get(&table.name)))
+                    .filter(|table| table.partition_of.is_none())
+                    .map(|table| {
+                        let mut entry = tree_table(table, database.table_details.get(&table.name));
+                        if !entry.is_view {
+                            entry.partitions = tables
+                                .iter()
+                                .filter(|candidate| {
+                                    candidate.partition_of.as_deref() == Some(&entry.name)
+                                })
+                                .map(|partition| tree_table(partition, None))
+                                .collect();
+                        }
+                        entry
+                    })
                     .filter(|table| {
                         if !(searching && !key_value) {
                             return true;
@@ -2295,14 +2323,25 @@ impl TreePane {
                                 is_view,
                             ));
                             sub = sub.child(self.nav_row(element, nav));
-                            // The DBeaver-style column leaves of an expanded table row.
+                            // The DBeaver-style leaves of an expanded table row: a partitioned
+                            // table lists its partitions, a plain one its columns.
                             if table.expanded {
-                                sub = sub.child(self.render_tree_columns(
-                                    connection_index,
-                                    database_index,
-                                    table,
-                                    indent + 36.0,
-                                ));
+                                if table.partitioned && !table.partitions.is_empty() {
+                                    sub = sub.child(self.render_tree_partitions(
+                                        connection_index,
+                                        database_index,
+                                        &database.name,
+                                        table,
+                                        indent + 36.0,
+                                    ));
+                                } else {
+                                    sub = sub.child(self.render_tree_columns(
+                                        connection_index,
+                                        database_index,
+                                        table,
+                                        indent + 36.0,
+                                    ));
+                                }
                             }
                             leaf_index += 1;
                         }
@@ -2711,6 +2750,60 @@ impl TreePane {
                 },
             ))
             .child(label)
+    }
+
+    /// The partition leaves of an expanded partitioned table row (PostgreSQL). Clicking a
+    /// partition opens its data grid like a plain table; partitions never appear in the flat
+    /// table list.
+    fn render_tree_partitions(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        database_name: &str,
+        table: &TreeTable,
+        indent: f32,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let mut sub = div().flex().flex_col().w_full();
+        for partition in table.partitions.iter() {
+            let app = self.app.clone();
+            let open_database = database_name.to_string();
+            let open_table = partition.name.clone();
+            let display = partition.display.clone();
+            sub = sub.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "tbl-part-{connection_index}-{database_index}-{}",
+                        partition.name
+                    )))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .h(px(20.0))
+                    .pl(px(indent))
+                    .pr_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .on_click(move |_event, _window, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.select_table(
+                                connection_index,
+                                open_database.clone(),
+                                open_table.clone(),
+                                false,
+                                cx,
+                            );
+                        });
+                    })
+                    .child(tree_icon("icons/tables.svg", theme.icon_tables))
+                    .child(div().flex_none().whitespace_nowrap().child(display)),
+            );
+        }
+        sub.into_any_element()
     }
 
     /// The column leaves of an expanded table row: one row per column, `名称 (类型)` with a
@@ -3712,6 +3805,7 @@ mod nav_tests {
             name: name.into(),
             kind,
             updatable: false,
+            ..Default::default()
         }
     }
 
@@ -3936,6 +4030,9 @@ mod nav_tests {
             schema: Some("ORDER".into()),
             expanded: false,
             columns: None,
+            partitioned: false,
+            is_partition: false,
+            partitions: Vec::new(),
         };
         let query = tree_search_query("ORDER.ORDER_INFO").unwrap();
         assert!(table_search_matches(&query, &table, "shop"));
@@ -3960,6 +4057,9 @@ mod nav_tests {
             schema: None,
             expanded: false,
             columns: None,
+            partitioned: false,
+            is_partition: false,
+            partitions: Vec::new(),
         };
         let query = tree_search_query("shop.users").unwrap();
         assert!(table_search_matches(&query, &table, "shop"));

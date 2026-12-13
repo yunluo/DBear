@@ -1030,6 +1030,7 @@ impl Connection for RedisConnection {
                 name,
                 kind: ObjectKind::Table,
                 updatable: false,
+                ..Default::default()
             })
             .collect())
     }
@@ -1808,6 +1809,7 @@ fn table_info(name: String) -> TableInfo {
         name,
         kind: ObjectKind::Table,
         updatable: false,
+        ..Default::default()
     }
 }
 

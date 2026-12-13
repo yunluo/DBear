@@ -376,15 +376,28 @@ impl Connection for PostgresConnection {
 
     async fn list_tables(&self, database: &str) -> Result<Vec<TableInfo>> {
         // Query the catalog rather than `information_schema.tables`, which only lists objects the
-        // current user has privileges on. Names are returned `schema.name`.
+        // current user has privileges on. Names are returned `schema.name`. A partition
+        // (`relkind = 'p'`) is flagged `partitioned`, and a child of one carries its parent's
+        // qualified name so the navigator can nest partitions under their parent instead of
+        // listing them beside it. Plain inheritance children (a non-partitioned parent) stay
+        // ordinary tables.
         let pool = self.pool(Some(database)).await?;
         let rows = sqlx::query(
             "SELECT n.nspname, c.relname, c.relkind::text, \
-                    COALESCE(v.is_updatable, 'NO') \
+                    COALESCE(v.is_updatable, 'NO'), \
+                    COALESCE(p.prelk, ''), COALESCE(p.pname, ''), COALESCE(p.pschem, '') \
              FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              LEFT JOIN information_schema.views v \
                ON v.table_schema = n.nspname AND v.table_name = c.relname \
+             LEFT JOIN LATERAL ( \
+               SELECT pc.relkind::text AS prelk, pc.relname AS pname, pn.nspname AS pschem \
+               FROM pg_inherits i \
+               JOIN pg_class pc ON pc.oid = i.inhparent \
+               JOIN pg_namespace pn ON pn.oid = pc.relnamespace \
+               WHERE i.inhrelid = c.oid \
+               ORDER BY i.inhseqno LIMIT 1 \
+             ) p ON true \
              WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
                AND c.relkind IN ('r','p','v','m','f') \
              ORDER BY n.nspname, c.relname",
@@ -399,14 +412,26 @@ impl Connection for PostgresConnection {
             let name: String = row.try_get(1).map_err(map_query_error)?;
             let relkind: String = row.try_get(2).map_err(map_query_error)?;
             let updatable: String = row.try_get(3).unwrap_or_default();
+            let parent_relkind: String = row.try_get(4).unwrap_or_default();
+            let parent_name: String = row.try_get(5).unwrap_or_default();
+            let parent_schema: String = row.try_get(6).unwrap_or_default();
             let kind = match relkind.as_str() {
                 "v" | "m" | "f" => ObjectKind::View,
                 _ => ObjectKind::Table,
+            };
+            // Only a partitioned parent (`relkind = 'p'`) makes this row a partition;
+            // traditional-inheritance children remain standalone tables.
+            let partition_of = if parent_relkind == "p" {
+                Some(format!("{parent_schema}.{parent_name}"))
+            } else {
+                None
             };
             tables.push(TableInfo {
                 name: format!("{schema}.{name}"),
                 kind,
                 updatable: kind == ObjectKind::View && updatable.eq_ignore_ascii_case("YES"),
+                partitioned: relkind == "p",
+                partition_of,
             });
         }
         Ok(tables)

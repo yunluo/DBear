@@ -533,6 +533,7 @@ impl MysqlConnection {
                 name,
                 kind,
                 updatable: false,
+                ..Default::default()
             });
         }
         tables.sort_by(|left, right| left.name.cmp(&right.name));
@@ -868,6 +869,7 @@ impl Connection for MysqlConnection {
                 name,
                 kind,
                 updatable: updatable.is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+                ..Default::default()
             });
         }
         Ok(tables)

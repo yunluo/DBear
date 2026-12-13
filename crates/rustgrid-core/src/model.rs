@@ -128,20 +128,29 @@ pub struct CollectionDefinition {
     pub validation_action: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ObjectKind {
+    #[default]
     Table,
     View,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TableInfo {
     pub name: String,
     pub kind: ObjectKind,
     /// For a view, whether it is updatable (`IS_UPDATABLE = YES`); always `false` for a table.
     #[serde(default)]
     pub updatable: bool,
+    /// Whether the table is itself partitioned (PostgreSQL `relkind = 'p'`), so the navigator
+    /// offers its partitions as leaves instead of treating it as a plain table.
+    #[serde(default)]
+    pub partitioned: bool,
+    /// For a partition of a partitioned table, the parent table's schema-qualified name. Such a
+    /// partition is shown under its parent in the navigator, never in the flat table list.
+    #[serde(default)]
+    pub partition_of: Option<String>,
 }
 
 /// One namespace (key prefix) of a key-value engine, with the number of keys it holds.

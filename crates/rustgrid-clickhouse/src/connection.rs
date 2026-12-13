@@ -258,6 +258,7 @@ impl Connection for ClickHouseConnection {
                     name,
                     kind,
                     updatable: false,
+                    ..Default::default()
                 })
             })
             .collect();

@@ -153,6 +153,14 @@ impl AppView {
             cx.notify();
             return;
         }
+        // A partitioned table's leaves are its partitions — already in the loaded table list, so
+        // no column query runs for it.
+        if matches!(&database.tables, Loadable::Loaded(tables) if
+            tables.iter().any(|table| table.name == table_name && table.partitioned))
+        {
+            cx.notify();
+            return;
+        }
         // First expand: fetch the columns once in the background and cache them on the node.
         let Some(connection) = connection else {
             details.columns = Some(Loadable::Failed("连接未打开".into()));

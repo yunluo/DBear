@@ -922,6 +922,7 @@ impl Connection for OdbcConnection {
                     name,
                     kind,
                     updatable: false,
+                    ..Default::default()
                 });
             }
         }

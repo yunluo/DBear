@@ -636,6 +636,7 @@ impl Connection for MongoConnection {
                     _ => ObjectKind::Table,
                 },
                 updatable: false,
+                ..Default::default()
             })
             .collect();
         tables.sort_by_key(|table| table.name.to_ascii_lowercase());
