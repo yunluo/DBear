@@ -15,8 +15,9 @@
 | P2c | Generate SQL 右键 | 树上右键生成 SELECT / INSERT / UPDATE / DELETE / DDL(视图无写类)→ 新查询 Tab | ✅ `54fca03` |
 | P2d | 各引擎元数据补齐 | 按用户优先级 PG > SQLite > Oracle:PG 分区子句;SQLite 唯一键 / CHECK 解析 / 生成列;Oracle 分区子句 + 触发器 timing/event;SQL Server 列注释 | ✅ `ebdac35` + `0c161c8` |
 | P3 | SQL 编辑器对齐 | Ctrl+Enter 当前语句 / Alt+X 整脚本 / 选中片段执行、多语句 → 多结果 Tab、EXPLAIN 树形执行计划、执行历史面板 | ⬜ 待做 |
-| P4 | 数据网格对齐 | 单元格右键过滤 / 排序、NULL 专属样式、行数与分页状态栏、LOB / JSON 查看器、导出 CSV / JSON / SQL / HTML / **Excel** | ⬜ 待做 |
-| P4.x | Excel 导出(用户 2026-12-13 点名) | 结果网格与整表导出 `.xlsx`:列宽自适应、表头样式(冻结首行)、NULL 与日期 / 数值类型保真;大数据量流式写入(rust_xlsxwriter),避免整表驻留内存 | ⬜ 待做 |
+| P4 | 数据网格对齐 | 单元格右键过滤 / 排序、NULL 专属样式、行数与分页状态栏、LOB / JSON 查看器、导出 CSV / JSON / SQL / HTML / Excel | ⬜ 待做 |
+| P4.1 | 表头排序与筛选(Excel 式,用户 2026-12-13 点名) | 点击表头直接排序:升序 → 降序 → 取消循环,表头显示方向箭头,可切列;表头筛选(漏斗按钮)弹出值清单:勾选行 + 搜索框,作用于当前结果集(本地过滤,不改 SQL);与右键菜单排序共存 | ⬜ 待做 |
+| P4.2 | Excel 导出(用户 2026-12-13 点名) | 结果网格与整表导出 `.xlsx`:列宽自适应、表头样式(冻结首行)、NULL 与日期 / 数值类型保真;大数据量流式写入(rust_xlsxwriter),避免整表驻留内存 | ⬜ 待做 |
 | P5 | 主题系统(不止浅色深色) | 多套完整配色(DBeaver 浅色 / 默认深色 / 蓝 / 绿 / 暖 / 高对比)、设置页下拉选择 + 持久化、"跟随系统"在所选主题族内解析、切换全 UI 即时生效、自定义主题文件(选做) | ⬜ 待做 |
 | P6 | 六引擎逐个实测 | 顺序 PG ✓ → SQLite ✓ → Oracle → MySQL → SQL Server → Redis:每引擎全链路(连接 → 树 → 编辑器 → 网格)+ 特有对象,各一 commit;P2d 余项在此收(MySQL 代理降级路径元数据、PG/SQLite/MSSQL 触发器 timing/event、Redis 键空间浏览、options 完整化) | 🔄 进行中 2/6 |
 | P7 | 稳定性收尾 | gpui-fast a11y `set_focus called more than once` 闲置崩溃排查(框架层)、镜像 Worker Content-Encoding 修复(待批准部署)、README / 文档 / 产品名收尾 | ⬜ 待做 |
