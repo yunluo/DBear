@@ -465,12 +465,12 @@ pub(super) fn progress_percent(downloaded: u64, total: Option<u64>) -> Option<u3
 }
 
 /// Relaunch the freshly replaced executable and exit this process. The child is marked with
-/// `RUSTGRID_RESTARTED`, which makes the single-instance guard wait (see `single_instance`) for this
+/// `DBEAR_RESTARTED`, which makes the single-instance guard wait (see `single_instance`) for this
 /// process to exit and release its lock before it decides another copy is running.
 fn relaunch() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe)
-            .env("RUSTGRID_RESTARTED", "1")
+            .env("DBEAR_RESTARTED", "1")
             .spawn();
     }
     std::process::exit(0);

@@ -1,13 +1,13 @@
 English | [简体中文](README_zh.md)
 
-# RustGrid
+# DBear
 
-> A Navicat-style SQL, Redis and MongoDB GUI built in Rust — native, lightweight, zero learning curve.
+> A DBeaver-aligned database manager for Windows, built in Rust — native, lightweight, zero learning curve.
 
-RustGrid is a cross-platform (Windows / macOS / Linux) database management tool for SQL, Redis and
-MongoDB, built with **Rust + GPUI**. Its layout and interactions follow Navicat, so switching costs
-nothing: the connection tree, object lists, toolbars and dialogs all behave the way you already
-expect.
+DBear is a Windows (64-bit, MSVC) database management tool for PostgreSQL / Oracle / MySQL /
+SQL Server / SQLite / Redis, built with **Rust + GPUI**. Its layout and interactions follow
+DBeaver, so switching costs nothing: the connection tree, object lists, toolbars and dialogs all
+behave the way you already expect.
 
 Documentation, screenshots and the benchmark report: **<https://yisier.github.io/rustgrid/>**
 

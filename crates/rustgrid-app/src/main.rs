@@ -199,7 +199,7 @@ fn install_crash_log(root: &std::path::Path) {
             })
             .unwrap_or_else(|| "unknown location".to_string());
         let report = format!(
-            "[{}] RustGrid {} panic at {location}\n{info}\n{}\n\n",
+            "[{}] DBear {} panic at {location}\n{info}\n{}\n\n",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             env!("CARGO_PKG_VERSION"),
             std::backtrace::Backtrace::force_capture()

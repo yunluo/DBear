@@ -81,7 +81,7 @@ mod imp {
             // A global name; on success the handle is deliberately never closed, so the mutex lives
             // for the whole process (the OS releases it on exit).
             unsafe {
-                match CreateMutexW(None, false, w!("RustGrid.SingleInstance")) {
+                match CreateMutexW(None, false, w!("DBear.SingleInstance")) {
                     Ok(handle) => {
                         if GetLastError() != ERROR_ALREADY_EXISTS {
                             return Some(Inner);
@@ -99,7 +99,7 @@ mod imp {
     }
 
     fn attempts() -> u32 {
-        if std::env::var_os("RUSTGRID_RESTARTED").is_some() {
+        if std::env::var_os("DBEAR_RESTARTED").is_some() {
             100
         } else {
             1
@@ -121,7 +121,7 @@ mod imp {
         let path = std::env::temp_dir().join("rustgrid.single-instance.lock");
         // A process relaunched by the updater retries briefly: the instance it replaced may not have
         // exited and released the lock yet.
-        let attempts = if std::env::var_os("RUSTGRID_RESTARTED").is_some() {
+        let attempts = if std::env::var_os("DBEAR_RESTARTED").is_some() {
             100
         } else {
             1

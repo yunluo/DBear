@@ -1,12 +1,12 @@
 [English](README.md) | 简体中文
 
-# RustGrid
+# DBear
 
-> 用 Rust 打造的 Navicat 风格 SQL、Redis 与 MongoDB 管理工具 —— 原生、轻量、零学习成本。
+> 用 Rust 打造的对齐 DBeaver 的数据库管理工具 —— 原生、轻量、零学习成本。
 
-RustGrid 是一款使用 **Rust + GPUI** 构建的跨平台（Windows / macOS / Linux）SQL、Redis 与
-MongoDB 数据库管理工具。它的界面布局和交互习惯对齐 Navicat，连接树、对象列表、工具栏和弹窗都与你
-熟悉的操作一致，迁移毫无成本。
+DBear 是一款使用 **Rust + GPUI** 构建的 Windows（64 位，MSVC）数据库管理工具，支持
+PostgreSQL / Oracle / MySQL / SQL Server / SQLite / Redis。它的界面布局和交互习惯对齐
+DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作一致，迁移毫无成本。
 
 文档、截图与性能报告：**<https://yisier.github.io/rustgrid/zh/>**
 

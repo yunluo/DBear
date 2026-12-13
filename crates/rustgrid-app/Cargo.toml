@@ -8,7 +8,7 @@ repository.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "RustGrid"
+name = "DBear"
 path = "src/main.rs"
 
 [dependencies]
