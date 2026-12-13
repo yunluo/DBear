@@ -13,7 +13,9 @@ Configures the interface language, typography and query execution behaviour.
 ### Appearance & Fonts
 
 - **Interface language** changes the display language of menus and messages immediately. English, Simplified Chinese and Russian are available.
-- **Theme** switches between light, dark and the system appearance. It is the same setting as the title bar's theme menu, kept here as a second entry point; the pick takes effect with **Apply** or **OK**.
+- **Theme** switches between light, dark and the system appearance. It is the same setting as the title bar's theme menu, kept here as a second entry point.
+- **Theme list** Light and Dark each have their own set of theme cards: DBeaver Light/Dark, Blue, Green, Warm, High Contrast, and any user themes. Each thumbnail is drawn in that theme's real colours; clicking a card repaints the app at once and is saved right away. *Follow System* takes the set matching the current appearance.
+- **New theme** sits at the end of each set. It writes every basic colour of the current theme to `themes\my-theme.json` under the config directory (trying `my-theme-2`, `my-theme-3`, … in turn) and selects it; edit only the lines that should differ and the file is loaded again on the next launch. The file's `base` names the built-in theme it inherits from.
 - **Navigation panel** sets the font family and size of the connection tree and the object lists.
 - **Main panel** sets the default font for tab bars, status bars and dialogs.
 

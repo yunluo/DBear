@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::theme::ThemeEntry;
 use gpui_kit::component::switch::Switch;
 use rfd::AsyncFileDialog;
 use rustgrid_config::{ConfigError, PendingDataDir};
@@ -580,12 +581,230 @@ impl AppView {
                 .searchable(false)
                 .on_select(Rc::new(move |value, _window, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.options_theme = theme_from_value(value);
+                        // The appearance mode takes effect at once (参考 Winc: the mode picker and
+                        // the theme list both repaint the app straight away), so the dropdown and
+                        // the titlebar menu stay in step.
+                        app.set_theme(theme_from_value(value), cx);
                         cx.notify();
                     });
                 }))
         });
         self.theme_combo = Some(combo);
+    }
+
+    /// The 常规 page's theme list (参考 Winc's Appearance page): one row per appearance, each
+    /// row a list of theme thumbnails. The staged mode decides which rows show — 跟随系统 shows
+    /// both, so the user picks a theme for each appearance.
+    fn theme_scheme_picker(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let mut picker = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .px(px(14.0))
+            .py(px(11.0))
+            .border_b_1()
+            .border_color(rgb(theme.border));
+        if matches!(
+            self.options_theme,
+            ThemeSetting::Light | ThemeSetting::System
+        ) {
+            picker = picker.child(self.theme_scheme_section(
+                t!("options.general.light_theme").to_string(),
+                false,
+                cx,
+            ));
+        }
+        if matches!(
+            self.options_theme,
+            ThemeSetting::Dark | ThemeSetting::System
+        ) {
+            picker = picker.child(self.theme_scheme_section(
+                t!("options.general.dark_theme").to_string(),
+                true,
+                cx,
+            ));
+        }
+        picker
+    }
+
+    /// One appearance's list of themes, with the selected one framed in its own accent colour.
+    fn theme_scheme_section(
+        &self,
+        label: String,
+        dark: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let selected = if dark {
+            self.theme_scheme_dark.clone()
+        } else {
+            self.theme_scheme_light.clone()
+        };
+        let entries: Vec<&'static ThemeEntry> = if dark {
+            crate::theme::catalog::dark_themes().collect()
+        } else {
+            crate::theme::catalog::light_themes().collect()
+        };
+        // The user themes follow the built-in ones, each in the appearance it declares.
+        let user: Vec<crate::theme::UserTheme> = self
+            .user_themes
+            .iter()
+            .filter(|theme| theme.tokens.dark == dark)
+            .cloned()
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .w_full()
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.text_muted))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .w_full()
+                    .children(
+                        entries.into_iter().map(|entry| {
+                            self.theme_scheme_card(entry, dark, selected == entry.id, cx)
+                        }),
+                    )
+                    .children(user.into_iter().map(|user| {
+                        let id = user.id.clone();
+                        self.user_theme_card(user, dark, selected == id, cx)
+                    })),
+            )
+            // 新建主题 writes a user theme file next to the config and selects it; the user then
+            // edits the few colours that should differ (参考 Winc's theme files).
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "theme-new-{}",
+                        if dark { "dark" } else { "light" }
+                    )))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.brand))
+                    .hover(move |style| style.text_color(rgb(theme.text)))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.new_user_theme(dark, cx);
+                    }))
+                    .child(t!("theme.new").to_string()),
+            )
+    }
+
+    /// One theme thumbnail: a miniature window drawn in the theme's own colours (a sidebar with a
+    /// selected row, an editor with a tab and a few lines), with the theme's name below.
+    /// Clicking applies the theme at once (参考 Winc: the pick repaints the app immediately).
+    fn theme_scheme_card(
+        &self,
+        entry: &'static ThemeEntry,
+        dark: bool,
+        selected: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let theme = self.theme;
+        let palette = Theme::from_tokens(entry.tokens);
+        let border = if selected {
+            palette.brand
+        } else {
+            palette.border
+        };
+        let id = SharedString::from(format!("theme-scheme-{}", entry.id));
+        let label = t!(entry.label_key).to_string();
+        let theme_id = entry.id;
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(122.0))
+            .flex_none()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                // A palette is a visual preference: it takes effect at once, so the thumbnail the
+                // user picked is the palette on screen.
+                this.set_theme_scheme(dark, theme_id, cx);
+                cx.notify();
+            }))
+            .child(theme_thumbnail(palette, border))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rgb(if selected {
+                        palette.brand
+                    } else {
+                        theme.text_muted
+                    }))
+                    .child(label),
+            )
+    }
+
+    /// One user theme's thumbnail: the same miniature window, drawn in the colours of the theme
+    /// file. Clicking applies it at once.
+    fn user_theme_card(
+        &self,
+        user: crate::theme::UserTheme,
+        dark: bool,
+        selected: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let theme = self.theme;
+        let palette = crate::theme::palette_of(&user);
+        let border = if selected {
+            palette.brand
+        } else {
+            palette.border
+        };
+        let id = SharedString::from(format!("theme-user-{}", user.id));
+        let label = user.name.clone();
+        let theme_id = user.id.clone();
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(122.0))
+            .flex_none()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.set_theme_scheme(dark, &theme_id, cx);
+                cx.notify();
+            }))
+            .child(theme_thumbnail(palette, border))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rgb(if selected {
+                        palette.brand
+                    } else {
+                        theme.text_muted
+                    }))
+                    .child(label),
+            )
     }
 
     /// Build the 关于 page's 更新源 dropdown on the first Options open, mirroring
@@ -1068,6 +1287,8 @@ impl AppView {
         // Re-bind every command: the previously bound keystrokes are shadowed by a `NoAction`
         // so a changed or cleared shortcut stops firing.
         self.bound_keys = keymap::bind_keymap(cx, &self.shortcuts, &self.bound_keys);
+        // The theme and its variants are applied the moment they are picked (see `set_theme` /
+        // `set_theme_scheme`), so there is nothing to stage here any more.
         let theme = self.options_theme;
         self.set_theme(theme, cx);
         let language = self.options_language;
@@ -2015,6 +2236,7 @@ impl AppView {
                             self.copy_label_menu(t!("options.general.theme").to_string(), cx),
                         ),
                     )
+                    .child(self.theme_scheme_picker(cx))
                     .child(
                         setting_row(
                             "options-nav-font",
@@ -2349,7 +2571,6 @@ impl AppView {
     /// typed text parses to a different number, because an empty or invalid entry applies nothing.
     fn options_changed(&self) -> bool {
         self.options_language != self.language
-            || self.options_theme != self.theme_setting
             || self.options_update_source != self.update_source
             || self.options_editor_font_family != self.editor_font_family
             || self.options_editor_font_size != self.editor_font_size
@@ -2394,7 +2615,26 @@ impl AppView {
                 false,
                 cx.listener(|this, _event, _window, cx| {
                     this.options_language = detect_system_language();
-                    this.options_theme = ThemeSetting::default();
+                    // The theme and its variants are applied the moment they are picked, so
+                    // 恢复默认 has to put them back on screen as well (not just into the
+                    // staged fields).
+                    this.set_theme(ThemeSetting::default(), cx);
+                    this.set_theme_scheme(
+                        false,
+                        crate::theme::catalog::light_themes()
+                            .next()
+                            .map(|entry| entry.id)
+                            .unwrap_or_default(),
+                        cx,
+                    );
+                    this.set_theme_scheme(
+                        true,
+                        crate::theme::catalog::dark_themes()
+                            .next()
+                            .map(|entry| entry.id)
+                            .unwrap_or_default(),
+                        cx,
+                    );
                     this.options_editor_font_family.clear();
                     this.options_editor_font_size = DEFAULT_EDITOR_FONT_SIZE;
                     this.options_editor_line_numbers = true;
@@ -2572,4 +2812,76 @@ mod tests {
         assert_eq!(record("enter"), None);
         assert_eq!(record("space"), None);
     }
+}
+
+/// A theme thumbnail: a miniature window drawn in the theme's own colours — a sidebar with one
+/// selected row on the left, an editor with a tab and a few lines on the right.
+fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .h(px(58.0))
+        .rounded(px(6.0))
+        .overflow_hidden()
+        .border_2()
+        .border_color(rgb(border))
+        .bg(rgb(palette.window_bg))
+        .child(
+            div()
+                .w(px(26.0))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px(px(4.0))
+                .py(px(6.0))
+                .bg(rgb(palette.sidebar_bg))
+                .border_r_1()
+                .border_color(rgb(palette.border))
+                // The third row is the selected one.
+                .child(thumb_row(palette, 8.0, palette.text_muted))
+                .child(thumb_row(palette, 6.0, palette.text_muted))
+                .child(
+                    div()
+                        .h(px(3.0))
+                        .w(px(12.0))
+                        .rounded(px(1.5))
+                        .bg(rgb(palette.tree_selected_bg)),
+                )
+                .child(thumb_row(palette, 7.0, palette.text_muted)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .min_w(px(0.0))
+                .px(px(6.0))
+                .py(px(5.0))
+                .bg(rgb(palette.editor_bg))
+                // The current tab, then a few lines of text.
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w(px(34.0))
+                        .rounded(px(2.0))
+                        .bg(rgb(palette.brand)),
+                )
+                .child(thumb_row(palette, 44.0, palette.text_muted))
+                .child(thumb_row(palette, 52.0, palette.text_muted))
+                .child(thumb_row(palette, 30.0, palette.text_null)),
+        )
+}
+
+/// One bar in the thumbnail: a short line in the given colour.
+fn thumb_row(_palette: Theme, width: f32, color: u32) -> impl IntoElement {
+    div()
+        .h(px(3.0))
+        .w(px(width))
+        .flex_none()
+        .rounded(px(1.5))
+        .bg(rgb(color))
 }

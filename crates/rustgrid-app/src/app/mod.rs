@@ -49,7 +49,7 @@ use crate::session::{
     ViewTabState, compute_column_widths, page_column_widths,
 };
 use crate::sql::{self, SqlToken};
-use crate::theme::{ConnectionColor, Theme};
+use crate::theme::{ConnectionColor, Theme, UserTheme};
 
 // The in-place date/time picker is built from gpui-kit: the calendar supplies the date half
 // (day/month/year views, navigation, selection and localization) and the `TimeField` the time
@@ -2949,6 +2949,14 @@ pub struct AppView {
     log_select_all: bool,
     window_bounds_subscription: Option<Subscription>,
     theme_setting: ThemeSetting,
+    /// The theme used while the effective appearance is light (参考 Winc: each appearance has
+    /// its own pick from the theme list).
+    theme_scheme_light: String,
+    /// The theme used while the effective appearance is dark.
+    theme_scheme_dark: String,
+    /// The user themes read from the config directory's `themes` folder (参考 Winc: user theme
+    /// files live next to the config and are listed after the built-in ones).
+    user_themes: Vec<UserTheme>,
     theme: Theme,
     /// Theme last pushed into the managed inputs/combos, so `sync_input_themes` can skip when
     /// nothing changed instead of updating every input on every frame.
@@ -3488,6 +3496,24 @@ pub(crate) fn load_startup_settings(config: &ConfigStore) -> AppSettings {
     settings
 }
 
+/// Read the user themes from the config directory's `themes` folder. A folder that is not there
+/// simply means there are none.
+fn load_user_themes(config: &ConfigStore) -> Vec<UserTheme> {
+    crate::theme::load_user_themes(&config.themes_dir()).0
+}
+
+/// Map an early scheme id (`"green"`, `"contrast"`, …) onto the current theme ids, which carry
+/// the appearance (`"green-light"`, `"green-dark"`). Anything else is returned unchanged and is
+/// resolved (or falls back) as usual.
+fn migrate_theme_id(id: &str, dark: bool) -> String {
+    let suffix = if dark { "dark" } else { "light" };
+    match id {
+        "default" => format!("dbeaver-{suffix}"),
+        "blue" | "green" | "warm" | "contrast" => format!("{id}-{suffix}"),
+        other => other.to_string(),
+    }
+}
+
 impl AppView {
     pub fn new(
         registry: Arc<DriverRegistry>,
@@ -3529,6 +3555,28 @@ impl AppView {
             BTreeMap::new()
         };
         let theme_setting = settings.theme;
+        let theme_scheme_light = settings
+            .theme_light
+            .as_deref()
+            .map(|id| migrate_theme_id(id, false))
+            .unwrap_or_else(|| {
+                crate::theme::catalog::light_themes()
+                    .next()
+                    .map(|entry| entry.id.to_string())
+                    .unwrap_or_default()
+            });
+        let theme_scheme_dark = settings
+            .theme_dark
+            .as_deref()
+            .map(|id| migrate_theme_id(id, true))
+            .unwrap_or_else(|| {
+                crate::theme::catalog::dark_themes()
+                    .next()
+                    .map(|entry| entry.id.to_string())
+                    .unwrap_or_default()
+            });
+        // The user themes are read before `config` moves into the view.
+        let user_themes = load_user_themes(&config);
         let language = settings.language;
         // Reconcile the persisted tree layout with the profiles that actually loaded: drop entries
         // for removed connections and append any connection the layout does not mention yet.
@@ -4001,6 +4049,9 @@ impl AppView {
             log_select_all: false,
             window_bounds_subscription: None,
             theme_setting,
+            theme_scheme_light,
+            theme_scheme_dark,
+            user_themes,
             theme: Theme::dark(),
             synced_input_theme: None,
             language,
@@ -4255,6 +4306,116 @@ impl AppView {
         // that render pushes it into the cached children (see `sync_input_themes`). Notifying the
         // object pane here would send it the *old* palette for one frame.
         cx.notify();
+    }
+
+    /// 按 id 取一套配色：先是内置主题，再是用户主题文件。
+    fn theme_by_id(&self, id: &str) -> Option<Theme> {
+        if let Some(theme) = crate::theme::built_in(id) {
+            return Some(theme);
+        }
+        self.user_themes
+            .iter()
+            .find(|theme| theme.id == id)
+            .map(crate::theme::palette_of)
+    }
+
+    /// Switch the theme of one appearance (参考 Winc: each appearance has its own pick from the
+    /// theme list). The change takes effect at once — a palette is a visual preference, not a
+    /// document setting, so waiting for 确定 would only hide the result — and is persisted so it
+    /// survives the next launch.
+    fn set_theme_scheme(&mut self, dark: bool, scheme: &str, cx: &mut Context<'_, Self>) {
+        if dark {
+            if self.theme_scheme_dark == scheme {
+                return;
+            }
+            self.theme_scheme_dark = scheme.to_string();
+        } else {
+            if self.theme_scheme_light == scheme {
+                return;
+            }
+            self.theme_scheme_light = scheme.to_string();
+        }
+        // The Options page's cards follow the live value, so its selection never drifts.
+        self.persist_settings();
+        cx.notify();
+    }
+
+    /// Create a new user theme file from the theme currently picked for one appearance, then
+    /// select it (参考 Winc's "新建主题": the new file opens with every basic colour written out,
+    /// so editing it only means changing the lines that should differ).
+    fn new_user_theme(&mut self, dark: bool, cx: &mut Context<'_, Self>) {
+        use std::io::Write as _;
+
+        let dir = self.config.themes_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.toast(
+                ToastKind::Error,
+                t!("theme.create_failed", error = error.to_string()).to_string(),
+                cx,
+            );
+            return;
+        }
+        // The base is the theme in use; a user theme as base falls back to the built-in default
+        // so the written file inherits from a stable built-in palette.
+        let current = if dark {
+            &self.theme_scheme_dark
+        } else {
+            &self.theme_scheme_light
+        };
+        let default_id = if dark {
+            crate::theme::catalog::dark_themes()
+                .next()
+                .map(|entry| entry.id)
+                .unwrap_or("dbeaver-dark")
+        } else {
+            crate::theme::catalog::light_themes()
+                .next()
+                .map(|entry| entry.id)
+                .unwrap_or("dbeaver-light")
+        };
+        let base = if crate::theme::catalog::tokens_of(current).is_some() {
+            current.as_str()
+        } else {
+            default_id
+        };
+        let Some(tokens) = crate::theme::catalog::tokens_of(base) else {
+            return;
+        };
+        let name = t!("theme.new_name").to_string();
+        let text = crate::theme::theme_file(&name, base, &tokens);
+
+        for number in 1.. {
+            let (id, file_name) = if number == 1 {
+                ("my-theme".to_string(), "my-theme.json".to_string())
+            } else {
+                (
+                    format!("my-theme-{number}"),
+                    format!("my-theme-{number}.json"),
+                )
+            };
+            let path = dir.join(file_name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let _ = file.write_all(text.as_bytes());
+                    self.user_themes = load_user_themes(&self.config);
+                    self.set_theme_scheme(dark, &id, cx);
+                    return;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    self.toast(
+                        ToastKind::Error,
+                        t!("theme.create_failed", error = error.to_string()).to_string(),
+                        cx,
+                    );
+                    return;
+                }
+            }
+        }
     }
 
     fn set_language(&mut self, language: LanguageSetting, cx: &mut Context<'_, Self>) {
@@ -4525,6 +4686,8 @@ impl AppView {
         }
         if let Err(error) = self.config.save_settings(&AppSettings {
             theme: self.theme_setting,
+            theme_light: Some(self.theme_scheme_light.clone()),
+            theme_dark: Some(self.theme_scheme_dark.clone()),
             language: self.language,
             show_info_pane: self.info_open,
             view_modes: self.view_modes.clone(),
@@ -5731,7 +5894,26 @@ impl Render for AppView {
         if !self.main_tab_usable(main_tab, cx) {
             self.main_tab = MainTab::Tables;
         }
-        self.theme = Theme::resolve(self.theme_setting, window.appearance());
+        let dark = match self.theme_setting {
+            ThemeSetting::Light => false,
+            ThemeSetting::Dark => true,
+            ThemeSetting::System => matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            ),
+        };
+        let id = if dark {
+            &self.theme_scheme_dark
+        } else {
+            &self.theme_scheme_light
+        };
+        self.theme = self.theme_by_id(id).unwrap_or_else(|| {
+            if dark {
+                Theme::dark()
+            } else {
+                Theme::light()
+            }
+        });
         if self.pending_activate {
             self.pending_activate = false;
             window.activate_window();

@@ -283,6 +283,12 @@ struct SettingsFile {
     version: u32,
     #[serde(default)]
     theme: ThemeSetting,
+    /// The colour scheme used while the effective appearance is light, named by its id.
+    #[serde(default)]
+    theme_light: Option<String>,
+    /// The colour scheme used while the effective appearance is dark, named by its id.
+    #[serde(default)]
+    theme_dark: Option<String>,
     #[serde(default)]
     language: LanguageSetting,
     /// Whether the right-hand object-info pane is shown. Remembered across launches; it is
@@ -468,6 +474,11 @@ fn default_max_statements() -> u32 {
 #[derive(Debug, Clone)]
 pub struct AppSettings {
     pub theme: ThemeSetting,
+    /// The colour scheme used while the effective appearance is light, named by its id
+    /// (e.g. `"dbeaver-light"`). `None` means the built-in default for that appearance.
+    pub theme_light: Option<String>,
+    /// The colour scheme used while the effective appearance is dark, named by its id.
+    pub theme_dark: Option<String>,
     pub language: LanguageSetting,
     pub show_info_pane: bool,
     pub view_modes: BTreeMap<String, String>,
@@ -542,6 +553,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemeSetting::default(),
+            theme_light: None,
+            theme_dark: None,
             language: LanguageSetting::default(),
             show_info_pane: false,
             view_modes: BTreeMap::new(),
@@ -686,6 +699,11 @@ impl ConfigStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// 用户主题文件所在的目录：配置目录下的 `themes`。目录不存在时读不到主题。
+    pub fn themes_dir(&self) -> PathBuf {
+        self.root.join("themes")
     }
 
     /// The pointer file recording a custom data directory, if one was chosen.
@@ -989,6 +1007,8 @@ impl ConfigStore {
         let file: SettingsFile = serde_json::from_str(&contents)?;
         Ok(AppSettings {
             theme: file.theme,
+            theme_light: file.theme_light,
+            theme_dark: file.theme_dark,
             language: file.language,
             show_info_pane: file.show_info_pane,
             view_modes: file.view_modes,
@@ -1034,6 +1054,8 @@ impl ConfigStore {
         let file = SettingsFile {
             version: SETTINGS_VERSION,
             theme: settings.theme,
+            theme_light: settings.theme_light.clone(),
+            theme_dark: settings.theme_dark.clone(),
             language: settings.language,
             show_info_pane: settings.show_info_pane,
             view_modes: settings.view_modes.clone(),
