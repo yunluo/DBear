@@ -998,40 +998,31 @@ impl AppView {
             );
         }
 
-        if just_opened {
-            if supports_schemas {
-                // A schema-qualified engine shows objects only once a schema is opened: opening
-                // the database just reveals its schemas in the tree and clears the content pane.
-                self.object_pane = None;
-                self.clear_object_search_unless_kept(cx);
-                self.active_grid = None;
-                self.active_query = None;
-                self.active_design = None;
-            } else {
-                let existing = self.object_pane.as_ref().map(|pane| {
-                    let pane = pane.read(cx);
-                    (pane.connection_index, pane.database_index, pane.category)
-                });
-                let category = match existing {
-                    Some((pane_connection, pane_database, category))
-                        if pane_connection == connection_index
-                            && pane_database == database_index =>
-                    {
-                        category
-                    }
-                    _ => match self.main_tab {
-                        MainTab::Views => Category::Views,
-                        MainTab::Functions if supports_routines => Category::Functions,
-                        MainTab::Queries => Category::Queries,
-                        _ => Category::Tables,
-                    },
-                };
-                self.open_object_pane(connection_index, database_index, None, category, cx);
-                self.clear_object_search_unless_kept(cx);
-                self.active_grid = None;
-                self.active_query = None;
-                self.active_design = None;
-            }
+        if just_opened
+            && (supports_key_value
+                || self.driver_supports(connection_index, DriverCapability::Documents))
+        {
+            // DBeaver-style: for SQL engines opening a database only loads and expands its tree
+            // branch — the content pane keeps whatever editors are open, and no object list
+            // opens (the tree carries the objects). Key-value and document stores keep their
+            // list-driven browsing, so they still come to the front.
+            let existing = self.object_pane.as_ref().map(|pane| {
+                let pane = pane.read(cx);
+                (pane.connection_index, pane.database_index, pane.category)
+            });
+            let category = match existing {
+                Some((pane_connection, pane_database, category))
+                    if pane_connection == connection_index && pane_database == database_index =>
+                {
+                    category
+                }
+                _ => Category::Tables,
+            };
+            self.open_object_pane(connection_index, database_index, None, category, cx);
+            self.clear_object_search_unless_kept(cx);
+            self.active_grid = None;
+            self.active_query = None;
+            self.active_design = None;
         }
 
         self.persist_settings();
@@ -1047,6 +1038,14 @@ impl AppView {
         database_index: usize,
         cx: &mut Context<'_, Self>,
     ) {
+        // DBeaver-style: for SQL engines the tree carries the objects, so a plain click on a
+        // database row never switches the content pane. Key-value and document stores keep
+        // their list-driven browsing.
+        if !(self.driver_supports(connection_index, DriverCapability::KeyValue)
+            || self.driver_supports(connection_index, DriverCapability::Documents))
+        {
+            return;
+        }
         self.clear_tree_selection(cx);
         let opened = matches!(
             self.connections
@@ -1071,6 +1070,13 @@ impl AppView {
         schema: String,
         cx: &mut Context<'_, Self>,
     ) {
+        // DBeaver-style: the tree carries the schema's objects for SQL engines, so a plain click
+        // only selects. Key-value and document stores keep their list-driven browsing.
+        if !(self.driver_supports(connection_index, DriverCapability::KeyValue)
+            || self.driver_supports(connection_index, DriverCapability::Documents))
+        {
+            return;
+        }
         self.clear_tree_selection(cx);
         let opened = self
             .connections
