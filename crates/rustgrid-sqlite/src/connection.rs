@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use rustgrid_core::{
-    BackupObjectKind, CellValue, ColumnDef, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions,
-    DriverId, Error, FilterCondition, FilterConjunction, FilterNode, FilterOperator, ForeignKeyDef,
-    IndexColumnDef, IndexDef, ObjectDump, ObjectKind, PageRequest, QueryResult, Result, RowInsert,
-    RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
-    TriggerDef, ViewDetails, ViewEdit, ViewInfo,
+    BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
+    DatabaseOptions, DriverId, Error, FilterCondition, FilterConjunction, FilterNode,
+    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, ObjectDump, ObjectKind, PageRequest,
+    QueryResult, Result, RowInsert, RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage,
+    TableSchema, TableStatus, TriggerDef, UniqueKeyDef, ViewDetails, ViewEdit, ViewInfo,
 };
 use sqlx::error::DatabaseError;
 use sqlx::sqlite::{SqliteColumn, SqliteRow};
@@ -824,6 +824,7 @@ impl Connection for SqliteConnection {
         }
 
         let mut indexes = Vec::new();
+        let mut unique_keys = Vec::new();
         let index_rows = sqlx::query(AssertSqlSafe(format!(
             "PRAGMA index_list({})",
             quote_identifier(table)
@@ -832,24 +833,32 @@ impl Connection for SqliteConnection {
         .await
         .map_err(map_query_error)?;
         for row in &index_rows {
-            // Only user-created indexes (`origin = 'c'`) round-trip: primary-key and UNIQUE
-            // constraint indexes are implicit and carry reserved `sqlite_autoindex_*` names.
             let origin: String = row.try_get("origin").unwrap_or_default();
-            if origin != "c" {
-                continue;
-            }
             let name: String = row.try_get("name").map_err(map_query_error)?;
-            let unique: i64 = row.try_get("unique").unwrap_or(0);
-            let columns = self.index_columns(&name).await?;
-            indexes.push(IndexDef {
-                name,
-                columns,
-                unique: unique == 1,
-                primary: false,
-                // SQLite has no index *type*: `CREATE [UNIQUE] INDEX` is the whole vocabulary.
-                index_type: String::new(),
-                comment: String::new(),
-            });
+            let index_columns = self.index_columns(&name).await?;
+            match origin.as_str() {
+                // A UNIQUE *constraint* surfaces as an implicit `sqlite_autoindex_*` index; the
+                // designer models those as unique keys, alongside the primary key.
+                "u" => unique_keys.push(UniqueKeyDef {
+                    name,
+                    columns: index_columns.into_iter().map(|column| column.name).collect(),
+                }),
+                // Only user-created indexes (`origin = 'c'`) round-trip as indexes: the
+                // primary-key and UNIQUE constraint indexes are implicit.
+                "c" => {
+                    let unique: i64 = row.try_get("unique").unwrap_or(0);
+                    indexes.push(IndexDef {
+                        name,
+                        columns: index_columns,
+                        unique: unique == 1,
+                        primary: false,
+                        // SQLite has no index *type*: `CREATE [UNIQUE] INDEX` is the whole vocabulary.
+                        index_type: String::new(),
+                        comment: String::new(),
+                    });
+                }
+                _ => {}
+            }
         }
 
         let fk_rows = sqlx::query(AssertSqlSafe(format!(
@@ -910,11 +919,15 @@ impl Connection for SqliteConnection {
             });
         }
 
+        // SQLite exposes CHECK constraints through no pragma, so they are parsed from the
+        // stored `CREATE TABLE` text (fetched at the top of this function).
+        let checks = parse_sqlite_checks(&create_sql);
+
         Ok(TableSchema {
             columns,
             indexes,
-            unique_keys: Vec::new(),
-            checks: Vec::new(),
+            unique_keys,
+            checks,
             excludes: Vec::new(),
             rules: Vec::new(),
             foreign_keys,
@@ -1644,6 +1657,311 @@ fn normalize_rule(rule: &str) -> String {
     } else {
         trimmed.to_ascii_uppercase()
     }
+}
+
+/// Extract the table's CHECK constraints from its stored `CREATE TABLE` text — SQLite exposes
+/// them through no pragma. Both column-level (`col TEXT CHECK (...)`) and table-level
+/// (`CONSTRAINT name CHECK (...)`) forms are picked up; unnamed checks are numbered.
+fn parse_sqlite_checks(create_sql: &str) -> Vec<CheckDef> {
+    let Some(body) = create_table_body(create_sql) else {
+        return Vec::new();
+    };
+    let mut checks = Vec::new();
+    for fragment in split_top_level(&body) {
+        let Some((constraint_name, expression)) = fragment_check(fragment) else {
+            continue;
+        };
+        let position = checks.len() + 1;
+        checks.push(CheckDef {
+            name: constraint_name.unwrap_or_else(|| format!("chk_{position}")),
+            expression,
+        });
+    }
+    checks
+}
+
+/// The parenthesised column-definition body of a `CREATE TABLE`: the first top-level `(` and
+/// its matching `)`, quotes and nesting aware. `None` when the text is not a table definition.
+fn create_table_body(sql: &str) -> Option<&str> {
+    let bytes = sql.as_bytes();
+    let mut depth = 0usize;
+    let mut start = None;
+    let mut quote: Option<u8> = None;
+    let mut bracket = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                if i + 1 < bytes.len() && bytes[i + 1] == q {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+        } else if bracket {
+            if b == b']' {
+                bracket = false;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'[' => bracket = true,
+                b'(' => {
+                    if start.is_none() {
+                        start = Some(i + 1);
+                    }
+                    depth += 1;
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return start.map(|s| &sql[s..i]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Split on top-level commas of a column-definition body, quotes and parens aware.
+fn split_top_level(body: &str) -> Vec<&str> {
+    let bytes = body.as_bytes();
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut bracket = false;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                if i + 1 < bytes.len() && bytes[i + 1] == q {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+        } else if bracket {
+            if b == b']' {
+                bracket = false;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'[' => bracket = true,
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                b',' if depth == 0 => {
+                    parts.push(&body[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    parts.push(&body[start..]);
+    parts
+}
+
+/// One definition fragment → `Some((constraint name, check expression))` when it carries a
+/// top-level `CHECK (...)`. A leading `CONSTRAINT <name>` supplies the name.
+fn fragment_check(fragment: &str) -> Option<(Option<String>, String)> {
+    fn is_ident_byte(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+    }
+
+    let trimmed = fragment.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // A leading `CONSTRAINT <name>` names the check; otherwise the caller numbers it.
+    let (named, search) = if trimmed.len() >= 10
+        && trimmed.as_bytes()[..10].eq_ignore_ascii_case(b"CONSTRAINT")
+    {
+        let after = trimmed[10..].trim_start();
+        let (name, rest) = split_first_token(after);
+        (Some(name), rest)
+    } else {
+        (None, trimmed)
+    };
+
+    let bytes = search.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut bracket = false;
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                if i + 1 < bytes.len() && bytes[i + 1] == q {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+        } else if bracket {
+            if b == b']' {
+                bracket = false;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'[' => bracket = true,
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            // A word-boundary `CHECK` at this depth: take the parenthesised body after it.
+            if depth == 0
+                && b == b'C'
+                && i + 5 <= bytes.len()
+                && search[i..i + 5].eq_ignore_ascii_case("CHECK")
+                && (i == 0 || !is_ident_byte(bytes[i - 1]))
+                && (i + 5 >= bytes.len() || !is_ident_byte(bytes[i + 5]))
+                && let Some(body) = paren_body(&search[i + 5..])
+            {
+                return Some((named, strip_one_outer_paren(&body)));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The body of the first parenthesised group in `text`, quotes and nesting aware.
+fn paren_body(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut bracket = false;
+    let mut depth = 0usize;
+    let mut start = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                if i + 1 < bytes.len() && bytes[i + 1] == q {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+        } else if bracket {
+            if b == b']' {
+                bracket = false;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'[' => bracket = true,
+                b'(' => {
+                    depth += 1;
+                    if start.is_none() {
+                        start = Some(i + 1);
+                    }
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return start.map(|s| text[s..i].to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Strip one outer parenthesis pair when it genuinely matches (`(a > 0) AND (b > 0)` keeps its
+/// pair; `((a > 0))` collapses one level). The designers show the bare expression.
+fn strip_one_outer_paren(text: &str) -> String {
+    let text = text.trim();
+    if text.len() < 2 || !text.starts_with('(') || !text.ends_with(')') {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut bracket = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                if i + 1 < bytes.len() && bytes[i + 1] == q {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+        } else if bracket {
+            if b == b']' {
+                bracket = false;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'[' => bracket = true,
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 && i != bytes.len() - 1 {
+                        // The top-level pair closes early: the outer parens do not match.
+                        return text.to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    text[1..text.len() - 1].trim().to_string()
+}
+
+/// The first identifier-ish token of `text` (quoted forms honoured) and the remainder.
+fn split_first_token(text: &str) -> (String, &str) {
+    let trimmed = text.trim_start();
+    let bytes = trimmed.as_bytes();
+    if bytes.is_empty() {
+        return (String::new(), trimmed);
+    }
+    let quote = bytes[0];
+    if quote == b'"' || quote == b'`' {
+        let mut i = 1usize;
+        let mut name = String::new();
+        while i < bytes.len() {
+            if bytes[i] == quote {
+                if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                    name.push(quote as char);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                break;
+            }
+            name.push(bytes[i] as char);
+            i += 1;
+        }
+        return (name, &trimmed[i.min(trimmed.len())..]);
+    }
+    if quote == b'['
+        && let Some(end) = trimmed.find(']')
+    {
+        return (trimmed[1..end].to_string(), &trimmed[end + 1..]);
+    }
+    let end = trimmed
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(trimmed.len());
+    (trimmed[..end].to_string(), &trimmed[end..])
 }
 
 fn column_definition(column: &ColumnDef, composite_primary_key: bool) -> String {

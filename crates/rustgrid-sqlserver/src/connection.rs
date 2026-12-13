@@ -422,7 +422,8 @@ impl Connection for SqlServerConnection {
                     c.DATETIME_PRECISION, \
                     CASE WHEN pk.COLUMN_NAME IS NULL THEN 0 ELSE 1 END AS is_pk, \
                     CASE WHEN sc.is_identity IS NULL THEN 0 ELSE sc.is_identity END AS is_identity, \
-                    CASE WHEN sc.is_computed IS NULL THEN 0 ELSE sc.is_computed END AS is_computed \
+                    CASE WHEN sc.is_computed IS NULL THEN 0 ELSE sc.is_computed END AS is_computed, \
+                    CAST(ep.value AS nvarchar(max)) AS column_comment \
              FROM {db}.INFORMATION_SCHEMA.COLUMNS c \
              LEFT JOIN ( \
                  SELECT ku.TABLE_SCHEMA, ku.TABLE_NAME, ku.COLUMN_NAME \
@@ -441,6 +442,10 @@ impl Connection for SqlServerConnection {
                  JOIN {db}.sys.columns col ON col.object_id = o.object_id \
              ) sc ON sc.schema_name = c.TABLE_SCHEMA \
                  AND sc.table_name = c.TABLE_NAME AND sc.column_name = c.COLUMN_NAME \
+             LEFT JOIN {db}.sys.extended_properties ep \
+               ON ep.major_id = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + N'.' + QUOTENAME(c.TABLE_NAME)) \
+                  AND ep.minor_id = COLUMNPROPERTY(ep.major_id, c.COLUMN_NAME, 'ColumnId') \
+                  AND ep.name = N'MS_Description' AND ep.class = 1 \
              WHERE c.TABLE_SCHEMA = @P1 AND c.TABLE_NAME = @P2 \
              ORDER BY c.ORDINAL_POSITION",
             db = quote_identifier(database)
@@ -466,7 +471,7 @@ impl Connection for SqlServerConnection {
                 primary_key: text_cell(row, 7) == "1",
                 auto_increment: text_cell(row, 8) == "1",
                 generated: text_cell(row, 9) == "1",
-                comment: String::new(),
+                comment: text_cell(row, 10),
             });
         }
         Ok(columns)

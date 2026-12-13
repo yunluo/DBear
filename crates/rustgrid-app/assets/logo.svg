@@ -12,23 +12,23 @@
       <feGaussianBlur stdDeviation="4.5"/>
     </filter>
   </defs>
-  <ellipse cx="66" cy="102" rx="78" ry="70" fill="#7A4A0E" opacity="0.3" filter="url(#soft)"/>
-  <circle cx="32" cy="39.5" r="12" fill="url(#fur)"/>
-  <circle cx="96" cy="39.5" r="12" fill="url(#fur)"/>
-  <circle cx="31.5" cy="38.5" r="5.5" fill="#FBE3C0"/>
-  <circle cx="96.5" cy="38.5" r="5.5" fill="#FBE3C0"/>
-  <ellipse cx="64" cy="67" rx="47" ry="44.5" fill="url(#fur)"/>
-  <ellipse cx="36" cy="56" rx="10" ry="6" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="92" cy="56" rx="10" ry="6" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="49" cy="71.5" rx="7" ry="5.25" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="79" cy="71.5" rx="7" ry="5.25" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="64" cy="97" rx="29" ry="17" fill="url(#muzzle)"/>
-  <ellipse cx="48.5" cy="72" rx="3.5" ry="4" fill="#3D2817"/>
-  <ellipse cx="79.5" cy="72" rx="3.5" ry="4" fill="#3D2817"/>
-  <circle cx="46.75" cy="69.75" r="1.1" fill="#ffffff"/>
-  <circle cx="77.75" cy="69.75" r="1.1" fill="#ffffff"/>
-  <rect x="53.5" y="84" width="21" height="11" rx="5" fill="#3D2817"/>
-  <ellipse cx="57" cy="86" rx="3.75" ry="2" fill="#EECDA0" opacity="0.6"/>
-  <path d="M 64 95 v 6.5" stroke="#3D2817" stroke-width="1.4" stroke-linecap="round" fill="none"/>
-  <path d="M 54.5 97 A 9.5 7 0 0 0 73.5 97" fill="none" stroke="#3D2817" stroke-width="1.4" stroke-linecap="round"/>
+  <ellipse cx="66" cy="100" rx="98" ry="86" fill="#7A4A0E" opacity="0.3" filter="url(#soft)"/>
+  <circle cx="22.5" cy="32.5" r="15" fill="url(#fur)"/>
+  <circle cx="105.5" cy="32.5" r="15" fill="url(#fur)"/>
+  <circle cx="22" cy="31.5" r="7" fill="#FBE3C0"/>
+  <circle cx="106" cy="31.5" r="7" fill="#FBE3C0"/>
+  <ellipse cx="64" cy="64.5" rx="59" ry="56" fill="url(#fur)"/>
+  <ellipse cx="30" cy="60" rx="15" ry="7.5" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
+  <ellipse cx="98" cy="60" rx="15" ry="7.5" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
+  <ellipse cx="43" cy="73.5" rx="11" ry="8" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
+  <ellipse cx="85" cy="73.5" rx="11" ry="8" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
+  <ellipse cx="64" cy="101" rx="35.5" ry="21" fill="url(#muzzle)"/>
+  <ellipse cx="42.5" cy="75" rx="4.25" ry="4.75" fill="#3D2817"/>
+  <ellipse cx="85.5" cy="75" rx="4.25" ry="4.75" fill="#3D2817"/>
+  <circle cx="41.75" cy="73.25" r="1.75" fill="#ffffff"/>
+  <circle cx="84.75" cy="73.25" r="1.75" fill="#ffffff"/>
+  <rect x="51.5" y="88" width="25" height="13.5" rx="6.5" fill="#3D2817"/>
+  <ellipse cx="56" cy="91.5" rx="5.25" ry="2.75" fill="#EECDA0" opacity="0.6"/>
+  <path d="M 64 101 v 9" stroke="#3D2817" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+  <path d="M 50 102.5 A 14 9.5 0 0 0 78 102.5" fill="none" stroke="#3D2817" stroke-width="1.5" stroke-linecap="round"/>
 </svg>

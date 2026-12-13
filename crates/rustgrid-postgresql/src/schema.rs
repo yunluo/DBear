@@ -676,6 +676,26 @@ pub(crate) async fn table_schema(
     .and_then(|row| row.try_get::<String, _>(0).ok())
     .unwrap_or_default();
 
+    // Declarative partitions: `pg_get_partkeydef` renders the strategy plus key columns
+    // (`RANGE (id)`); the `PARTITION BY` keyword is prepended so the field carries the complete
+    // clause, matching the MySQL driver. Empty for plain tables — the join against
+    // pg_partitioned_table already filters those out.
+    let partitioning = sqlx::query(
+        "SELECT pg_get_partkeydef(c.oid) \
+         FROM pg_class c \
+         JOIN pg_partitioned_table pt ON pt.partrelid = c.oid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND c.relname = $2",
+    )
+    .bind(&schema_name)
+    .bind(&bare)
+    .fetch_optional(&pool)
+    .await
+    .map_err(map_query_error)?
+    .and_then(|row| row.try_get::<String, _>(0).ok())
+    .map(|key| format!("PARTITION BY {key}"))
+    .unwrap_or_default();
+
     Ok(TableSchema {
         columns,
         indexes,
@@ -685,7 +705,7 @@ pub(crate) async fn table_schema(
         rules,
         foreign_keys,
         triggers,
-        partitioning: String::new(),
+        partitioning,
         options: TableOptions {
             comment,
             ..Default::default()
