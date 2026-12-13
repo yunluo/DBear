@@ -376,7 +376,7 @@ impl AppView {
                     d.flex().flex_col().flex_1().min_w(px(0.0)).min_h(px(0.0))
                 }))
                 .into_any_element(),
-            GridSubTab::Columns => self.render_grid_columns_page(grid_id, cx),
+            GridSubTab::Columns => self.render_grid_props_page(grid_id, cx),
             GridSubTab::Ddl => self.render_grid_ddl_page(grid_id, cx),
         };
 
@@ -391,9 +391,136 @@ impl AppView {
             .child(page)
     }
 
-    /// The 属性 sub-tab: the table's column structure, read from the catalog.
-    fn render_grid_columns_page(&self, grid_id: u64, _cx: &mut Context<'_, Self>) -> AnyElement {
+    /// The 属性 sub-tab, laid out like DBeaver's table editor: a left-hand page list (列/约束/
+    /// 外键/索引/触发器/分区) beside the selected page's grid. Columns load from the catalog; the
+    /// metadata pages share one lazily-loaded `table_schema`.
+    fn render_grid_props_page(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
+        let active = self
+            .grid_props_pages
+            .get(&grid_id)
+            .copied()
+            .unwrap_or(GridPropsPage::Columns);
+
+        let mut list = div()
+            .id(SharedString::from(format!("grid-props-list-{grid_id}")))
+            .flex_none()
+            .w(px(140.0))
+            .flex()
+            .flex_col()
+            .py_1()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(rgb(theme.border));
+        for (page, label_key, icon) in [
+            (
+                GridPropsPage::Columns,
+                "tree.folder.columns",
+                "icons/dbeaver/folder_table.svg",
+            ),
+            (
+                GridPropsPage::Constraints,
+                "tree.folder.constraints",
+                "icons/dbeaver/folder_constraint.svg",
+            ),
+            (
+                GridPropsPage::ForeignKeys,
+                "tree.folder.foreign_keys",
+                "icons/dbeaver/folder_link.svg",
+            ),
+            (
+                GridPropsPage::Indexes,
+                "tree.folder.indexes",
+                "icons/dbeaver/folder.svg",
+            ),
+            (
+                GridPropsPage::Triggers,
+                "tree.folder.triggers",
+                "icons/dbeaver/trigger.svg",
+            ),
+            (
+                GridPropsPage::Partitions,
+                "tree.folder.partitions",
+                "icons/dbeaver/partition.svg",
+            ),
+        ] {
+            let selected = active == page;
+            let click_app = cx.weak_entity();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "grid-props-{grid_id}-{}",
+                        page as usize
+                    )))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .h(px(26.0))
+                    .mx_1()
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .when(selected, move |style| {
+                        style
+                            .bg(rgb(theme.tree_active_bg))
+                            .text_color(rgb(theme.tree_active_text))
+                    })
+                    .when(!selected, move |style| {
+                        style
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .text_color(rgb(theme.text))
+                    })
+                    .child(tree_img(icon))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(t!(label_key).to_string()),
+                    )
+                    .on_click(move |_event, _window, cx| {
+                        let _ = click_app.update(cx, |app, cx| {
+                            app.set_grid_props_page(grid_id, page, cx);
+                        });
+                    }),
+            );
+        }
+
+        let content: AnyElement = match active {
+            GridPropsPage::Columns => self.render_props_columns_page(grid_id),
+            GridPropsPage::Constraints => self.render_props_constraints_page(grid_id),
+            GridPropsPage::ForeignKeys => self.render_props_foreign_keys_page(grid_id),
+            GridPropsPage::Indexes => self.render_props_indexes_page(grid_id),
+            GridPropsPage::Triggers => self.render_props_triggers_page(grid_id),
+            GridPropsPage::Partitions => self.render_props_partitions_page(grid_id),
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(list)
+            .child(content)
+            .into_any_element()
+    }
+
+    /// The 列 page: the table's column structure from the catalog, DBeaver's column grid with a
+    /// type mark per row. Default values arrive with the shared schema once it lands.
+    fn render_props_columns_page(&self, grid_id: u64) -> AnyElement {
+        let theme = self.theme;
+        let defaults = match self.grid_table_schema.get(&grid_id) {
+            Some(Loadable::Loaded(schema)) => schema
+                .columns
+                .iter()
+                .map(|column| (column.name.clone(), column.default.clone()))
+                .collect::<std::collections::HashMap<_, _>>(),
+            _ => std::collections::HashMap::new(),
+        };
         match self.grid_columns.get(&grid_id) {
             None | Some(Loadable::Idle) => div().into_any_element(),
             Some(Loadable::Loading) => div()
@@ -415,42 +542,26 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w(px(0.0))
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .text_size(px(12.0));
-                // Header row.
-                let mut header = div()
-                    .flex()
-                    .flex_row()
-                    .flex_none()
-                    .h(px(24.0))
-                    .items_center()
-                    .bg(rgb(theme.header_bg))
-                    .text_color(rgb(theme.text_muted))
-                    .border_b_1()
-                    .border_color(rgb(theme.border));
-                for (label, width) in [
-                    ("".to_string(), 26.0),
-                    (t!("grid.columns.name").to_string(), 200.0),
-                    (t!("grid.columns.type").to_string(), 160.0),
-                    (t!("grid.columns.nullable").to_string(), 80.0),
-                    (t!("grid.columns.comment").to_string(), 240.0),
-                ] {
-                    header = header.child(
-                        div()
-                            .flex_none()
-                            .w(px(width))
-                            .px_2()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(label.to_string()),
-                    );
-                }
-                page = page.child(header);
-                for column in columns.iter() {
-                    let name = column.name.clone();
-                    let data_type = column.data_type.clone();
-                    let comment = column.comment.clone();
+                page = page.child(Self::props_header_row(
+                    theme,
+                    &[
+                        (t!("grid.columns.name").to_string(), 200.0),
+                        ("#".to_string(), 36.0),
+                        (t!("grid.columns.type").to_string(), 160.0),
+                        (t!("grid.columns.nullable").to_string(), 80.0),
+                        (t!("grid.props.col_default").to_string(), 160.0),
+                        (t!("grid.columns.comment").to_string(), 0.0),
+                    ],
+                ));
+                for (position, column) in columns.iter().enumerate() {
+                    let default = defaults
+                        .get(&column.name)
+                        .cloned()
+                        .unwrap_or_default();
                     page = page.child(
                         div()
                             .flex()
@@ -464,65 +575,420 @@ impl AppView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .w(px(26.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(if column.primary_key {
-                                        tree_icon("icons/primary_key.svg", theme.icon_backups)
-                                            .into_any_element()
-                                    } else {
-                                        div().into_any_element()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
                                     .w(px(200.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
                                     .px_2()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .child(name),
+                                    .child(tree_img(super::sidebar::column_type_icon(
+                                        &column.data_type,
+                                    )))
+                                    .child(column.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(160.0))
-                                    .px_2()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(data_type),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(80.0))
-                                    .px_2()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(if column.nullable {
-                                        t!("grid.columns.nullable_yes").to_string()
-                                    } else {
-                                        t!("grid.columns.nullable_no").to_string()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .px_2()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(comment),
-                            ),
+                            .child(Self::props_cell(
+                                theme,
+                                (position + 1).to_string(),
+                                36.0,
+                                true,
+                            ))
+                            .child(Self::props_cell(
+                                theme,
+                                column.data_type.clone(),
+                                160.0,
+                                true,
+                            ))
+                            .child(Self::props_cell(
+                                theme,
+                                if column.nullable {
+                                    t!("grid.columns.nullable_yes").to_string()
+                                } else {
+                                    t!("grid.columns.nullable_no").to_string()
+                                },
+                                80.0,
+                                true,
+                            ))
+                            .child(Self::props_cell(theme, default, 160.0, false))
+                            .child(Self::props_cell(
+                                theme,
+                                column.comment.clone(),
+                                0.0,
+                                true,
+                            )),
                     );
                 }
                 page.into_any_element()
             }
         }
+    }
+
+    /// The 约束 page: primary keys, unique keys, checks and exclusion constraints in one grid.
+    fn render_props_constraints_page(&self, grid_id: u64) -> AnyElement {
+        let theme = self.theme;
+        self.props_schema_page(grid_id, |schema| {
+            let mut rows: Vec<(&'static str, Vec<String>)> = Vec::new();
+            for index in schema.indexes.iter().filter(|index| index.primary) {
+                rows.push((
+                    "icons/dbeaver/key.svg",
+                    vec![
+                        index.name.clone(),
+                        t!("grid.props.type_primary").to_string(),
+                        index
+                            .columns
+                            .iter()
+                            .map(|column| column.name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ],
+                ));
+            }
+            for key in schema.unique_keys.iter() {
+                rows.push((
+                    "icons/dbeaver/key.svg",
+                    vec![
+                        key.name.clone(),
+                        t!("grid.props.type_unique").to_string(),
+                        key.columns.join(", "),
+                    ],
+                ));
+            }
+            for check in schema.checks.iter() {
+                rows.push((
+                    "icons/dbeaver/constraint.svg",
+                    vec![
+                        check.name.clone(),
+                        t!("grid.props.type_check").to_string(),
+                        check.expression.clone(),
+                    ],
+                ));
+            }
+            for exclude in schema.excludes.iter() {
+                rows.push((
+                    "icons/dbeaver/constraint.svg",
+                    vec![
+                        exclude.name.clone(),
+                        t!("grid.props.type_exclude").to_string(),
+                        exclude.definition.clone(),
+                    ],
+                ));
+            }
+            Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_name").to_string(), 200.0),
+                    (t!("grid.props.col_type").to_string(), 120.0),
+                    (t!("grid.props.col_definition").to_string(), 0.0),
+                ],
+                rows,
+            )
+        })
+    }
+
+    /// The 外键 page: each foreign key with its columns and the referenced table.
+    fn render_props_foreign_keys_page(&self, grid_id: u64) -> AnyElement {
+        let theme = self.theme;
+        self.props_schema_page(grid_id, |schema| {
+            let rows = schema
+                .foreign_keys
+                .iter()
+                .map(|key| {
+                    let referenced = if key.referenced_schema.is_empty() {
+                        format!(
+                            "{} ({})",
+                            key.referenced_table,
+                            key.referenced_columns.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "{}.{} ({})",
+                            key.referenced_schema,
+                            key.referenced_table,
+                            key.referenced_columns.join(", ")
+                        )
+                    };
+                    (
+                        "icons/dbeaver/foreign_key.svg",
+                        vec![
+                            key.name.clone(),
+                            key.columns.join(", "),
+                            referenced,
+                            key.on_delete.clone(),
+                            key.on_update.clone(),
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>();
+            Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_name").to_string(), 180.0),
+                    (t!("grid.props.col_columns").to_string(), 160.0),
+                    (t!("grid.props.col_referenced").to_string(), 240.0),
+                    (t!("design.fk.delete").to_string(), 100.0),
+                    (t!("design.fk.update").to_string(), 100.0),
+                ],
+                rows,
+            )
+        })
+    }
+
+    /// The 索引 page: every declared index (constraint-backed ones included), unlike the tree's
+    /// 索引 folder which lists only standalone indexes.
+    fn render_props_indexes_page(&self, grid_id: u64) -> AnyElement {
+        let theme = self.theme;
+        self.props_schema_page(grid_id, |schema| {
+            let rows = schema
+                .indexes
+                .iter()
+                .map(|index| {
+                    (
+                        "icons/dbeaver/index.svg",
+                        vec![
+                            index.name.clone(),
+                            index
+                                .columns
+                                .iter()
+                                .map(|column| {
+                                    if column.descending {
+                                        format!("{} DESC", column.name)
+                                    } else {
+                                        column.name.clone()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            if index.unique {
+                                t!("grid.columns.nullable_yes").to_string()
+                            } else {
+                                t!("grid.columns.nullable_no").to_string()
+                            },
+                            index.index_type.clone(),
+                            index.comment.clone(),
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>();
+            Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_name").to_string(), 200.0),
+                    (t!("grid.props.col_columns").to_string(), 220.0),
+                    (t!("grid.props.col_unique").to_string(), 80.0),
+                    (t!("grid.props.col_method").to_string(), 100.0),
+                    (t!("grid.columns.comment").to_string(), 0.0),
+                ],
+                rows,
+            )
+        })
+    }
+
+    /// The 触发器 page: each trigger's timing, event and statement.
+    fn render_props_triggers_page(&self, grid_id: u64) -> AnyElement {
+        let theme = self.theme;
+        self.props_schema_page(grid_id, |schema| {
+            let rows = schema
+                .triggers
+                .iter()
+                .map(|trigger| {
+                    (
+                        "icons/dbeaver/trigger.svg",
+                        vec![
+                            trigger.name.clone(),
+                            trigger.timing.clone(),
+                            trigger.event.clone(),
+                            trigger.statement.clone(),
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>();
+            Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_name").to_string(), 180.0),
+                    (t!("grid.props.col_timing").to_string(), 90.0),
+                    (t!("grid.props.col_event").to_string(), 110.0),
+                    (t!("grid.props.col_statement").to_string(), 0.0),
+                ],
+                rows,
+            )
+        })
+    }
+
+    /// The 分区 page: the table's `PARTITION BY` clause, or a quiet note when it is not
+    /// partitioned. The per-partition rows live in the tree's 分区 folder.
+    fn render_props_partitions_page(&self, grid_id: u64) -> AnyElement {
+        let theme = self.theme;
+        self.props_schema_page(grid_id, |schema| {
+            let clause = schema.partitioning.trim().to_string();
+            if clause.is_empty() {
+                div()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.props.no_partitions").to_string())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("props-partitioning")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(rgb(theme.text_muted))
+                            .text_size(px(12.0))
+                            .child(t!("grid.props.partitioning_clause").to_string()),
+                    )
+                    .child(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(12.0))
+                            .child(clause),
+                    )
+                    .into_any_element()
+            }
+        })
+    }
+
+    /// The shared Loadable pane behind the metadata pages: a spinner/danger pane while the
+    /// table's `table_schema` loads, then `build`'s grid over the loaded schema.
+    fn props_schema_page(
+        &self,
+        grid_id: u64,
+        build: impl FnOnce(&rustgrid_core::TableSchema) -> AnyElement,
+    ) -> AnyElement {
+        let theme = self.theme;
+        match self.grid_table_schema.get(&grid_id) {
+            None | Some(Loadable::Idle) => div().into_any_element(),
+            Some(Loadable::Loading) => div()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new().small())
+                .into_any_element(),
+            Some(Loadable::Failed(error)) => div()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(theme.danger))
+                .child(error.clone())
+                .into_any_element(),
+            Some(Loadable::Loaded(schema)) => build(schema),
+        }
+    }
+
+    /// One metadata cell: a fixed or stretching column of text (`muted` dims it like DBeaver's
+    /// non-name columns).
+    fn props_cell(theme: Theme, text: String, width: f32, muted: bool) -> Div {
+        let cell = if width > 0.0 {
+            div().flex_none().w(px(width))
+        } else {
+            div().flex_1().min_w(px(0.0))
+        };
+        cell.px_2()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .when(muted, |style| style.text_color(rgb(theme.text_muted)))
+            .child(text)
+    }
+
+    /// A metadata grid's header row: `(label, width)` pairs (`0.0` = stretch).
+    fn props_header_row(theme: Theme, columns: &[(String, f32)]) -> Div {
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h(px(24.0))
+            .items_center()
+            .bg(rgb(theme.header_bg))
+            .text_color(rgb(theme.text_muted))
+            .border_b_1()
+            .border_color(rgb(theme.border));
+        for (label, width) in columns {
+            let cell = if *width > 0.0 {
+                div().flex_none().w(px(*width))
+            } else {
+                div().flex_1().min_w(px(0.0))
+            };
+            header = header.child(
+                cell.px_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(label.clone()),
+            );
+        }
+        header
+    }
+
+    /// A metadata grid: the header row plus `(icon, cells…)` rows of the given widths
+    /// (`0.0` = stretch). The first column carries the icon, the rest render muted.
+    fn props_grid(
+        theme: Theme,
+        columns: &[(String, f32)],
+        rows: Vec<(&'static str, Vec<String>)>,
+    ) -> AnyElement {
+        let mut page = div()
+            .id("props-grid-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .text_size(px(12.0));
+        page = page.child(Self::props_header_row(theme, columns));
+        for (icon, cells) in rows {
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .h(px(22.0))
+                .items_center()
+                .border_b_1()
+                .border_color(rgb(theme.grid_line))
+                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)));
+            for (position, (_label, width)) in columns.iter().enumerate() {
+                let text = cells.get(position).cloned().unwrap_or_default();
+                if position == 0 {
+                    row = row.child(
+                        div()
+                            .flex_none()
+                            .w(px(*width))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(tree_img(icon))
+                            .child(text),
+                    );
+                } else {
+                    let cell = if *width > 0.0 {
+                        div().flex_none().w(px(*width))
+                    } else {
+                        div().flex_1().min_w(px(0.0))
+                    };
+                    row = row.child(
+                        cell.px_2()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(rgb(theme.text_muted))
+                            .child(text),
+                    );
+                }
+            }
+            page = page.child(row);
+        }
+        page.into_any_element()
     }
 
     /// The DDL sub-tab: the table's `CREATE` statement, from the driver's backup metadata.
@@ -573,8 +1039,26 @@ impl AppView {
         self.grid_sub_tabs.insert(grid_id, tab);
         match tab {
             GridSubTab::Data => {}
-            GridSubTab::Columns => self.ensure_grid_columns(grid_id, cx),
+            GridSubTab::Columns => {
+                self.ensure_grid_columns(grid_id, cx);
+                self.ensure_grid_table_schema(grid_id, cx);
+            }
             GridSubTab::Ddl => self.ensure_grid_ddl(grid_id, cx),
+        }
+        cx.notify();
+    }
+
+    /// Switch the 属性 editor's page list selection. Metadata pages (约束/外键/索引/触发器/分区)
+    /// all read the one shared `table_schema`, fetched on the first visit.
+    pub(super) fn set_grid_props_page(
+        &mut self,
+        grid_id: u64,
+        page: GridPropsPage,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.grid_props_pages.insert(grid_id, page);
+        if page != GridPropsPage::Columns {
+            self.ensure_grid_table_schema(grid_id, cx);
         }
         cx.notify();
     }
@@ -614,6 +1098,51 @@ impl AppView {
                     grid_id,
                     match result {
                         Ok(columns) => Loadable::Loaded(columns),
+                        Err(error) => Loadable::Failed(error),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Fetch the table's full schema once for the 属性 metadata pages (约束/外键/索引/触发器/分区).
+    fn ensure_grid_table_schema(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+        if self.grid_table_schema.contains_key(&grid_id) {
+            return;
+        }
+        let Some(grid) = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+        else {
+            return;
+        };
+        let (connection, database, table) = {
+            let state = &grid.read(cx).state;
+            (
+                state.connection.clone(),
+                state.database.clone(),
+                state.table.clone(),
+            )
+        };
+        self.grid_table_schema.insert(grid_id, Loadable::Loading);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move { connection.table_schema(&database, &table).await })
+                .await
+            {
+                Ok(inner) => inner.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.grid_table_schema.insert(
+                    grid_id,
+                    match result {
+                        Ok(schema) => Loadable::Loaded(schema),
                         Err(error) => Loadable::Failed(error),
                     },
                 );

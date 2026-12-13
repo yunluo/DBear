@@ -180,7 +180,7 @@ fn database_schemas(database: &DatabaseNode) -> Vec<String> {
 
 /// The DBeaver type mark for a column's declared type: `123` numerics, `A-Z` strings, a clock
 /// for datetimes, a checkbox for booleans — matching the marks DBeaver draws next to columns.
-fn column_type_icon(data_type: &str) -> &'static str {
+pub(super) fn column_type_icon(data_type: &str) -> &'static str {
     if data_type.trim_end().ends_with("[]") {
         return "icons/dbeaver/types/array.svg";
     }

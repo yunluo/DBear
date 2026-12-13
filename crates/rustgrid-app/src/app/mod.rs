@@ -187,6 +187,17 @@ pub(super) enum GridSubTab {
     Ddl,
 }
 
+/// A page inside the 属性 editor (DBeaver's left-hand page list: 列/约束/外键/索引/触发器/分区).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GridPropsPage {
+    Columns,
+    Constraints,
+    ForeignKeys,
+    Indexes,
+    Triggers,
+    Partitions,
+}
+
 /// The keymap's marker for a workspace-wide command: bound with no key context, so it fires
 /// whatever has focus (or nothing), and handled at app level (`AppView::new`).
 const WORKSPACE_CONTEXT: &str = "Workspace";
@@ -2544,6 +2555,10 @@ pub struct AppView {
     grid_sub_tabs: std::collections::HashMap<u64, GridSubTab>,
     grid_columns: std::collections::HashMap<u64, Loadable<Vec<rustgrid_core::ColumnInfo>>>,
     grid_ddl: std::collections::HashMap<u64, Loadable<String>>,
+    /// The 属性 editor's active page and the lazily-loaded `table_schema` behind the metadata
+    /// pages (约束/外键/索引/触发器/分区), keyed by grid id.
+    grid_props_pages: std::collections::HashMap<u64, GridPropsPage>,
+    grid_table_schema: std::collections::HashMap<u64, Loadable<rustgrid_core::TableSchema>>,
     connections: Vec<ConnectionNode>,
     grids: Vec<Entity<GridView>>,
     designs: Vec<Entity<design::TableDesignView>>,
@@ -3645,6 +3660,8 @@ impl AppView {
             grid_sub_tabs: std::collections::HashMap::new(),
             grid_columns: std::collections::HashMap::new(),
             grid_ddl: std::collections::HashMap::new(),
+            grid_props_pages: std::collections::HashMap::new(),
+            grid_table_schema: std::collections::HashMap::new(),
             connections,
             grids: Vec::new(),
             designs: Vec::new(),
