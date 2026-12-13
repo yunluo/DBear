@@ -121,7 +121,7 @@ pub(crate) fn cell(value: &Value) -> CellValue {
         Value::SimpleString(text) => CellValue::Text(text.clone()),
         Value::VerbatimString { text, .. } => CellValue::Text(text.clone()),
         Value::Okay => CellValue::Text("OK".to_string()),
-        Value::BigNumber(number) => CellValue::Text(number.to_string()),
+        Value::BigNumber(number) => CellValue::Text(String::from_utf8_lossy(number).into_owned()),
         Value::ServerError(error) => CellValue::Text(format!("{error:?}")),
         nested => CellValue::Text(nested_text(nested)),
     }
@@ -138,7 +138,7 @@ pub(crate) fn nested_text(value: &Value) -> String {
         Value::SimpleString(text) => text.clone(),
         Value::VerbatimString { text, .. } => text.clone(),
         Value::Okay => "OK".to_string(),
-        Value::BigNumber(number) => number.to_string(),
+        Value::BigNumber(number) => String::from_utf8_lossy(number).into_owned(),
         Value::ServerError(error) => format!("{error:?}"),
         Value::Array(items) | Value::Set(items) => {
             let rendered: Vec<String> = items.iter().map(nested_text).collect();
@@ -156,6 +156,8 @@ pub(crate) fn nested_text(value: &Value) -> String {
             format!("[{}]", rendered.join(", "))
         }
         Value::Attribute { data, .. } => nested_text(data),
+        // redis 1.x may add reply variants; render whatever arrives rather than fail.
+        other => format!("{other:?}"),
     }
 }
 

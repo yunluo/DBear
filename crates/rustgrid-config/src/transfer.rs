@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use aes::Aes128;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use cbc::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use chacha20poly1305::aead::{Aead, Generate, KeyInit as _};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rustgrid_core::{
@@ -245,12 +245,12 @@ fn parse_navicat(content: &str) -> Result<ParsedConnections, TransferError> {
             Ok(quick_xml::events::Event::Eof) => break,
             Ok(quick_xml::events::Event::Start(element))
             | Ok(quick_xml::events::Event::Empty(element)) => {
-                if !element.name().as_ref().eq_ignore_ascii_case(b"Connection") {
+                if !element.name().as_ref().eq_ignore_ascii_case("Connection") {
                     continue;
                 }
                 let mut values: BTreeMap<String, String> = BTreeMap::new();
                 for attribute in element.attributes().flatten() {
-                    let key = normalize_key(&String::from_utf8_lossy(attribute.key.as_ref()));
+                    let key = normalize_key(attribute.key.as_ref());
                     let value = attribute
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .map(|value| value.into_owned())
@@ -534,7 +534,7 @@ fn decrypt_navicat_password(value: &str) -> Option<String> {
 /// Navicat 12+: AES-128-CBC with the fixed `libcckeylibcckey` key / `libcciv libcciv ` IV.
 fn decrypt_navicat_v2(ciphertext: &[u8]) -> Option<String> {
     let plaintext = cbc::Decryptor::<Aes128>::new(NAVICAT_KEY.into(), NAVICAT_IV.into())
-        .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
+        .decrypt_padded_vec::<Pkcs7>(ciphertext)
         .ok()?;
     String::from_utf8(plaintext).ok()
 }
@@ -1114,13 +1114,13 @@ where
 mod tests {
     use super::*;
     use crate::ConnectionGroup;
-    use cbc::cipher::BlockEncryptMut;
+    use cbc::cipher::BlockModeEncrypt;
 
     /// Encrypt like Navicat: AES-128-CBC + PKCS7, hex-encoded (upper-case).
     fn encrypt_navicat(password: &str) -> String {
         type Enc = cbc::Encryptor<Aes128>;
         let ciphertext = Enc::new(NAVICAT_KEY.into(), NAVICAT_IV.into())
-            .encrypt_padded_vec_mut::<Pkcs7>(password.as_bytes());
+            .encrypt_padded_vec::<Pkcs7>(password.as_bytes());
         hex::encode_upper(ciphertext)
     }
 

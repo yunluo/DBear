@@ -16,8 +16,8 @@ use redis::cluster::ClusterClient;
 use redis::cluster_async::ClusterConnection;
 use redis::sentinel::{SentinelClientBuilder, SentinelServerType};
 use redis::{
-    Client, Cmd, ConnectionAddr, ConnectionInfo, ErrorKind, Msg, ProtocolVersion,
-    RedisConnectionInfo, RedisError, TlsCertificates, Value,
+    Client, Cmd, ConnectionAddr, ConnectionInfo, ErrorKind, IntoConnectionInfo, Msg,
+    ProtocolVersion, RedisConnectionInfo, RedisError, TlsCertificates, Value,
 };
 use rustgrid_core::{
     BackupObjectKind, CellValue, ColumnInfo, Connection, ConnectionConfig, DatabaseInfo,
@@ -130,10 +130,10 @@ impl SentinelSetup {
 
         let mut config = redis::AsyncConnectionConfig::new();
         if let Some(timeout) = self.connect_timeout {
-            config = config.set_connection_timeout(timeout);
+            config = config.set_connection_timeout(Some(timeout));
         }
         if let Some(timeout) = timeout {
-            config = config.set_response_timeout(timeout);
+            config = config.set_response_timeout(Some(timeout));
         }
         client
             .get_async_connection_with_config(&config)
@@ -172,15 +172,7 @@ impl SingleSetup {
         } else {
             ConnectionAddr::Tcp(host.to_string(), port)
         };
-        let info = ConnectionInfo {
-            addr: address,
-            redis: RedisConnectionInfo {
-                db,
-                username: self.username.clone(),
-                password: self.password.clone(),
-                protocol: ProtocolVersion::RESP2,
-            },
-        };
+        let info = info_for_addr(address, db, &self.username, &self.password);
         match &self.tls.certs {
             Some(certs) => Client::build_with_tls(info, certs.clone()).map_err(connect_error),
             None => Client::open(info).map_err(connect_error),
@@ -720,10 +712,10 @@ async fn connect_client(
 ) -> Result<MultiplexedConnection> {
     let mut config = redis::AsyncConnectionConfig::new();
     if let Some(timeout) = connect_timeout {
-        config = config.set_connection_timeout(timeout);
+        config = config.set_connection_timeout(Some(timeout));
     }
     if let Some(timeout) = response_timeout {
-        config = config.set_response_timeout(timeout);
+        config = config.set_response_timeout(Some(timeout));
     }
     client
         .get_multiplexed_async_connection_with_config(&config)
@@ -1924,15 +1916,30 @@ fn connection_info(
     } else {
         ConnectionAddr::Tcp(host.to_string(), port)
     };
-    ConnectionInfo {
-        addr,
-        redis: RedisConnectionInfo {
-            db,
-            username: username.clone(),
-            password: password.clone(),
-            protocol: ProtocolVersion::RESP2,
-        },
+    info_for_addr(addr, db, username, password)
+}
+
+/// Build a Redis connection description. redis 1.x made both structs' fields private, so the
+/// transport comes from the address and the db/credentials from the settings builders; RESP2 is
+/// kept as the protocol so the grid's command/reply handling sees the same shapes as before.
+fn info_for_addr(
+    addr: ConnectionAddr,
+    db: i64,
+    username: &Option<String>,
+    password: &Option<String>,
+) -> ConnectionInfo {
+    let mut redis = RedisConnectionInfo::default()
+        .set_db(db)
+        .set_protocol(ProtocolVersion::RESP2);
+    if let Some(username) = username.as_deref() {
+        redis = redis.set_username(username);
     }
+    if let Some(password) = password.as_deref() {
+        redis = redis.set_password(password);
+    }
+    addr.into_connection_info()
+        .expect("a ConnectionAddr always converts")
+        .set_redis_settings(redis)
 }
 
 impl TlsPlan {

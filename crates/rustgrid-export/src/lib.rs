@@ -470,7 +470,7 @@ impl XlsxSink {
             .map(|name| display_width(name) as f64)
             .collect();
         let next_row = {
-            let worksheet = workbook.add_worksheet_with_constant_memory();
+            let worksheet = workbook.add_worksheet_with_constant_memory()?;
             worksheet.set_name(sheet_name(table))?;
             if include_header {
                 let header = xlsx_header_format();

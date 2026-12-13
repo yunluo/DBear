@@ -66,8 +66,8 @@ tiberius = { version = "0.13", default-features = false, features = ["tds80", "r
 oracledb = { version = "=26.0.0-beta.4", default-features = false }
 # Redis: the official redis-rs client. The driver enables only the async, cluster, sentinel and
 # rustls-TLS features it uses, so the tree stays small.
-redis = { version = "0.32", default-features = false }
-libloading = "0.8"
+redis = { version = "1", default-features = false }
+libloading = "0.9"
 bb8 = { version = "0.9", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
 uuid = { version = "1", default-features = false }
@@ -104,27 +104,27 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 lsp-types = "0.97"
 ropey = "=2.0.0-beta.1"
-sqlparser = "0.62"
+sqlparser = "0.64"
 sqlformat = "0.5"
-rust_xlsxwriter = { version = "0.99", default-features = false, features = ["chrono", "constant_memory"] }
-calamine = { version = "0.36", default-features = false, features = ["dates"] }
+rust_xlsxwriter = { version = "0.105", default-features = false, features = ["chrono", "constant_memory"] }
+calamine = { version = "0.40", default-features = false, features = ["dates"] }
 encoding_rs = "0.8"
 dtparse = "2"
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Connection import/export. RustGrid's own `.rgc` and DBX's plain export are JSON (serde_json);
 # Navicat's `.ncx` is XML with the password stored as AES-128-CBC (the same scheme DBX reads).
 # `aes`/`cbc`/`hex`/`quick-xml` were already in the lock file as transitive dependencies, so this
 # adds no new crates to the tree.
-quick-xml = "0.41"
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+quick-xml = "0.42"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
 # Navicat 11 `.ncx` passwords use Blowfish; Navicat 12+ use AES-128-CBC (above).
 blowfish = "0.10"
 hex = "0.4"
 # GitHub-Releases self-update: detection, download of the portable archive for the running target,
 # in-place replacement and relaunch. Uses ureq (blocking, rustls) instead of the default reqwest
 # client to keep the dependency tree small.
-self_update = { version = "1.3", default-features = false, features = [
+self_update = { version = "1.4", default-features = false, features = [
     "github",
     "manifest",
     "checksums",
@@ -137,13 +137,13 @@ self_update = { version = "1.3", default-features = false, features = [
     "compression-tar-gz",
 ] }
 chacha20poly1305 = "0.11"
-base64 = "0.22"
-russh = { version = "0.63", default-features = false, features = ["ring", "rsa"] }
-sha1 = "0.10"
-zstd = "0.13"
+base64 = "0.23"
+russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
+sha1 = "0.11"
+zstd = "0.14"
 raw-window-handle = "0.6"
 embed-resource = "3"
-windows = { version = "0.61", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
