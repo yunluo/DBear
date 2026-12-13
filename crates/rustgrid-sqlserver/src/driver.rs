@@ -249,8 +249,8 @@ impl Driver for SqlServerDriver {
             display_name: "SQL Server".to_string(),
             default_port: 1433,
             is_file_based: false,
-            icon: "icons/sqlserver.svg",
-            icon_style: DriverIconStyle::Brand(0xcc2927),
+            icon: "icons/drivers/sqlserver.png",
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)

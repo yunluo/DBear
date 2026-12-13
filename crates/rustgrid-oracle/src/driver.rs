@@ -208,8 +208,8 @@ impl Driver for OracleDriver {
             display_name: "Oracle".to_string(),
             default_port: 1521,
             is_file_based: false,
-            icon: "icons/oracle.svg",
-            icon_style: DriverIconStyle::Brand(0xC74634),
+            icon: "icons/drivers/oracle.png",
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)

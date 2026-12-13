@@ -2158,6 +2158,15 @@ impl AppView {
                     let plan = match outcome {
                         Ok(plan) => plan,
                         Err(error) => {
+                            // The failed statement belongs in the history too, with its error.
+                            self.query_history.push(QueryHistoryEntry {
+                                at: std::time::SystemTime::now(),
+                                connection: connection_name.clone(),
+                                statement: statement.clone(),
+                                elapsed,
+                                rows: 0,
+                                error: Some(error.clone()),
+                            });
                             results.push(QueryResultSummary {
                                 statement,
                                 elapsed,
@@ -2203,6 +2212,19 @@ impl AppView {
                         rows_affected: result.rows_affected,
                         plan: is_plan,
                     };
+                    // Every executed statement is recorded in the history (DBeaver's Query
+                    // Manager log): the newest first, so the panel shows the latest run on top.
+                    self.query_history.insert(
+                        0,
+                        QueryHistoryEntry {
+                            at: std::time::SystemTime::now(),
+                            connection: connection_name.clone(),
+                            statement: summary.statement.clone(),
+                            elapsed,
+                            rows: summary.row_count,
+                            error: None,
+                        },
+                    );
                     if result.has_result_set {
                         let id = self.next_grid_id;
                         self.next_grid_id += 1;

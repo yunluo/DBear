@@ -595,6 +595,24 @@ pub struct BatchTarget {
     pub skipped: usize,
 }
 
+/// One executed statement in the history (DBeaver's Query Manager log): when it ran, on which
+/// connection, what it was, how long it took and what it returned.
+#[derive(Clone, Debug)]
+pub struct QueryHistoryEntry {
+    /// When the statement finished.
+    pub at: std::time::SystemTime,
+    /// The connection the statement ran on, empty when it had none.
+    pub connection: String,
+    /// The statement as sent.
+    pub statement: String,
+    /// How long it took.
+    pub elapsed: std::time::Duration,
+    /// The rows it returned, zero for a statement without a result set.
+    pub rows: usize,
+    /// Its error message, when it failed.
+    pub error: Option<String>,
+}
+
 /// The state of one connection in a group query run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BatchTargetState {

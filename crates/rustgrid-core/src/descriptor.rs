@@ -23,6 +23,9 @@ pub enum DriverIconStyle {
     /// The badge carries the engine's brand colour while the connection is open, and the status
     /// colour while it is closed (SQLite, SQL Server, PostgreSQL, Oracle).
     Brand(u32),
+    /// The icon is the engine's full-colour brand mark (the PNG DBeaver ships per driver), drawn
+    /// as-is like the tree's other DBeaver marks — the connection state is not painted over it.
+    FullColor,
 }
 
 /// A page (tab) of the New/Edit Connection window, and where an engine-specific field is shown.

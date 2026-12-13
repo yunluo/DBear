@@ -59,9 +59,6 @@ fn object_message(color: u32, text: String) -> AnyElement {
 struct ObjectRenderData {
     mode: ViewMode,
     schema: Option<String>,
-    /// Whether the engine is schema-qualified (SQL Server/PostgreSQL). When true, objects are only
-    /// listed once a schema is selected.
-    supports_schemas: bool,
     tables: Option<Loadable<Vec<rustgrid_core::TableInfo>>>,
     table_statuses: Option<Vec<(String, rustgrid_core::TableStatus)>>,
     routines: Option<Loadable<Vec<RoutineInfo>>>,
@@ -77,13 +74,14 @@ fn table_sort_key(
     status: Option<&rustgrid_core::TableStatus>,
     category: Category,
     column: usize,
+    schema: Option<&str>,
 ) -> SortKey {
     let yes = t!("common.yes").to_string();
     let no = t!("common.no").to_string();
     match category {
         Category::Views => match column {
             1 => SortKey::text(if table.updatable { &yes } else { &no }),
-            _ => SortKey::text(&object_display(&table.name)),
+            _ => SortKey::text(&object_label(&table.name, schema)),
         },
         _ => match column {
             1 => SortKey::number(status.and_then(|s| s.auto_increment).map(|v| v as f64)),
@@ -92,7 +90,7 @@ fn table_sort_key(
             4 => SortKey::opt_text(status.and_then(|s| s.engine.as_deref())),
             5 => SortKey::number(status.and_then(|s| s.rows).map(|v| v as f64)),
             6 => SortKey::opt_text(status.and_then(|s| s.comment.as_deref())),
-            _ => SortKey::text(&object_display(&table.name)),
+            _ => SortKey::text(&object_label(&table.name, schema)),
         },
     }
 }
@@ -172,7 +170,7 @@ fn key_preview(status: Option<&rustgrid_core::TableStatus>) -> String {
 }
 
 /// The sort value of one Functions 详细列表 cell: 名 / 修改日期 / 函数类型 / 决定性 / 注释.
-fn routine_sort_key(routine: &RoutineInfo, column: usize) -> SortKey {
+fn routine_sort_key(routine: &RoutineInfo, column: usize, schema: Option<&str>) -> SortKey {
     let yes = t!("common.yes").to_string();
     let no = t!("common.no").to_string();
     match column {
@@ -180,7 +178,7 @@ fn routine_sort_key(routine: &RoutineInfo, column: usize) -> SortKey {
         2 => SortKey::text(routine.kind.sql_name()),
         3 => SortKey::text(if routine.deterministic { &yes } else { &no }),
         4 => SortKey::text(&single_line(&routine.comment)),
-        _ => SortKey::text(&object_display(&routine.name)),
+        _ => SortKey::text(&object_label(&routine.name, schema)),
     }
 }
 
@@ -199,6 +197,19 @@ pub(super) fn object_display(name: &str) -> String {
         .filter(|(schema, object)| !schema.is_empty() && !object.is_empty())
         .map(|(_, object)| object.to_string())
         .unwrap_or_else(|| name.to_string())
+}
+
+/// The name an object is listed under.
+///
+/// With a schema selected the bare name is enough (`users` under `dbo`), because the selected
+/// schema says which one it is. The list of a whole database spans every schema, so there the
+/// qualified name is kept (`public.users`) — otherwise two schemas' `users` tables would look
+/// like one object.
+fn object_label(name: &str, schema: Option<&str>) -> String {
+    match schema {
+        Some(_) => object_display(name),
+        None => name.to_string(),
+    }
 }
 
 /// Wrap an object row/tile so it publishes its window-space rectangle for the marquee.
@@ -1557,7 +1568,6 @@ impl ObjectPane {
         let ObjectRenderData {
             mode,
             schema,
-            supports_schemas,
             tables,
             table_statuses,
             routines,
@@ -1566,12 +1576,9 @@ impl ObjectPane {
             rename,
         } = data;
         let theme = self.theme;
-        // A schema-qualified engine lists nothing until a schema is selected: showing every
-        // schema's objects would look like the schema was never opened.
-        if supports_schemas && schema.is_none() && self.category != Category::Queries {
-            self.visible_keys.clear();
-            return object_message(theme.text_muted, t!("object.select_schema").to_string());
-        }
+        // A schema-qualified engine lists a database's objects across every schema when no
+        // schema is selected (the names keep their `schema.` prefix there), and only the
+        // selected schema's objects once one is picked.
         let query = search.trim().to_lowercase();
         self.visible_keys.clear();
         if self.category == Category::Functions {
@@ -1598,7 +1605,9 @@ impl ObjectPane {
                     let mut items = items;
                     // 名 / 修改日期 / 函数类型 / 决定性 / 注释, by the header the user clicked.
                     let sort = self.routine_sort;
-                    sort.sort_by(&mut items, |routine| routine_sort_key(routine, sort.column));
+                    sort.sort_by(&mut items, |routine| {
+                        routine_sort_key(routine, sort.column, schema.as_deref())
+                    });
                     self.visible_keys
                         .extend(items.iter().map(|routine| routine.name.clone()));
                     match mode {
@@ -1667,7 +1676,7 @@ impl ObjectPane {
                     if key_value && category == Category::Tables {
                         key_sort_key(table, status, sort.column)
                     } else {
-                        table_sort_key(table, status, category, sort.column)
+                        table_sort_key(table, status, category, sort.column, schema.as_deref())
                     }
                 });
                 self.visible_keys
@@ -1729,7 +1738,7 @@ impl ObjectPane {
             _ => {}
         }
         for table in tables {
-            longest[0] = longest[0].max(ui::approx_text_width(&object_display(&table.name)) + 30.0);
+            longest[0] = longest[0].max(ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0);
             let status = statuses.and_then(|list| {
                 list.iter()
                     .find(|(name, _)| name == &table.name)
@@ -1905,7 +1914,7 @@ impl ObjectPane {
                     .map(|(_, status)| status)
             });
             longest[0] = longest[0].max(ui::approx_text_width(&key_group(&table.name)));
-            longest[1] = longest[1].max(ui::approx_text_width(&object_display(&table.name)) + 30.0);
+            longest[1] = longest[1].max(ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0);
             longest[2] = longest[2].max(ui::approx_text_width(
                 status
                     .and_then(|status| status.engine.as_deref())
@@ -2004,7 +2013,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = table.name.clone();
-        let label_name = object_display(&name);
+        let label_name = object_label(&name, self.schema.as_deref());
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -2139,7 +2148,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = table.name.clone();
-        let label_name = object_display(&name);
+        let label_name = object_label(&name, self.schema.as_deref());
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -2302,7 +2311,7 @@ impl ObjectPane {
         let width = ui::grid_item_width(
             tables
                 .iter()
-                .map(|table| ui::approx_text_width(&object_display(&table.name)))
+                .map(|table| ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())))
                 .fold(0.0, f32::max),
         );
         let rows = self.grid.rows_per_column();
@@ -2341,7 +2350,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = table.name.clone();
-        let label_name = object_display(&name);
+        let label_name = object_label(&name, self.schema.as_deref());
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -2438,7 +2447,7 @@ impl ObjectPane {
         ];
         for routine in routines {
             longest[0] =
-                longest[0].max(ui::approx_text_width(&object_display(&routine.name)) + 30.0);
+                longest[0].max(ui::approx_text_width(&object_label(&routine.name, self.schema.as_deref())) + 30.0);
             longest[1] = longest[1].max(ui::approx_text_width(
                 &routine.modified.clone().unwrap_or_default(),
             ));
@@ -2532,7 +2541,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = routine.name.clone();
-        let label_name = object_display(&name);
+        let label_name = object_label(&name, self.schema.as_deref());
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -2654,7 +2663,7 @@ impl ObjectPane {
         let width = ui::grid_item_width(
             routines
                 .iter()
-                .map(|routine| ui::approx_text_width(&object_display(&routine.name)))
+                .map(|routine| ui::approx_text_width(&object_label(&routine.name, self.schema.as_deref())))
                 .fold(0.0, f32::max),
         );
         let rows = self.grid.rows_per_column();
@@ -2690,7 +2699,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = routine.name.clone();
-        let label_name = object_display(&name);
+        let label_name = object_label(&name, self.schema.as_deref());
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -2819,7 +2828,7 @@ impl ObjectPane {
         let labels: Vec<String> = self
             .visible_keys
             .iter()
-            .map(|key| object_display(key))
+            .map(|key| object_label(key, self.schema.as_deref()))
             .collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         if let Some(target) =
@@ -3152,7 +3161,7 @@ impl Render for ObjectPane {
             app.update(cx, |app, _| app.clear_row_rects(MarqueeTarget::Objects));
         }
 
-        let (search, tables, table_statuses, routines, rename, mode, selected, supports_schemas) = {
+        let (search, tables, table_statuses, routines, rename, mode, selected) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
             };
@@ -3193,8 +3202,6 @@ impl Render for ObjectPane {
             };
             let selected: std::collections::HashSet<String> =
                 app.objects_selection.items().into_iter().collect();
-            let supports_schemas =
-                app.driver_supports(self.connection_index, DriverCapability::Schemas);
             (
                 // The pane filters by its own category's search, not by whatever another list's
                 // search box holds.
@@ -3205,7 +3212,6 @@ impl Render for ObjectPane {
                 app.rename_row(RowPane::Objects),
                 mode,
                 selected,
-                supports_schemas,
             )
         };
 
@@ -3214,7 +3220,6 @@ impl Render for ObjectPane {
             ObjectRenderData {
                 mode,
                 schema: self.schema.clone(),
-                supports_schemas,
                 tables,
                 table_statuses,
                 routines,

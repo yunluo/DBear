@@ -86,8 +86,8 @@ impl Driver for AccessDriver {
             display_name: "Access".to_string(),
             default_port: 0,
             is_file_based: true,
-            icon: "icons/access.svg",
-            icon_style: DriverIconStyle::Brand(0xa4373a),
+            icon: "icons/drivers/access.png",
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none(),
             database_editor: DatabaseEditorSpec::default(),
             // A file-based engine: the 常规 page edits one database file. Access has no extra

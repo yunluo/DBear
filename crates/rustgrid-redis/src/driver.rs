@@ -86,9 +86,9 @@ impl Driver for RedisDriver {
             display_name: self.display_name(),
             default_port: self.default_port(),
             is_file_based: false,
-            icon: "icons/redis.svg",
+            icon: "icons/drivers/redis.png",
             // Redis red, the same brand colour the connection badge uses.
-            icon_style: DriverIconStyle::Brand(0xDC382D),
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none().with(DriverCapability::KeyValue),
             database_editor: Default::default(),
             connection_form: ConnectionFormSpec {

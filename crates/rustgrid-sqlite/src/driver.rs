@@ -139,9 +139,9 @@ impl Driver for SqliteDriver {
             display_name: "SQLite".to_string(),
             default_port: 0,
             is_file_based: true,
-            icon: "icons/sqlite.svg",
+            icon: "icons/drivers/sqlite.png",
             // A slightly brighter blue than the logo's #003b57 so it stays legible on dark themes.
-            icon_style: DriverIconStyle::Brand(0x0f80cc),
+            icon_style: DriverIconStyle::FullColor,
             // SQLite has no databases, server accounts, routines or schemas of its own.
             capabilities: DriverCapabilities::none(),
             database_editor: DatabaseEditorSpec::default(),

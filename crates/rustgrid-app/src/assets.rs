@@ -83,6 +83,18 @@ impl AssetSource for Assets {
         }
         let bytes: Option<&'static [u8]> = match path {
             "logo.png" => Some(include_bytes!("../assets/logo.png")),
+            "icons/drivers/postgresql.png" => {
+                Some(include_bytes!("../assets/icons/drivers/postgresql.png"))
+            }
+            "icons/drivers/mysql.png" => Some(include_bytes!("../assets/icons/drivers/mysql.png")),
+            "icons/drivers/oracle.png" => Some(include_bytes!("../assets/icons/drivers/oracle.png")),
+            "icons/drivers/sqlite.png" => Some(include_bytes!("../assets/icons/drivers/sqlite.png")),
+            "icons/drivers/sqlserver.png" => {
+                Some(include_bytes!("../assets/icons/drivers/sqlserver.png"))
+            }
+            "icons/drivers/redis.png" => Some(include_bytes!("../assets/icons/drivers/redis.png")),
+            "icons/drivers/access.png" => Some(include_bytes!("../assets/icons/drivers/access.png")),
+            "icons/drivers/odbc.png" => Some(include_bytes!("../assets/icons/drivers/odbc.png")),
             "icons/connection.svg" => Some(include_bytes!("../assets/icons/connection.svg")),
             "icons/new_connection.svg" => {
                 Some(include_bytes!("../assets/icons/new_connection.svg"))

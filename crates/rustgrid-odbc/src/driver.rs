@@ -69,8 +69,8 @@ impl Driver for OdbcDriver {
             display_name: "ODBC".to_string(),
             default_port: 0,
             is_file_based: false,
-            icon: "icons/connection.svg",
-            icon_style: DriverIconStyle::Plain,
+            icon: "icons/drivers/odbc.png",
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none(),
             database_editor: DatabaseEditorSpec::default(),
             connection_form: ConnectionFormSpec {

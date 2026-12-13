@@ -2079,6 +2079,36 @@ impl AppView {
             }))
     }
 
+    /// [`AppView::menu_row`] with a full-colour icon in front of the label (the New Connection
+    /// dropdown's driver marks).
+    pub(super) fn menu_row_icon(
+        &self,
+        id: impl Into<ElementId>,
+        icon: &'static str,
+        label: String,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .h(px(26.0))
+            .px_3()
+            .text_size(px(12.5))
+            .cursor_pointer()
+            .hover(move |style| {
+                style
+                    .bg(rgb(theme.tree_hover_bg))
+                    .text_color(rgb(theme.tree_selected_text))
+            })
+            .on_click(on_click)
+            .child(tree_img(icon))
+            .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+    }
+
     /// A greyed-out, non-interactive row of a hand-drawn dropdown.
     pub(super) fn menu_row_disabled(
         &self,

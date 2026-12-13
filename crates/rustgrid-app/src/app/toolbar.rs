@@ -257,7 +257,7 @@ impl AppView {
 
         // Merge registered drivers with the planned placeholders, then sort once by `order`, so the
         // menu keeps a single stable, engine-driven order.
-        let mut entries: Vec<(u16, DriverId, String, bool)> = self
+        let mut entries: Vec<(u16, DriverId, String, &'static str, bool)> = self
             .registry
             .drivers_sorted()
             .into_iter()
@@ -267,6 +267,7 @@ impl AppView {
                     descriptor.order,
                     descriptor.id.clone(),
                     descriptor.display_name,
+                    descriptor.icon,
                     true,
                 )
             })
@@ -274,19 +275,20 @@ impl AppView {
         for (id, name, order) in PLANNED_ENGINES {
             let driver = DriverId::new(id);
             if self.registry.get(&driver).is_none() {
-                entries.push((order, driver, name.to_string(), false));
+                entries.push((order, driver, name.to_string(), "icons/connection.svg", false));
             }
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
 
-        let mut items = div().flex().flex_col().w(px(150.0)).p_0p5();
+        let mut items = div().flex().flex_col().w(px(170.0)).p_0p5();
         let target_group = self.connect_menu_group;
-        for (_, id, name, enabled) in entries {
+        for (_, id, name, icon, enabled) in entries {
             let label = name;
             if enabled {
                 let driver = id.clone();
-                items = items.child(self.menu_row(
+                items = items.child(self.menu_row_icon(
                     id.as_str().to_string(),
+                    icon,
                     label,
                     cx.listener(move |this, _event, window, cx| {
                         this.connect_menu_open = false;
@@ -357,6 +359,9 @@ impl AppView {
                 | MainTab::Queries
                 | MainTab::Backups
                 | MainTab::Sync
+                // The history is a log of this session's own statements, so it applies to every
+                // engine and needs no connection.
+                | MainTab::History
         ) && self.main_tab_usable(tab, cx);
         let button = self.main_button(
             SharedString::from(format!("main-tab-{}", tab as usize)),
@@ -623,6 +628,15 @@ impl AppView {
             self.saved_query_selected = None;
             self.query_selection.clear();
             self.clear_object_list_state(cx);
+            cx.notify();
+            return;
+        }
+        if tab == MainTab::History {
+            // The history is a page of its own: the open query and table tabs stay in the tab
+            // strip, but the content area shows the log.
+            self.active_grid = None;
+            self.active_query = None;
+            self.active_design = None;
             cx.notify();
             return;
         }

@@ -194,8 +194,8 @@ impl Driver for PostgresDriver {
             display_name: "PostgreSQL".to_string(),
             default_port: 5432,
             is_file_based: false,
-            icon: "icons/postgresql.svg",
-            icon_style: DriverIconStyle::Brand(0x336791),
+            icon: "icons/drivers/postgresql.png",
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)

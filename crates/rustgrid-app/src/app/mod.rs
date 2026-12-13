@@ -43,7 +43,8 @@ use crate::runtime::Runtime;
 use crate::session::{
     BatchQuery, BatchResult, BatchTarget, BatchTargetState, Category, CategoryExpansion, CellRange,
     CellSelection, ConnectionNode, ConnectionStatus, DatabaseNode, EditAction, GridFieldLayout,
-    GridState, Loadable, QueryResultPlan, QueryResultSummary, QueryTab, RoutineTab,
+    GridState, Loadable, QueryHistoryEntry, QueryResultPlan, QueryResultSummary, QueryTab,
+    RoutineTab,
     RoutineTabState, RunEntry, RunScope, SortRule, TableTreeDetails, ViewExplainTab, ViewTab,
     ViewTabState, compute_column_widths, page_column_widths,
 };
@@ -2408,16 +2409,19 @@ enum MainTab {
     Queries,
     Backups,
     Sync,
+    /// The executed-statement history (DBeaver's Query Manager log).
+    History,
 }
 
 // The DBeaver-style toolbar's page buttons. 表/视图/函数 are not here — the navigator tree
 // carries those categories (DBeaver has no object-list ribbon either); the rest are management
 // pages with no tree entry of their own.
-const MAIN_TABS: [(MainTab, &str, &str); 4] = [
+const MAIN_TABS: [(MainTab, &str, &str); 5] = [
     (MainTab::Users, "icons/user.svg", "main.users"),
     (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),
     (MainTab::Sync, "icons/sync.svg", "main.sync"),
+    (MainTab::History, "icons/activity.svg", "main.history"),
 ];
 
 /// Default and clamp widths of the drag-resizable side panes.
@@ -2748,6 +2752,8 @@ pub struct AppView {
     tree_search: String,
     tree_search_input: Entity<TextInput>,
     main_tab: MainTab,
+    /// The executed statements of this session, newest first (DBeaver's Query Manager log).
+    query_history: Vec<QueryHistoryEntry>,
     db_dialog: Option<DbDialog>,
     db_charset_combo: Option<Entity<ComboBox>>,
     db_collation_combo: Option<Entity<ComboBox>>,
@@ -3301,6 +3307,7 @@ mod grid_toolbar;
 mod grid_value;
 mod grid_view;
 mod groups;
+mod history;
 mod import;
 mod info_pane;
 mod keymap;
@@ -3800,6 +3807,7 @@ impl AppView {
             tab_bar: cx.new(|_| TabBar::new(app.clone())),
             tree_pane,
             main_tab: MainTab::Tables,
+            query_history: Vec::new(),
             db_dialog: None,
             db_charset_combo: None,
             db_collation_combo: None,
@@ -6116,7 +6124,13 @@ fn tree_driver_icon(
     badge: u32,
     connected: bool,
 ) -> AnyElement {
+    // DBeaver's navigator shows each driver's full-colour brand mark regardless of the
+    // connection state; the mark is what identifies the engine.
+    if style == DriverIconStyle::FullColor {
+        return tree_img(icon).into_any_element();
+    }
     let block = match style {
+        DriverIconStyle::FullColor => unreachable!(),
         // Brand marks keep the engine colour only while the connection is open; a closed one uses
         // the status badge colour (grey) instead of staying colourful.
         DriverIconStyle::Brand(brand) if connected => brand,

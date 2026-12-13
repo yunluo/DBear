@@ -87,8 +87,8 @@ impl Driver for MysqlDriver {
             display_name: "MySQL".to_string(),
             default_port: 3306,
             is_file_based: false,
-            icon: "icons/mysql.svg",
-            icon_style: DriverIconStyle::SolidBadge,
+            icon: "icons/drivers/mysql.png",
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
@@ -194,8 +194,8 @@ impl Driver for MariaDbDriver {
             display_name: "MariaDB".to_string(),
             default_port: 3306,
             is_file_based: false,
-            icon: "icons/mariadb.svg",
-            icon_style: DriverIconStyle::SolidBadge,
+            icon: "icons/drivers/mysql.png",
+            icon_style: DriverIconStyle::FullColor,
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)

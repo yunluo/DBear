@@ -1211,14 +1211,10 @@ impl AppView {
         database_index: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        // DBeaver-style: for SQL engines the tree carries the objects, so a plain click on a
-        // database row never switches the content pane. Key-value and document stores keep
-        // their list-driven browsing.
-        if !(self.driver_supports(connection_index, DriverCapability::KeyValue)
-            || self.driver_supports(connection_index, DriverCapability::Documents))
-        {
-            return;
-        }
+        // The object list of a database spans every schema (DBeaver lists them side by side), so a
+        // schema-qualified engine shows the database's objects right away — with the schema in
+        // the name, so two schemas' `users` tables stay apart. The tree still carries the same
+        // objects under their schema.
         self.clear_tree_selection(cx);
         let opened = matches!(
             self.connections
@@ -1230,6 +1226,14 @@ impl AppView {
             Some(database) if database.opened
         );
         if opened {
+            // The object list replaces the content pane (the tree's own rows stay), so the
+            // editor tab that was open is left behind.
+            self.active_grid = None;
+            self.active_query = None;
+            self.active_design = None;
+            // A restored session knows the database is open but has not read its objects yet, so
+            // the list would come up empty without this.
+            self.ensure_database_tables(connection_index, database_index, cx);
             self.show_objects_for_scope(connection_index, database_index, None, cx);
         }
     }
@@ -1243,25 +1247,22 @@ impl AppView {
         schema: String,
         cx: &mut Context<'_, Self>,
     ) {
-        // DBeaver-style: the tree carries the schema's objects for SQL engines, so a plain click
-        // only selects. Key-value and document stores keep their list-driven browsing.
-        if !(self.driver_supports(connection_index, DriverCapability::KeyValue)
-            || self.driver_supports(connection_index, DriverCapability::Documents))
-        {
-            return;
-        }
+        // A schema's objects are listed like the database's, scoped to this schema (the names
+        // keep their bare form here, since the schema says which one it is). A schema restored
+        // from a session is listed without being "open", so the open state only decides whether
+        // the tree branch expands — the list always shows.
         self.clear_tree_selection(cx);
-        let opened = self
-            .connections
-            .get(connection_index)
-            .and_then(|node| match &node.databases {
-                Loadable::Loaded(databases) => databases.get(database_index),
-                _ => None,
-            })
-            .is_some_and(|database| database.opened_schemas.contains(&schema));
-        if opened {
-            self.show_objects_for_scope(connection_index, database_index, Some(schema), cx);
+        if let Some(node) = self.connections.get_mut(connection_index)
+            && let Loadable::Loaded(databases) = &mut node.databases
+            && let Some(database) = databases.get_mut(database_index)
+        {
+            database.opened_schemas.insert(schema.clone());
         }
+        self.active_grid = None;
+        self.active_query = None;
+        self.active_design = None;
+        self.ensure_database_tables(connection_index, database_index, cx);
+        self.show_objects_for_scope(connection_index, database_index, Some(schema), cx);
     }
 
     /// Show a database's (or schema's) objects in the content pane, scoped to the active main tab.
@@ -1280,7 +1281,13 @@ impl AppView {
             MainTab::Tables => Category::Tables,
             MainTab::Views => Category::Views,
             MainTab::Functions => Category::Functions,
-            _ => return,
+            // The management pages (用户/查询/备份/同步/历史) own the pane themselves; clicking a
+            // database in the tree leaves them and shows the database's objects (DBeaver does the
+            // same: the navigator click brings the object editor to the front).
+            _ => {
+                self.main_tab = MainTab::Tables;
+                Category::Tables
+            }
         };
         // Never leave the pane on a category the engine does not have.
         if category == Category::Functions
@@ -2039,6 +2046,39 @@ impl AppView {
             database.object_pattern = pattern;
         }
         self.reload_tables(connection_index, database_index, cx);
+    }
+
+    /// Read a database's objects when they are not there yet: a restored session marks the
+    /// database open but leaves the object list `Idle`, so a click that shows the list would
+    /// otherwise stay empty until the tree branch was expanded.
+    pub(super) fn ensure_database_tables(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let needs_load = self
+            .connections
+            .get(connection_index)
+            .and_then(|node| match &node.databases {
+                Loadable::Loaded(databases) => databases.get(database_index),
+                _ => None,
+            })
+            .is_some_and(|database| {
+                matches!(database.tables, Loadable::Idle | Loadable::Failed(_))
+            });
+        if needs_load
+            && let Some(connection) = self.connection_arc(connection_index)
+            && let Some(database_name) = self.database_name(connection_index, database_index)
+        {
+            self.load_tables(
+                connection_index,
+                database_index,
+                connection,
+                database_name,
+                cx,
+            );
+        }
     }
 
     pub(super) fn load_tables(
