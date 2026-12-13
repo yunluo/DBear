@@ -117,12 +117,15 @@ Click a screenshot to view it full size.
 Prerequisite: Rust stable (edition 2024; the toolchain is pinned in `rust-toolchain.toml`).
 
 ```bash
-git clone https://github.com/yisier/rustgrid.git
-cd rustgrid
-cargo run -p rustgrid-app
+git clone git@gitee.com:yunluo/dbear.git
+cd dbear
+cargo run -p rustgrid-app   # dev / debug
+build.cmd                   # release build, artifact collected into dist\
 ```
 
-The produced binary is named `RustGrid`.
+The produced binary is named `DBear`. `build.cmd` performs the release build and copies the
+artifact into `dist\` — a single self-contained `DBear.exe` (icons / logo / locales are all
+embedded at compile time; no resource files to carry).
 
 On Windows a linker and C compiler are required (for sqlx's `ring`). With MSVC Build Tools
 installed the default toolchain works; otherwise use the GNU toolchain:

@@ -107,12 +107,14 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 前置要求：Rust stable（edition 2024，工具链已在 `rust-toolchain.toml` 中固定）。
 
 ```bash
-git clone https://github.com/yisier/rustgrid.git
-cd rustgrid
-cargo run -p rustgrid-app
+git clone git@gitee.com:yunluo/dbear.git
+cd dbear
+cargo run -p rustgrid-app   # 开发调试
+build.cmd                   # 发布构建,产物收集到 dist\
 ```
 
-生成的二进制文件名为 `RustGrid`。
+生成的二进制文件名为 `DBear`。`build.cmd` 做 release 构建并把产物复制到 `dist\` —— 单个自包含
+`DBear.exe`(图标 / logo / 多语言全部编译期嵌入,无需携带资源文件)。
 
 在 Windows 上需要链接器和 C 编译器（sqlx 的 `ring` 依赖）。安装了 MSVC Build Tools 时
 默认工具链即可，否则请使用 GNU 工具链：
