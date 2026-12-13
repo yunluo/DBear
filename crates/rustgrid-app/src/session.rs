@@ -125,6 +125,18 @@ impl Category {
             Category::Backups => "icons/backups.svg",
         }
     }
+
+    /// The DBeaver folder mark for the categories that map onto the DBeaver navigator's
+    /// object folders; `None` keeps the app's monochrome glyph (app-level branches like
+    /// Queries/Backups that DBeaver files under projects instead).
+    pub fn dbeaver_icon_path(self) -> Option<&'static str> {
+        match self {
+            Category::Tables => Some("icons/dbeaver/folder_table.svg"),
+            Category::Views => Some("icons/dbeaver/folder_view.svg"),
+            Category::Functions => Some("icons/dbeaver/folder.svg"),
+            Category::Queries | Category::Backups => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]

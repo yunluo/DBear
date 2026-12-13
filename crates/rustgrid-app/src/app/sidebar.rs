@@ -60,7 +60,6 @@ struct TreeDatabase {
     /// objects are not schema-qualified (MySQL/SQLite), which then render categories directly.
     schemas: Vec<String>,
     expanded_schemas: BTreeSet<String>,
-    opened_schemas: BTreeSet<String>,
     /// The key-value namespaces (Redis key prefixes) under this database.
     namespaces: Loadable<Vec<rustgrid_core::ObjectNamespace>>,
     /// Whether this snapshot was filtered by the tree's search box. While it is, only 表/视图
@@ -703,7 +702,6 @@ fn snapshot_database(
         routines,
         schemas,
         expanded_schemas,
-        opened_schemas: database.opened_schemas.clone(),
         namespaces,
         searching,
     })
@@ -1680,14 +1678,7 @@ impl TreePane {
             } else {
                 chevron_spacer()
             })
-            .child(tree_icon(
-                "icons/database.svg",
-                if database.opened {
-                    theme.icon_database_active
-                } else {
-                    theme.icon_database
-                },
-            ))
+            .child(tree_img("icons/dbeaver/database.svg"))
             .child(
                 div()
                     .flex()
@@ -2082,14 +2073,7 @@ impl TreePane {
                     }))
                     .child(tree_chevron(expanded, theme.chevron)),
             )
-            .child(tree_icon(
-                "icons/database.svg",
-                if database.opened_schemas.contains(schema) {
-                    theme.icon_database_active
-                } else {
-                    theme.icon_database
-                },
-            ))
+            .child(tree_img("icons/dbeaver/schema.svg"))
             .child(div().child(schema.to_string()));
         let toggle_name = schema.to_string();
         let open_name = schema.to_string();
@@ -2272,7 +2256,10 @@ impl TreePane {
                 }),
             )
             .child(tree_chevron(expanded, theme.chevron))
-            .child(tree_icon(category.icon_path(), icon_color))
+            .child(match category.dbeaver_icon_path() {
+                Some(path) => tree_img(path).into_any_element(),
+                None => tree_icon(category.icon_path(), icon_color).into_any_element(),
+            })
             .child(
                 div()
                     .flex_1()
@@ -2611,10 +2598,7 @@ impl TreePane {
                     cx.notify();
                 }),
             )
-            .child(tree_icon(
-                routine_icon(kind),
-                routine_icon_color(kind, theme),
-            ))
+            .child(tree_img(routine_tree_icon(kind)))
             .child(
                 div()
                     .flex_1()
@@ -2784,18 +2768,11 @@ impl TreePane {
                     .child(tree_chevron(table.expanded, theme.chevron))
                     .into_any_element()
             })
-            .child(tree_icon(
-                if is_view {
-                    "icons/views.svg"
-                } else {
-                    "icons/tables.svg"
-                },
-                if is_view {
-                    theme.icon_views
-                } else {
-                    theme.icon_tables
-                },
-            ))
+            .child(tree_img(if is_view {
+                "icons/dbeaver/view.svg"
+            } else {
+                "icons/dbeaver/table.svg"
+            }))
             .child(label)
     }
 
@@ -2846,7 +2823,7 @@ impl TreePane {
                             );
                         });
                     })
-                    .child(tree_icon("icons/tables.svg", theme.icon_tables))
+                    .child(tree_img("icons/dbeaver/partition.svg"))
                     .child(div().flex_none().whitespace_nowrap().child(display)),
             );
         }
@@ -2913,18 +2890,11 @@ impl TreePane {
                             .rounded_sm()
                             .overflow_hidden()
                             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                            .child(tree_icon(
-                                if column.primary_key {
-                                    "icons/primary_key.svg"
-                                } else {
-                                    "icons/add_field.svg"
-                                },
-                                if column.primary_key {
-                                    theme.icon_backups
-                                } else {
-                                    theme.icon_group
-                                },
-                            ))
+                            .child(tree_img(if column.primary_key {
+                                "icons/dbeaver/key.svg"
+                            } else {
+                                "icons/dbeaver/column.svg"
+                            }))
                             .child(div().flex_none().whitespace_nowrap().child(name))
                             .child(
                                 div()

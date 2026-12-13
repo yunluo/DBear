@@ -6178,12 +6178,27 @@ fn tree_icon(path: &'static str, color: u32) -> Svg {
         .text_color(rgb(color))
 }
 
+/// A full-colour DBeaver mark (see `Assets::DBEAVER_ICONS`). `img` rasterises the SVG with its own
+/// fills, so the marks keep DBeaver's blue/orange identity instead of taking a theme tint.
+pub(super) fn tree_img(path: &'static str) -> impl IntoElement {
+    img(path).w(px(16.0)).h(px(16.0)).flex_none()
+}
+
 /// The asset path for a stored routine's icon: Navicat shows `fx` for functions and a distinct
 /// code-block glyph for procedures.
 pub(super) fn routine_icon(kind: RoutineKind) -> &'static str {
     match kind {
         RoutineKind::Function => "icons/function.svg",
         RoutineKind::Procedure => "icons/procedure.svg",
+    }
+}
+
+/// The DBeaver mark path for a stored routine in the navigator, rendered full-colour via
+/// [`tree_img`]; the objects pane keeps its badge style ([`routine_icon`]).
+pub(super) fn routine_tree_icon(kind: RoutineKind) -> &'static str {
+    match kind {
+        RoutineKind::Function => "icons/dbeaver/function.svg",
+        RoutineKind::Procedure => "icons/dbeaver/procedure.svg",
     }
 }
 

@@ -2178,19 +2178,11 @@ impl ObjectPane {
             .w(px(widths[0]))
             .flex_none()
             .overflow_hidden()
-            .child(ui::leading_icon_badge(
-                if is_view {
-                    "icons/views.svg"
-                } else {
-                    "icons/tables.svg"
-                },
-                if is_view {
-                    theme.icon_view
-                } else {
-                    theme.icon_table
-                },
-                ui::DETAIL_BADGE_SIZE,
-            ))
+            .child(tree_img(if is_view {
+                "icons/dbeaver/view.svg"
+            } else {
+                "icons/dbeaver/table.svg"
+            }))
             .child(label);
         ui::detail_row(
             SharedString::from(format!("obj-{connection_index}-{database_index}-{name}")),
@@ -2424,19 +2416,11 @@ impl ObjectPane {
                 cx.notify();
             }),
         )
-        .child(ui::leading_icon_badge(
-            if is_view {
-                "icons/views.svg"
-            } else {
-                "icons/tables.svg"
-            },
-            if is_view {
-                theme.icon_view
-            } else {
-                theme.icon_table
-            },
-            16.0,
-        ))
+        .child(tree_img(if is_view {
+            "icons/dbeaver/view.svg"
+        } else {
+            "icons/dbeaver/table.svg"
+        }))
         .child(label)
     }
 
@@ -2601,11 +2585,7 @@ impl ObjectPane {
                 .w(px(widths[0]))
                 .flex_none()
                 .overflow_hidden()
-                .child(ui::leading_icon_badge(
-                    routine_icon(kind),
-                    routine_icon_color(kind, theme),
-                    ui::DETAIL_BADGE_SIZE,
-                ))
+                .child(tree_img(routine_tree_icon(kind)))
                 .child(ui::detail_cell_text(
                     SharedString::from(format!(
                         "routine-cell-{connection_index}-{database_index}-{name}-0"
@@ -2755,11 +2735,7 @@ impl ObjectPane {
                 cx.notify();
             }),
         )
-        .child(ui::leading_icon_badge(
-            routine_icon(kind),
-            routine_icon_color(kind, theme),
-            16.0,
-        ))
+        .child(tree_img(routine_tree_icon(kind)))
         .child(
             div()
                 .flex_1()

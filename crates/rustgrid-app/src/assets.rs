@@ -2,10 +2,50 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
+/// DBeaver CE's object marks (Apache-2.0, <https://github.com/dbeaver/dbeaver>,
+/// `plugins/org.jkiss.dbeaver.model/icons/tree`). Each mark's white base plate was stripped so it
+/// sits directly on the theme background; they render in full colour through [`crate::app::tree_img`].
+const DBEAVER_ICONS: &[(&str, &[u8])] = &[
+    ("icons/dbeaver/database.svg", include_bytes!("../assets/icons/dbeaver/database.svg")),
+    ("icons/dbeaver/schema.svg", include_bytes!("../assets/icons/dbeaver/schema.svg")),
+    ("icons/dbeaver/folder.svg", include_bytes!("../assets/icons/dbeaver/folder.svg")),
+    ("icons/dbeaver/folder_table.svg", include_bytes!("../assets/icons/dbeaver/folder_table.svg")),
+    ("icons/dbeaver/folder_view.svg", include_bytes!("../assets/icons/dbeaver/folder_view.svg")),
+    ("icons/dbeaver/folder_key.svg", include_bytes!("../assets/icons/dbeaver/folder_key.svg")),
+    ("icons/dbeaver/folder_constraint.svg", include_bytes!("../assets/icons/dbeaver/folder_constraint.svg")),
+    ("icons/dbeaver/folder_info.svg", include_bytes!("../assets/icons/dbeaver/folder_info.svg")),
+    ("icons/dbeaver/folder_schema.svg", include_bytes!("../assets/icons/dbeaver/folder_schema.svg")),
+    ("icons/dbeaver/table.svg", include_bytes!("../assets/icons/dbeaver/table.svg")),
+    ("icons/dbeaver/partition.svg", include_bytes!("../assets/icons/dbeaver/partition.svg")),
+    ("icons/dbeaver/view.svg", include_bytes!("../assets/icons/dbeaver/view.svg")),
+    ("icons/dbeaver/column.svg", include_bytes!("../assets/icons/dbeaver/column.svg")),
+    ("icons/dbeaver/columns.svg", include_bytes!("../assets/icons/dbeaver/columns.svg")),
+    ("icons/dbeaver/key.svg", include_bytes!("../assets/icons/dbeaver/key.svg")),
+    ("icons/dbeaver/foreign_key.svg", include_bytes!("../assets/icons/dbeaver/foreign_key.svg")),
+    ("icons/dbeaver/unique_constraint.svg", include_bytes!("../assets/icons/dbeaver/unique_constraint.svg")),
+    ("icons/dbeaver/constraint.svg", include_bytes!("../assets/icons/dbeaver/constraint.svg")),
+    ("icons/dbeaver/index.svg", include_bytes!("../assets/icons/dbeaver/index.svg")),
+    ("icons/dbeaver/sequence.svg", include_bytes!("../assets/icons/dbeaver/sequence.svg")),
+    ("icons/dbeaver/function.svg", include_bytes!("../assets/icons/dbeaver/function.svg")),
+    ("icons/dbeaver/procedure.svg", include_bytes!("../assets/icons/dbeaver/procedure.svg")),
+    ("icons/dbeaver/trigger.svg", include_bytes!("../assets/icons/dbeaver/trigger.svg")),
+    ("icons/dbeaver/package.svg", include_bytes!("../assets/icons/dbeaver/package.svg")),
+];
+
+fn dbeaver_icon(path: &str) -> Option<&'static [u8]> {
+    DBEAVER_ICONS
+        .iter()
+        .find(|(name, _)| *name == path)
+        .map(|(_, bytes)| *bytes)
+}
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = dbeaver_icon(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         let bytes: Option<&'static [u8]> = match path {
             "logo.png" => Some(include_bytes!("../assets/logo.png")),
             "icons/connection.svg" => Some(include_bytes!("../assets/icons/connection.svg")),
