@@ -5,7 +5,7 @@ English | [简体中文](README_zh.md)
 > A DBeaver-aligned database manager for Windows, built in Rust — native, lightweight, zero learning curve.
 
 DBear is a Windows (64-bit, MSVC) database management tool for PostgreSQL / Oracle / MySQL /
-SQL Server / SQLite / Redis, built with **Rust + GPUI**. Its layout and interactions follow
+SQL Server / SQLite / Redis / Access, built with **Rust + GPUI**. Its layout and interactions follow
 DBeaver, so switching costs nothing: the connection tree, object lists, toolbars and dialogs all
 behave the way you already expect.
 
@@ -64,7 +64,7 @@ Click a screenshot to view it full size.
 | PostgreSQL             | 9.3+                             | Supported                                   |
 | Oracle                 | 19c+                             | Supported (19c / 21c / 26ai tested)         |
 | Redis                  | 2.8+                             | Supported (standalone / Sentinel / Cluster) |
-| MongoDB                | 3.6+                             | Supported (collections, documents, JSON commands) |
+| Access (.mdb/.accdb)   | ACE / Jet                        | Supported (via the local ACE ODBC driver)   |
 | StarRocks              | 2.x+                             | via MySQL compatibility mode                |
 | DB2, Dameng, ...       | depends on the ODBC driver       | via generic ODBC                            |
 

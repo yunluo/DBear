@@ -5,7 +5,7 @@
 > 用 Rust 打造的对齐 DBeaver 的数据库管理工具 —— 原生、轻量、零学习成本。
 
 DBear 是一款使用 **Rust + GPUI** 构建的 Windows（64 位，MSVC）数据库管理工具，支持
-PostgreSQL / Oracle / MySQL / SQL Server / SQLite / Redis。它的界面布局和交互习惯对齐
+PostgreSQL / Oracle / MySQL / SQL Server / SQLite / Redis / Access。它的界面布局和交互习惯对齐
 DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作一致，迁移毫无成本。
 
 文档、截图与性能报告：**<https://yisier.github.io/rustgrid/zh/>**
@@ -63,7 +63,7 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 | PostgreSQL                 | 9.3+                              | 已支持                            |
 | Oracle                     | 19c+                              | 已支持（已测试 19c / 21c / 26ai） |
 | Redis                      | 2.8+                              | 已支持（单机 / Sentinel / 集群）  |
-| MongoDB                    | 3.6+                              | 已支持（集合 / 文档 / JSON 命令） |
+| Access (.mdb/.accdb)       | ACE / Jet                         | 已支持（经本机 ACE ODBC 驱动）    |
 | StarRocks                  | 2.x+                              | 通过 MySQL 兼容模式               |
 | DB2、达梦 等               | 取决于已安装的 ODBC 驱动          | 通过通用 ODBC                     |
 
