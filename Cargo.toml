@@ -1,21 +1,21 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/rustgrid-core",
-    "crates/rustgrid-backup",
-    "crates/rustgrid-export",
-    "crates/rustgrid-import",
-    "crates/rustgrid-mysql",
-    "crates/rustgrid-sqlite",
-    "crates/rustgrid-sqlserver",
-    "crates/rustgrid-postgresql",
-    "crates/rustgrid-oracle",
-    "crates/rustgrid-redis",
-    "crates/rustgrid-access",
-    "crates/rustgrid-tunnel",
-    "crates/rustgrid-odbc",
-    "crates/rustgrid-config",
-    "crates/rustgrid-app",
+    "crates/dbear-core",
+    "crates/dbear-backup",
+    "crates/dbear-export",
+    "crates/dbear-import",
+    "crates/dbear-mysql",
+    "crates/dbear-sqlite",
+    "crates/dbear-sqlserver",
+    "crates/dbear-postgresql",
+    "crates/dbear-oracle",
+    "crates/dbear-redis",
+    "crates/dbear-access",
+    "crates/dbear-tunnel",
+    "crates/dbear-odbc",
+    "crates/dbear-config",
+    "crates/dbear-app",
     "tools/rgbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
@@ -26,24 +26,24 @@ version = "0.1.23"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
-repository = "https://github.com/yisier/rustgrid"
+repository = "https://gitee.com/yunluo/dbear"
 authors = ["yisier"]
 
 [workspace.dependencies]
-rustgrid-core = { path = "crates/rustgrid-core" }
-rustgrid-backup = { path = "crates/rustgrid-backup" }
-rustgrid-export = { path = "crates/rustgrid-export" }
-rustgrid-import = { path = "crates/rustgrid-import" }
-rustgrid-mysql = { path = "crates/rustgrid-mysql" }
-rustgrid-sqlite = { path = "crates/rustgrid-sqlite" }
-rustgrid-sqlserver = { path = "crates/rustgrid-sqlserver" }
-rustgrid-postgresql = { path = "crates/rustgrid-postgresql" }
-rustgrid-oracle = { path = "crates/rustgrid-oracle" }
-rustgrid-tunnel = { path = "crates/rustgrid-tunnel" }
-rustgrid-odbc = { path = "crates/rustgrid-odbc" }
-rustgrid-redis = { path = "crates/rustgrid-redis" }
-rustgrid-access = { path = "crates/rustgrid-access" }
-rustgrid-config = { path = "crates/rustgrid-config" }
+dbear-core = { path = "crates/dbear-core" }
+dbear-backup = { path = "crates/dbear-backup" }
+dbear-export = { path = "crates/dbear-export" }
+dbear-import = { path = "crates/dbear-import" }
+dbear-mysql = { path = "crates/dbear-mysql" }
+dbear-sqlite = { path = "crates/dbear-sqlite" }
+dbear-sqlserver = { path = "crates/dbear-sqlserver" }
+dbear-postgresql = { path = "crates/dbear-postgresql" }
+dbear-oracle = { path = "crates/dbear-oracle" }
+dbear-tunnel = { path = "crates/dbear-tunnel" }
+dbear-odbc = { path = "crates/dbear-odbc" }
+dbear-redis = { path = "crates/dbear-redis" }
+dbear-access = { path = "crates/dbear-access" }
+dbear-config = { path = "crates/dbear-config" }
 
 async-trait = "0.1"
 chrono = "0.4"
@@ -92,7 +92,7 @@ gpui-kit = { version = "0.13", default-features = false, features = [
     "tree-sitter-sql",
     "x11",
 ] }
-# macOS-only: the Dock icon (`rustgrid-app/src/dock_icon.rs`). Every version below is already in the
+# macOS-only: the Dock icon (`dbear-app/src/dock_icon.rs`). Every version below is already in the
 # lock file through `gpui-fast-macos`, so this adds no new crates to the tree — which is why the
 # features are listed here rather than at the (single) use site.
 objc2 = "0.6"
@@ -111,7 +111,7 @@ calamine = { version = "0.40", default-features = false, features = ["dates"] }
 encoding_rs = "0.8"
 dtparse = "2"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-# Connection import/export. RustGrid's own `.rgc` and DBX's plain export are JSON (serde_json);
+# Connection import/export. DBear's own `.rgc` and DBX's plain export are JSON (serde_json);
 # Navicat's `.ncx` is XML with the password stored as AES-128-CBC (the same scheme DBX reads).
 # `aes`/`cbc`/`hex`/`quick-xml` were already in the lock file as transitive dependencies, so this
 # adds no new crates to the tree.
@@ -139,23 +139,23 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# sqlx-mysql 0.9.0 with the fixes in `vendor/sqlx-mysql/RUSTGRID_PATCHES.md`, so MySQL servers
+# sqlx-mysql 0.9.0 with the fixes in `vendor/sqlx-mysql/DBEAR_PATCHES.md`, so MySQL servers
 # older than 5.5 accept the login. Drop this once an upstream sqlx release carries them.
 [patch.crates-io]
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
 # libsqlite3-sys 0.37.0 (the version sqlx-sqlite 0.9 accepts) builds SQLCipher only against
 # OpenSSL. This patched copy builds it with libtomcrypt, so SQLCipher support needs no Perl or
-# OpenSSL toolchain. See `vendor/libsqlite3-sys/RUSTGRID_PATCHES.md`.
+# OpenSSL toolchain. See `vendor/libsqlite3-sys/DBEAR_PATCHES.md`.
 libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 # mongodb 3.10.2 with MongoDB 4.2 support restored (3.9 dropped it) and the pre-4.4 SCRAM final
 # round. 3.10.2 is the newest 3.10 with its security patches. See
-# `vendor/mongodb/RUSTGRID_PATCHES.md`.
+# `vendor/mongodb/DBEAR_PATCHES.md`.
 # MongoDB was removed from DBear's engine set (see ROADMAP "明确不做"): the vendor tree stays on
 # disk only so the patch history is not lost.
 
 [profile.dev]
 # Debug artifacts used to dwarf the sources: `target/debug` passed 40 GB, almost all of it DWARF
-# (the 1.7 GB `RustGrid.exe` carried 1.38 GB of `.debug_*` sections, 899 MB in `.debug_str` alone,
+# (the 1.7 GB `DBear.exe` carried 1.38 GB of `.debug_*` sections, 899 MB in `.debug_str` alone,
 # because full `debug = 2` info is duplicated by inlining). Line tables keep file:line in
 # backtraces and let a debugger step through workspace code, while types, variables and inlined
 # DIEs — the bulk of the size — are dropped. Do not raise this back to `2` without checking the

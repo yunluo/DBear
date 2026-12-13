@@ -1,4 +1,4 @@
--- RustGrid docs benchmark data set: Oracle (run as TEST/Root123! in FREEPDB1).
+-- DBear docs benchmark data set: Oracle (run as TEST/Root123! in FREEPDB1).
 SET SERVEROUTPUT ON
 SET FEEDBACK OFF
 SET TIMING OFF

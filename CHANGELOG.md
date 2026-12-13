@@ -2,7 +2,7 @@
 
 English | [简体中文](CHANGELOG_zh.md) | [Русский](CHANGELOG_ru.md)
 
-All notable changes to RustGrid are documented in this file. The format is based on
+All notable changes to DBear are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
@@ -15,16 +15,16 @@ Russian ones.
 ### Added
 
 - Connection Tree: right-click a database to set a local remark, shown muted after its name and
-  matched by the search ([#79](https://github.com/yisier/rustgrid/issues/79)).
+  matched by the search ([#79](https://gitee.com/yunluo/dbear/issues/79)).
 - Table Designer: timestamp and datetime columns offer ON UPDATE CURRENT_TIMESTAMP
-  ([#89](https://github.com/yisier/rustgrid/issues/89)), and string fields get a default length in
-  MySQL and Oracle ([#84](https://github.com/yisier/rustgrid/issues/84)).
+  ([#89](https://gitee.com/yunluo/dbear/issues/89)), and string fields get a default length in
+  MySQL and Oracle ([#84](https://gitee.com/yunluo/dbear/issues/84)).
 - MongoDB: servers from 3.6 up are supported, including 4.2
-  ([#87](https://github.com/yisier/rustgrid/issues/87)), and the user name is optional without
-  authentication ([#88](https://github.com/yisier/rustgrid/issues/88)).
+  ([#87](https://gitee.com/yunluo/dbear/issues/87)), and the user name is optional without
+  authentication ([#88](https://gitee.com/yunluo/dbear/issues/88)).
 - Row Form: a close button, a password reveal toggle, and remembered multi-line editor heights.
 - Options: the General page gains a theme selector
-  ([#82](https://github.com/yisier/rustgrid/issues/82)).
+  ([#82](https://gitee.com/yunluo/dbear/issues/82)).
 - About: a GitHub repository link.
 
 ### Changed
@@ -39,9 +39,9 @@ Russian ones.
 - Grid: Select All / Invert in the field filter follow the search results.
 - Query: a single-table result stays editable when the statement contains commas.
 - Tabs: opening a table while a designer is active switches to that table
-  ([#83](https://github.com/yisier/rustgrid/issues/83)).
+  ([#83](https://gitee.com/yunluo/dbear/issues/83)).
 - File Dialogs: files with an unknown extension can be picked through All Files
-  ([#86](https://github.com/yisier/rustgrid/issues/86)).
+  ([#86](https://gitee.com/yunluo/dbear/issues/86)).
 - MongoDB: an anonymous connection to a server that requires authentication is reported at connect
   time with a localized hint.
 
@@ -51,7 +51,7 @@ Russian ones.
 
 - Connections: the New/Edit Connection window gains a Database page that limits which databases the
   tree shows, with a name search, Select All / Clear and manual names for restricted accounts
-  ([#78](https://github.com/yisier/rustgrid/issues/78)).
+  ([#78](https://gitee.com/yunluo/dbear/issues/78)).
 - Sync: Generate Migration SQL previews the script a run would apply to every compared table for the
   current mode (structure, data or both), with Copy and Export.
 - Languages: Traditional Chinese, Japanese and Korean are available, and a first launch picks the
@@ -69,7 +69,7 @@ Russian ones.
 ### Fixed
 
 - Connections: the Tunnel/Proxy page shows its fields as soon as Use an SSH/HTTP/SOCKS tunnel is
-  turned on ([#76](https://github.com/yisier/rustgrid/issues/76)).
+  turned on ([#76](https://gitee.com/yunluo/dbear/issues/76)).
 - Software Update: picking another Update source checks it at once, and Cancel returns to the saved
   source's result.
 
@@ -89,9 +89,9 @@ Russian ones.
 ### Fixed
 
 - Linux: window frames are rounded again, and each window's own background follows the corners
-  ([#75](https://github.com/yisier/rustgrid/issues/75)).
+  ([#75](https://gitee.com/yunluo/dbear/issues/75)).
 - Oracle: TNS aliases the driver cannot use resolve before connecting
-  ([#65](https://github.com/yisier/rustgrid/issues/65)).
+  ([#65](https://gitee.com/yunluo/dbear/issues/65)).
 
 ## [0.1.19] - 2026-11-28
 
@@ -105,14 +105,14 @@ Russian ones.
 
 - Software Update: Options → About follows the Options layout and gains an Update source choice
   (GitHub / CNB); checks and installs use the release manifest with SHA-256 verification, avoiding
-  GitHub's rate limit ([#61](https://github.com/yisier/rustgrid/issues/61)); versions before 0.1.19
+  GitHub's rate limit ([#61](https://gitee.com/yunluo/dbear/issues/61)); versions before 0.1.19
   update manually.
 
 ### Fixed
 
 - Options: Apply is disabled until a staged setting changes.
 - Users: long labels wrap in the edit window, role columns widen, and the SQL preview no longer
-  clips its first line ([#74](https://github.com/yisier/rustgrid/issues/74)).
+  clips its first line ([#74](https://gitee.com/yunluo/dbear/issues/74)).
 - Connections: the New/Edit window keeps a minimum size and long field hints wrap.
 - Backup: target lines wrap and long dump scope names truncate.
 
@@ -127,12 +127,12 @@ Russian ones.
 
 - PostgreSQL: servers before 10 (9.3 and later) connect, browse and design tables again, with
   auto-increment columns created as `serial` sequences
-  ([#73](https://github.com/yisier/rustgrid/issues/73)).
+  ([#73](https://gitee.com/yunluo/dbear/issues/73)).
 - PostgreSQL: a query runs in the schema selected in the editor or Run SQL File, so unqualified
   table names resolve.
 - Query: statements the keyword list did not recognise now show their result set (`DBCC`, MySQL
   `OPTIMIZE`, SQLite `RETURNING`, ...), and `SET`/`DECLARE` no longer open an empty result tab.
-- Linux: every window reports the application id, so the desktop groups it under RustGrid and
+- Linux: every window reports the application id, so the desktop groups it under DBear and
   shows its icon.
 
 ## [0.1.17] - 2026-11-26
@@ -169,7 +169,7 @@ Russian ones.
 - Backup: the object search sits beside the selected count, and the count stays readable in narrow
   windows.
 - Backup: the list drops the misleading Comment column, and the details label the stored value
-  Profile Name ([#71](https://github.com/yisier/rustgrid/issues/71)).
+  Profile Name ([#71](https://gitee.com/yunluo/dbear/issues/71)).
 
 ## [0.1.16] - 2026-11-22
 
@@ -178,10 +178,10 @@ Russian ones.
 - Backup: Dump SQL File opens an object picker (Object Selection / Info Log tabs) for the database,
   a schema or a single table.
 - Table designer: `ENUM` and `SET` values are edited in a member-list editor and offered as defaults
-  ([#67](https://github.com/yisier/rustgrid/issues/67)).
+  ([#67](https://gitee.com/yunluo/dbear/issues/67)).
 - Table designer: the type cell accepts a typed type, such as `varchar(50)` or `int unsigned`.
 - Query: Run SQL File is also available on a schema node and runs in that schema
-  ([#70](https://github.com/yisier/rustgrid/issues/70)).
+  ([#70](https://gitee.com/yunluo/dbear/issues/70)).
 - Documentation: a website with English and Chinese guides and a benchmark report.
 
 ### Changed
@@ -209,11 +209,11 @@ Russian ones.
   tables.
 - The grid saves a row when you leave it, opens a new record with the column defaults on the last
   row, and edits `ENUM` cells from a drop-down
-  ([#66](https://github.com/yisier/rustgrid/pull/66)).
+  ([#66](https://gitee.com/yunluo/dbear/pull/66)).
 - The Table Designer works from the keyboard: arrows, Tab, Home/End, Insert, Ctrl+Delete and F6
   move between fields and details.
 - Tabs reorder by dragging, with a floating tab preview and a drop marker, and the tab menu adds
-  Close Tabs to the Right ([#64](https://github.com/yisier/rustgrid/issues/64)).
+  Close Tabs to the Right ([#64](https://gitee.com/yunluo/dbear/issues/64)).
 - The table menu adds Object Info and Dump SQL File.
 
 ### Changed
@@ -225,7 +225,7 @@ Russian ones.
 ### Fixed
 
 - OceanBase 3.x connects and opens the table designer, routines and views
-  ([#62](https://github.com/yisier/rustgrid/issues/62)).
+  ([#62](https://gitee.com/yunluo/dbear/issues/62)).
 - MySQL scripts run statements inside conditional comments.
 - A read-only grid shows Refresh and a Read-only label instead of disabled row actions.
 - Frozen columns keep the horizontal scrollbar draggable, and a read-only cell's text can be
@@ -240,12 +240,12 @@ Russian ones.
 ### Added
 
 - Options adds navigation-panel, main-panel and table-grid fonts with Ctrl + mouse wheel zoom, an
-  Apply button and a rebuilt layout ([#58](https://github.com/yisier/rustgrid/issues/58)).
+  Apply button and a rebuilt layout ([#58](https://gitee.com/yunluo/dbear/issues/58)).
 
 ### Changed
 
 - Large result sets decode much faster, so a 1M-row query returns in a fraction of the time
-  ([#58](https://github.com/yisier/rustgrid/issues/58)).
+  ([#58](https://gitee.com/yunluo/dbear/issues/58)).
 
 ## [0.1.13] - 2026-11-12
 
@@ -259,9 +259,9 @@ Russian ones.
 ### Fixed
 
 - UDAL/TeleDB DBProxy connections list tables, show database info and open the table designer
-  ([#56](https://github.com/yisier/rustgrid/issues/56)).
+  ([#56](https://gitee.com/yunluo/dbear/issues/56)).
 - Queries through the proxy no longer fail with `buffer exhausted`
-  ([#56](https://github.com/yisier/rustgrid/issues/56)).
+  ([#56](https://gitee.com/yunluo/dbear/issues/56)).
 
 ## [0.1.12] - 2026-11-11
 
@@ -278,35 +278,35 @@ Russian ones.
 ### Fixed
 
 - Filtering a large table no longer takes tens of seconds
-  ([#57](https://github.com/yisier/rustgrid/issues/57)).
+  ([#57](https://gitee.com/yunluo/dbear/issues/57)).
 - A narrow filter counts its few matches from the page instead of scanning the table again.
 - An empty table shows the empty state, and Insert and F5 work there
-  ([#51](https://github.com/yisier/rustgrid/issues/51)).
+  ([#51](https://gitee.com/yunluo/dbear/issues/51)).
 - The empty state stays centered when the table is wider than the pane.
 - Opening a database through UDAL/TeleDB's DBProxy no longer fails with "No database selected"
-  ([#56](https://github.com/yisier/rustgrid/issues/56)).
+  ([#56](https://gitee.com/yunluo/dbear/issues/56)).
 
 ## [0.1.11] - 2026-11-10
 
 ### Added
 
 - SQLite connection settings add SQLCipher 3 and 4 encrypted database support
-  ([#53](https://github.com/yisier/rustgrid/issues/53)).
+  ([#53](https://gitee.com/yunluo/dbear/issues/53)).
 - Table Designer pastes fields with their definitions into another table
-  ([#54](https://github.com/yisier/rustgrid/pull/54)).
+  ([#54](https://gitee.com/yunluo/dbear/pull/54)).
 - The grid's record buttons show tooltips with their shortcuts, and Insert adds a row
-  ([#51](https://github.com/yisier/rustgrid/issues/51)).
+  ([#51](https://gitee.com/yunluo/dbear/issues/51)).
 
 ### Fixed
 
 - The macOS Dock icon is no longer oversized
-  ([#49](https://github.com/yisier/rustgrid/issues/49)).
+  ([#49](https://gitee.com/yunluo/dbear/issues/49)).
 - The grid scrollbar no longer flickers after filtering or sorting
-  ([#50](https://github.com/yisier/rustgrid/issues/50)).
+  ([#50](https://gitee.com/yunluo/dbear/issues/50)).
 - Field Filter keeps its buttons inside the popup with long labels
-  ([#52](https://github.com/yisier/rustgrid/issues/52)).
+  ([#52](https://gitee.com/yunluo/dbear/issues/52)).
 - Connection-tree search only covers opened schemas, and a schema's chevron opens it
-  ([#44](https://github.com/yisier/rustgrid/issues/44)).
+  ([#44](https://gitee.com/yunluo/dbear/issues/44)).
 - A saved cell keeps its new value on screen while the page reloads.
 - A loading tree row shows a spinner.
 
@@ -331,7 +331,7 @@ Russian ones.
 - SQLite tables show their data length and next auto-increment in the object list.
 - SQL Server scripts treat `GO` and `GO n` as client-side batch separators.
 - Connection-tree search no longer finds tables in schemas that were never opened
-  ([#44](https://github.com/yisier/rustgrid/issues/44)).
+  ([#44](https://gitee.com/yunluo/dbear/issues/44)).
 
 ## [0.1.9] - 2026-11-08
 
@@ -353,18 +353,18 @@ Russian ones.
 ### Fixed
 
 - Enter in a filter value closed the app
-  ([#40](https://github.com/yisier/rustgrid/issues/40)).
+  ([#40](https://gitee.com/yunluo/dbear/issues/40)).
 - SQL Server reaches servers that only offer TLS 1.0/1.1 with the new No encryption option
-  ([#31](https://github.com/yisier/rustgrid/issues/31)).
+  ([#31](https://gitee.com/yunluo/dbear/issues/31)).
 - MySQL works through proxies that reject server-side prepares (UDAL/TeleDB DBProxy)
-  ([#42](https://github.com/yisier/rustgrid/issues/42)).
+  ([#42](https://gitee.com/yunluo/dbear/issues/42)).
 - Importing a collection's own export updates matching documents instead of failing with a
   duplicate key.
 - The collection dialog shows its Cancel and Create buttons.
 - Escape in the page box no longer closes the app.
 - Deleting a table, view or routine selects the parent row.
 - Right-clicking a table in the tree keeps it selected
-  ([#43](https://github.com/yisier/rustgrid/issues/43)).
+  ([#43](https://gitee.com/yunluo/dbear/issues/43)).
 - The row form scrolls.
 - The backup window keeps its table list when routines or events cannot be read.
 
@@ -534,22 +534,22 @@ Russian ones.
 ### Added
 
 - The Russian interface, with its own changelog
-  ([#22](https://github.com/yisier/rustgrid/pull/22)).
+  ([#22](https://gitee.com/yunluo/dbear/pull/22)).
 - Options → General: "Single-click mode" opens connections, databases and tables with one click
-  ([#14](https://github.com/yisier/rustgrid/issues/14)).
+  ([#14](https://gitee.com/yunluo/dbear/issues/14)).
 - Options → About reads a new version's notes in the interface language.
 
 ### Changed
 
 - Every window uses the same title bar with the platform's own window buttons
-  ([#21](https://github.com/yisier/rustgrid/issues/21)).
+  ([#21](https://gitee.com/yunluo/dbear/issues/21)).
 
 ### Fixed
 
 - MySQL 5.7 and other servers without `GENERATION_EXPRESSION` no longer break the table designer and
-  structure sync with error 1054 ([#20](https://github.com/yisier/rustgrid/issues/20)).
+  structure sync with error 1054 ([#20](https://gitee.com/yunluo/dbear/issues/20)).
 - Clicking the Tables or Views category no longer makes the object list jump and re-lay-out
-  ([#23](https://github.com/yisier/rustgrid/issues/23)).
+  ([#23](https://gitee.com/yunluo/dbear/issues/23)).
 - Long Russian labels no longer clip the sync controls.
 - The Chinese connection tree shows its category names in Chinese again instead of English.
 - Closing a window with unsaved work always asks first, including Alt+F4.
@@ -570,11 +570,11 @@ Russian ones.
 ### Fixed
 
 - PostgreSQL: query results show their result sets again
-  ([#12](https://github.com/yisier/rustgrid/issues/12)) and the table designer completes
-  ([#15](https://github.com/yisier/rustgrid/issues/15)).
+  ([#12](https://gitee.com/yunluo/dbear/issues/12)) and the table designer completes
+  ([#15](https://gitee.com/yunluo/dbear/issues/15)).
 - PostgreSQL: ORDER BY keeps the column's native type instead of sorting numbers and dates as text.
 - Search and filter placeholders follow a UI language change
-  ([#19](https://github.com/yisier/rustgrid/issues/19)).
+  ([#19](https://gitee.com/yunluo/dbear/issues/19)).
 - Loading a grid page no longer pushes the rows down and back up.
 - A menu opened from the pointer appears under it, the connection tree's group rename field accepts
   typing again, and the object list repaints as soon as the theme changes.
@@ -721,7 +721,7 @@ Russian ones.
 ### Added
 
 - Connection tree multi-select, drag-and-drop into groups, and **Import Connections**
-  (RustGrid / Navicat / DBX) plus **Export Connections** in the connection menus.
+  (DBear / Navicat / DBX) plus **Export Connections** in the connection menus.
 - macOS ships a `.app` bundle with a Dock icon, and the updater swaps the bundle as one.
 
 ### Fixed
@@ -824,7 +824,7 @@ First release.
 
 ### Added
 
-- Cargo workspace scaffold: engine-agnostic `rustgrid-core`, a MySQL driver, the config store and
+- Cargo workspace scaffold: engine-agnostic `dbear-core`, a MySQL driver, the config store and
   the GPUI application; licensed under Apache-2.0.
 - Connection management (create / edit / delete, connect, password prompt, encrypted secrets) and
   database management (charset / collation).
@@ -832,7 +832,7 @@ First release.
   sorting, a filter builder, resizable columns and a sum of the selected numeric cells.
 - SQL editor with syntax highlighting, keyword/table completion, Beautify SQL, Explain, saved named
   queries, multi-result tabs, and an Extract SQL window.
-- Backup / restore with RustGrid's own `.rgbak` container, and the import / export wizards
+- Backup / restore with DBear's own `.rgbak` container, and the import / export wizards
   (Excel / CSV / TXT / `.xlsx` / `.sql`).
 - User and privilege management, stored-routine and view designers, and a unified Explorer-style
   list interaction shared by every list page.
@@ -841,14 +841,14 @@ First release.
 - gpui-kit / shadcn chrome with light, dark and system themes, in English and 简体中文.
 - Portable GitHub Releases builds with a self-updater.
 
-[0.0.11]: https://github.com/yisier/rustgrid/releases/tag/v0.0.11
-[0.0.10]: https://github.com/yisier/rustgrid/releases/tag/v0.0.10
-[0.0.9]: https://github.com/yisier/rustgrid/releases/tag/v0.0.9
-[0.0.8]: https://github.com/yisier/rustgrid/releases/tag/v0.0.8
-[0.0.7]: https://github.com/yisier/rustgrid/releases/tag/v0.0.7
-[0.0.6]: https://github.com/yisier/rustgrid/releases/tag/v0.0.6
-[0.0.5]: https://github.com/yisier/rustgrid/releases/tag/v0.0.5
-[0.0.4]: https://github.com/yisier/rustgrid/releases/tag/v0.0.4
-[0.0.3]: https://github.com/yisier/rustgrid/releases/tag/v0.0.3
-[0.0.2]: https://github.com/yisier/rustgrid/releases/tag/v0.0.2
-[0.0.1]: https://github.com/yisier/rustgrid/releases/tag/v0.0.1
+[0.0.11]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.11
+[0.0.10]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.10
+[0.0.9]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.9
+[0.0.8]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.8
+[0.0.7]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.7
+[0.0.6]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.6
+[0.0.5]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.5
+[0.0.4]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.4
+[0.0.3]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.3
+[0.0.2]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.2
+[0.0.1]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.1

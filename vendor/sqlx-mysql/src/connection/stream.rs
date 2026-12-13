@@ -46,7 +46,7 @@ impl<S: Socket> MySqlStream<S> {
             | Capabilities::PLUGIN_AUTH
             | Capabilities::PS_MULTI_RESULTS
             | Capabilities::SSL;
-        // RustGrid: do not ask for CLIENT_DEPRECATE_EOF. MySQL-protocol middlewares (UDAL/TeleDB
+        // DBear: do not ask for CLIENT_DEPRECATE_EOF. MySQL-protocol middlewares (UDAL/TeleDB
         // DBProxy) advertise it but still terminate result-set metadata with a plain OK packet;
         // sqlx assumes the terminator is omitted under this capability, parses that OK packet as
         // the first text row and fails with "buffer exhausted when reading data for column ...".

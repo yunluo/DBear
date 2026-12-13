@@ -1,4 +1,4 @@
-name: rustgrid-udal-lab
+name: dbear-udal-lab
 
 services:
   udal-mariadb:

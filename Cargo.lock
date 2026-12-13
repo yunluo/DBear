@@ -1809,6 +1809,221 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "dbear-access"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "dbear-core",
+ "dbear-odbc",
+ "tokio",
+]
+
+[[package]]
+name = "dbear-app"
+version = "0.1.23"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "dbear-access",
+ "dbear-backup",
+ "dbear-config",
+ "dbear-core",
+ "dbear-export",
+ "dbear-import",
+ "dbear-mysql",
+ "dbear-odbc",
+ "dbear-oracle",
+ "dbear-postgresql",
+ "dbear-redis",
+ "dbear-sqlite",
+ "dbear-sqlserver",
+ "directories",
+ "dtparse",
+ "embed-resource",
+ "encoding_rs",
+ "gpui-fast",
+ "gpui-kit",
+ "jiff 1.1.1",
+ "libc",
+ "lsp-types",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "rfd",
+ "ropey",
+ "rust-i18n",
+ "serde_json",
+ "sqlformat",
+ "sqlparser",
+ "sys-locale",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "dbear-backup"
+version = "0.1.23"
+dependencies = [
+ "dbear-core",
+ "serde",
+ "serde_json",
+ "sha1",
+ "thiserror 2.0.21",
+ "zstd",
+]
+
+[[package]]
+name = "dbear-config"
+version = "0.1.23"
+dependencies = [
+ "aes 0.9.4",
+ "base64 0.23.1",
+ "blowfish",
+ "cbc 0.2.1",
+ "chacha20poly1305",
+ "dbear-core",
+ "directories",
+ "hex",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+ "sha1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dbear-core"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dbear-export"
+version = "0.1.23"
+dependencies = [
+ "calamine",
+ "chrono",
+ "dbear-core",
+ "rust_xlsxwriter",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dbear-import"
+version = "0.1.23"
+dependencies = [
+ "calamine",
+ "chrono",
+ "dbear-core",
+ "encoding_rs",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dbear-mysql"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dbear-core",
+ "dbear-tunnel",
+ "futures-util",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "dbear-odbc"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "dbear-core",
+ "libloading 0.9.1",
+ "tokio",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "dbear-oracle"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dbear-core",
+ "dbear-tunnel",
+ "oracledb",
+ "tokio",
+]
+
+[[package]]
+name = "dbear-postgresql"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dbear-core",
+ "dbear-tunnel",
+ "futures-util",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "dbear-redis"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "dbear-core",
+ "dbear-tunnel",
+ "futures-util",
+ "redis",
+ "tokio",
+]
+
+[[package]]
+name = "dbear-sqlite"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "dbear-core",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "dbear-sqlserver"
+version = "0.1.23"
+dependencies = [
+ "async-trait",
+ "bb8",
+ "chrono",
+ "dbear-core",
+ "dbear-tunnel",
+ "futures-util",
+ "tiberius",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "dbear-tunnel"
+version = "0.1.23"
+dependencies = [
+ "base64 0.23.1",
+ "dbear-core",
+ "russh",
+ "tokio",
+]
+
+[[package]]
 name = "debug_unsafe"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7122,11 +7337,11 @@ name = "rgbench"
 version = "0.1.23"
 dependencies = [
  "chrono",
- "rustgrid-core",
- "rustgrid-mysql",
- "rustgrid-oracle",
- "rustgrid-postgresql",
- "rustgrid-sqlite",
+ "dbear-core",
+ "dbear-mysql",
+ "dbear-oracle",
+ "dbear-postgresql",
+ "dbear-sqlite",
  "serde_json",
  "tokio",
 ]
@@ -7381,221 +7596,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "rustgrid-access"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "rustgrid-core",
- "rustgrid-odbc",
- "tokio",
-]
-
-[[package]]
-name = "rustgrid-app"
-version = "0.1.23"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "chrono",
- "directories",
- "dtparse",
- "embed-resource",
- "encoding_rs",
- "gpui-fast",
- "gpui-kit",
- "jiff 1.1.1",
- "libc",
- "lsp-types",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "raw-window-handle",
- "rfd",
- "ropey",
- "rust-i18n",
- "rustgrid-access",
- "rustgrid-backup",
- "rustgrid-config",
- "rustgrid-core",
- "rustgrid-export",
- "rustgrid-import",
- "rustgrid-mysql",
- "rustgrid-odbc",
- "rustgrid-oracle",
- "rustgrid-postgresql",
- "rustgrid-redis",
- "rustgrid-sqlite",
- "rustgrid-sqlserver",
- "serde_json",
- "sqlformat",
- "sqlparser",
- "sys-locale",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "rustgrid-backup"
-version = "0.1.23"
-dependencies = [
- "rustgrid-core",
- "serde",
- "serde_json",
- "sha1",
- "thiserror 2.0.21",
- "zstd",
-]
-
-[[package]]
-name = "rustgrid-config"
-version = "0.1.23"
-dependencies = [
- "aes 0.9.4",
- "base64 0.23.1",
- "blowfish",
- "cbc 0.2.1",
- "chacha20poly1305",
- "directories",
- "hex",
- "quick-xml 0.42.0",
- "rustgrid-core",
- "serde",
- "serde_json",
- "sha1",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rustgrid-core"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rustgrid-export"
-version = "0.1.23"
-dependencies = [
- "calamine",
- "chrono",
- "rust_xlsxwriter",
- "rustgrid-core",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rustgrid-import"
-version = "0.1.23"
-dependencies = [
- "calamine",
- "chrono",
- "encoding_rs",
- "rustgrid-core",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rustgrid-mysql"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "chrono",
- "futures-util",
- "rustgrid-core",
- "rustgrid-tunnel",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "rustgrid-odbc"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "libloading 0.9.1",
- "rustgrid-core",
- "tokio",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "rustgrid-oracle"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "chrono",
- "oracledb",
- "rustgrid-core",
- "rustgrid-tunnel",
- "tokio",
-]
-
-[[package]]
-name = "rustgrid-postgresql"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "chrono",
- "futures-util",
- "rustgrid-core",
- "rustgrid-tunnel",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "rustgrid-redis"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "futures-util",
- "redis",
- "rustgrid-core",
- "rustgrid-tunnel",
- "tokio",
-]
-
-[[package]]
-name = "rustgrid-sqlite"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "rustgrid-core",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "rustgrid-sqlserver"
-version = "0.1.23"
-dependencies = [
- "async-trait",
- "bb8",
- "chrono",
- "futures-util",
- "rustgrid-core",
- "rustgrid-tunnel",
- "tiberius",
- "tokio",
- "tokio-util",
- "uuid",
-]
-
-[[package]]
-name = "rustgrid-tunnel"
-version = "0.1.23"
-dependencies = [
- "base64 0.23.1",
- "russh",
- "rustgrid-core",
- "tokio",
 ]
 
 [[package]]

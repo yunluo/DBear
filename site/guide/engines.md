@@ -1,6 +1,6 @@
 # Supported engines
 
-RustGrid ships native drivers plus one generic ODBC driver, all behind the same UI. Each driver declares what it can do, so actions an engine cannot perform are hidden instead of failing at the end.
+DBear ships native drivers plus one generic ODBC driver, all behind the same UI. Each driver declares what it can do, so actions an engine cannot perform are hidden instead of failing at the end.
 
 ![Choose an engine when creating a connection](./assets/en/engines.png)
 

@@ -1,4 +1,4 @@
--- RustGrid docs benchmark data set: MySQL / MariaDB.
+-- DBear docs benchmark data set: MySQL / MariaDB.
 -- Table shape is identical on every engine:
 --   id (PK), user_id, status, amount(12,2), created_at, note
 -- 1,000,000 and 10,000,000 rows, one index on (status, created_at).

@@ -1,9 +1,9 @@
 # rgbench
 
 The benchmark harness behind the performance report on the documentation site
-(<https://yisier.github.io/rustgrid/#benchmark>).
+(<https://gitee.com/yunluo/dbear/#benchmark>).
 
-It runs the operations a RustGrid grid performs, through RustGrid's own driver crates:
+It runs the operations a DBear grid performs, through DBear's own driver crates:
 first page (`fetch_page`, 1,000 rows + `COUNT(*)`), deep pages, a filtered + sorted page,
 `count_rows`, and primary-key lookups. Each operation runs once as a warm-up and then three
 times; the median is written to JSON.

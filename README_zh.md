@@ -8,7 +8,7 @@ DBear 是一款使用 **Rust + GPUI** 构建的 Windows（64 位，MSVC）数据
 PostgreSQL / Oracle / MySQL / SQL Server / SQLite / Redis / Access。它的界面布局和交互习惯对齐
 DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作一致，迁移毫无成本。
 
-文档、截图与性能报告：**<https://yisier.github.io/rustgrid/zh/>**
+项目仓库、截图与性能报告：**<https://gitee.com/yunluo/dbear>**
 
 ## 界面预览
 
@@ -17,13 +17,13 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 <table>
   <tr>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img1_cn.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img1_cn.png">
         <img src="docs/img/img1_cn.png" width="400" alt="连接树与对象列表">
       </a>
       <p align="center"><b>1.</b> 连接树与对象列表<br>—— 分组、搜索与环境色</p>
     </td>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img2_cn.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img2_cn.png">
         <img src="docs/img/img2_cn.png" width="400" alt="表数据网格与行表单">
       </a>
       <p align="center"><b>2.</b> 表数据网格与行表单<br>—— 就地编辑、JSON 预览</p>
@@ -31,13 +31,13 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
   </tr>
   <tr>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img3_cn.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img3_cn.png">
         <img src="docs/img/img3_cn.png" width="400" alt="备份与还原">
       </a>
       <p align="center"><b>3.</b> 备份与还原<br>—— 对象选择与实时日志</p>
     </td>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img4_cn.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img4_cn.png">
         <img src="docs/img/img4_cn.png" width="400" alt="数据库同步">
       </a>
       <p align="center"><b>4.</b> 同步<br>—— 比较数据库并应用结构或数据</p>
@@ -70,8 +70,8 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 ## 功能
 
 - **连接管理** —— 新建 / 编辑 / 删除、连接与密码提示、可拖拽的嵌套分组、按连接设置环境颜色
-  （红 / 黄 / 绿）、TLS 与 SSH / SOCKS5 / HTTP 隧道，以及 RustGrid / Navicat / DBX 连接的
-  导入和 RustGrid 连接导出。密码在磁盘上加密存储（XChaCha20-Poly1305），配置文件中不保存明文。
+  （红 / 黄 / 绿）、TLS 与 SSH / SOCKS5 / HTTP 隧道，以及 DBear / Navicat / DBX 连接的
+  导入和 DBear 连接导出。密码在磁盘上加密存储（XChaCha20-Poly1305），配置文件中不保存明文。
 - **数据库与模式** —— 枚举数据库，并在引擎支持时新建 / 编辑 / 删除；SQL Server、PostgreSQL
   和 Oracle 在连接树中以模式分层展示。
 - **表与视图** —— 可搜索的对象列表，列可排序、可拖拽调整宽度；分页数据网格支持就地编辑、
@@ -87,7 +87,7 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
   以及保存前可查看的 SQL 预览。
 - **同步** —— 比较源数据库与目标数据库（支持跨引擎），应用结构、数据、两者或整表复制；提供
   逐表状态、行级差异、SQL 预览、运行日志和可保存的同步配置。
-- **备份与还原** —— RustGrid 自有的 `.rgbak` 容器（zstd 压缩），支持对象选择、保存备份配置、
+- **备份与还原** —— DBear 自有的 `.rgbak` 容器（zstd 压缩），支持对象选择、保存备份配置、
   还原和提取 SQL。
 - **导入导出向导** —— Excel 工作簿、CSV 和 TXT 导入，支持字段映射和自动建表；整表或当前屏幕上
   的行可导出为 `.xlsx` / `.csv` / `.sql` / `.txt`。
@@ -109,7 +109,7 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 ```bash
 git clone git@gitee.com:yunluo/dbear.git
 cd dbear
-cargo run -p rustgrid-app   # 开发调试
+cargo run -p dbear-app   # 开发调试
 build.cmd                   # 发布构建,产物收集到 dist\
 ```
 
@@ -123,27 +123,27 @@ build.cmd                   # 发布构建,产物收集到 dist\
 $env:RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-gnu"
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="gcc"
 $env:CC="gcc"
-cargo run -p rustgrid-app
+cargo run -p dbear-app
 ```
 
 ## 项目结构（Cargo workspace）
 
-- `crates/rustgrid-core` —— 与引擎无关的领域层：驱动 / 连接 trait 与模型。
-- `crates/rustgrid-mysql` —— MySQL 与 MariaDB 驱动。
-- `crates/rustgrid-sqlite` —— SQLite 驱动。
-- `crates/rustgrid-sqlserver` —— SQL Server 驱动。
-- `crates/rustgrid-postgresql` —— PostgreSQL 驱动。
-- `crates/rustgrid-oracle` —— Oracle 驱动（Oracle 官方纯 Rust `oracledb` thin 驱动，无需 Instant Client）。
-- `crates/rustgrid-redis` —— Redis 驱动（单机 / Sentinel / 集群），详见 `docs/redis-driver.md`。
-- `crates/rustgrid-mongodb` —— MongoDB 驱动（集合即表、文档即行，查询页跑 JSON 命令），详见
+- `crates/dbear-core` —— 与引擎无关的领域层：驱动 / 连接 trait 与模型。
+- `crates/dbear-mysql` —— MySQL 与 MariaDB 驱动。
+- `crates/dbear-sqlite` —— SQLite 驱动。
+- `crates/dbear-sqlserver` —— SQL Server 驱动。
+- `crates/dbear-postgresql` —— PostgreSQL 驱动。
+- `crates/dbear-oracle` —— Oracle 驱动（Oracle 官方纯 Rust `oracledb` thin 驱动，无需 Instant Client）。
+- `crates/dbear-redis` —— Redis 驱动（单机 / Sentinel / 集群），详见 `docs/redis-driver.md`。
+- `crates/dbear-mongodb` —— MongoDB 驱动（集合即表、文档即行，查询页跑 JSON 命令），详见
   `docs/mongodb-driver.md`。
-- `crates/rustgrid-tunnel` —— 共享的 SSH / SOCKS5 / HTTP 隧道，供网络驱动复用。
-- `crates/rustgrid-odbc` —— 通用 ODBC 驱动（DB2、达梦 等）。
-- `crates/rustgrid-backup` —— `.rgbak` 备份容器。
-- `crates/rustgrid-export` —— 表数据导出器（`.xlsx` / `.csv` / `.sql` / `.txt`）。
-- `crates/rustgrid-import` —— Excel / CSV / TXT 源文件读取。
-- `crates/rustgrid-config` —— 带版本号的设置 / 连接配置，以及加密的密钥存储。
-- `crates/rustgrid-app` —— GPUI 桌面应用（二进制 `RustGrid`）。
+- `crates/dbear-tunnel` —— 共享的 SSH / SOCKS5 / HTTP 隧道，供网络驱动复用。
+- `crates/dbear-odbc` —— 通用 ODBC 驱动（DB2、达梦 等）。
+- `crates/dbear-backup` —— `.rgbak` 备份容器。
+- `crates/dbear-export` —— 表数据导出器（`.xlsx` / `.csv` / `.sql` / `.txt`）。
+- `crates/dbear-import` —— Excel / CSV / TXT 源文件读取。
+- `crates/dbear-config` —— 带版本号的设置 / 连接配置，以及加密的密钥存储。
+- `crates/dbear-app` —— GPUI 桌面应用（二进制 `DBear`）。
 
 ## 更新日志
 

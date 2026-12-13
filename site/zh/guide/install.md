@@ -1,6 +1,6 @@
 # 安装与首次启动
 
-RustGrid 是单个原生可执行文件：不需要安装器，也不需要额外的运行时。从 [Releases](https://github.com/yisier/rustgrid/releases/latest) 下载对应平台的压缩包，解压后直接运行 `RustGrid`。
+DBear 是单个原生可执行文件：不需要安装器，也不需要额外的运行时。从 [Releases](https://gitee.com/yunluo/dbear/releases/latest) 下载对应平台的压缩包，解压后直接运行 `DBear`。
 
 ![新建连接时选择数据库类型](./assets/zh/engines.png)
 
@@ -8,8 +8,8 @@ RustGrid 是单个原生可执行文件：不需要安装器，也不需要额�
 
 | 平台 | 包 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | `.zip`（x64 或 arm64） | 只有一个 `RustGrid.exe`；ODBC 驱动管理器只在用到时加载。 |
-| macOS 13+ | `.tar.gz`（内含 `RustGrid.app`，Intel 与 Apple Silicon） | 未签名构建；首次启动需右键 → **打开**。 |
+| Windows 10/11 | `.zip`（x64 或 arm64） | 只有一个 `DBear.exe`；ODBC 驱动管理器只在用到时加载。 |
+| macOS 13+ | `.tar.gz`（内含 `DBear.app`，Intel 与 Apple Silicon） | 未签名构建；首次启动需右键 → **打开**。 |
 | Linux x64 / arm64 | `.tar.gz` | 单个可执行文件；除桌面环境常规 GTK 库外没有额外依赖。 |
 
 下载包约 10 MB。主题、连接、保存的查询和备份都放在系统配置目录，而不是可执行文件旁边。
@@ -35,7 +35,7 @@ RustGrid 是单个原生可执行文件：不需要安装器，也不需要额�
 
 打开 **选项 → 关于** 可以查看当前版本。应用没有在线更新：新版本需要手动替换可执行文件（或 `.app` 应用包）。
 
-要卸载 RustGrid，删除可执行文件或 `.app` 应用包即可。如果还想删除连接、保存的查询和备份，再单独删除配置目录。
+要卸载 DBear，删除可执行文件或 `.app` 应用包即可。如果还想删除连接、保存的查询和备份，再单独删除配置目录。
 
 ::: tip 平台提示
 macOS 构建未签名，被隔离的下载首次启动需要右键 **打开**。Linux 不需要额外服务；Windows 只有真正创建 ODBC 连接时才需要安装 ODBC 驱动。

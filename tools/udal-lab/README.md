@@ -31,12 +31,12 @@ addresses the logical table.
 Run the live tests:
 
 ```sh
-RUSTGRID_UDAL_PASSWORD=123456 RUSTGRID_UDAL_PORT=8066 \
-  cargo test -p rustgrid-mysql --test live_udal -- --ignored
+DBEAR_UDAL_PASSWORD=123456 DBEAR_UDAL_PORT=8066 \
+  cargo test -p dbear-mysql --test live_udal -- --ignored
 ```
 
-Optional environment: `RUSTGRID_UDAL_HOST` (default `127.0.0.1`) and
-`RUSTGRID_UDAL_USER` (default `root`).
+Optional environment: `DBEAR_UDAL_HOST` (default `127.0.0.1`) and
+`DBEAR_UDAL_USER` (default `root`).
 
 ## What the real proxy actually does
 

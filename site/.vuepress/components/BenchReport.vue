@@ -212,8 +212,8 @@ const totalRows = computed(() => {
       </div>
       <p class="footnote">
         {{ t(
-          'Archive (zip / tar.gz) sizes from the GitHub release. Unpacked, the Windows build is a single RustGrid.exe.',
-          '以上为 GitHub Release 中压缩包（zip / tar.gz）的大小；解压后 Windows 版只有一个 RustGrid.exe。'
+          'Archive (zip / tar.gz) sizes from the GitHub release. Unpacked, the Windows build is a single DBear.exe.',
+          '以上为 GitHub Release 中压缩包（zip / tar.gz）的大小；解压后 Windows 版只有一个 DBear.exe。'
         ) }}
       </p>
     </section>
@@ -225,14 +225,14 @@ const totalRows = computed(() => {
       </div>
       <p class="lede">
         {{ t(
-          'Every number is a grid operation through RustGrid’s own driver stack, on the same six-column table and the same machine.',
-          '所有数字都通过 RustGrid 自己的驱动执行，使用同一张六列表结构和同一台机器。'
+          'Every number is a grid operation through DBear’s own driver stack, on the same six-column table and the same machine.',
+          '所有数字都通过 DBear 自己的驱动执行，使用同一张六列表结构和同一台机器。'
         ) }}
       </p>
       <p class="footnote">
         {{ t(
-          'RustGrid paints the page first and counts the total in a separate task, so first-page time excludes COUNT(*).',
-          'RustGrid 先显示当页数据，再在后台统计总数，因此首屏时间不含 COUNT(*)。'
+          'DBear paints the page first and counts the total in a separate task, so first-page time excludes COUNT(*).',
+          'DBear 先显示当页数据，再在后台统计总数，因此首屏时间不含 COUNT(*)。'
         ) }}
       </p>
 

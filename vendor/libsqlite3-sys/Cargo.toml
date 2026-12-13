@@ -3,7 +3,7 @@ name = "libsqlite3-sys"
 version = "0.37.0"
 edition = "2021"
 license = "MIT"
-description = "Native bindings to SQLCipher, patched for RustGrid to build with libtomcrypt (no OpenSSL)"
+description = "Native bindings to SQLCipher, patched for DBear to build with libtomcrypt (no OpenSSL)"
 links = "sqlite3"
 build = "build.rs"
 

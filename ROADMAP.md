@@ -1,6 +1,6 @@
 # DBear 路线图
 
-> Fork [yisier/rustgrid](https://github.com/yisier/rustgrid) 二开的 Windows 64 位 (MSVC) 数据库管理工具。
+> 基于上游开源项目二开的 Windows 64 位 (MSVC) 数据库管理工具（仓库：<https://gitee.com/yunluo/dbear>）。
 > 引擎:PostgreSQL / Oracle / MySQL / SQL Server / SQLite / Redis / Access。
 > **基准原则:以运行中的 DBeaver 26.0.2(`D:\GreenSoftware\dbeaver`)为唯一对照** —— 图标从安装版插件 jar 提取,交互逐屏实测比对;repo main 的图标是上游重设计款,永不采用。
 > 定位:自用为主,不投入安装包 / 签名 / 自更新。
@@ -31,4 +31,4 @@
 | 安装包 / 签名 / 自更新 | 自用定位,`DBear.exe` 直接运行 |
 | MongoDB / ClickHouse 类额外引擎 | 引擎集合已定(六引擎),不再扩 |
 | 上游自动同步 | 锁定二开基线,不追上游 main |
-| 配置目录迁移 | `%APPDATA%\rustgrid` 与 `.rgbak` 格式刻意保留,兼容现有连接 / 备份 |
+| 配置目录迁移 | `%APPDATA%\dbear` 与 `.rgbak` 格式刻意保留,兼容现有连接 / 备份 |

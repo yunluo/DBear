@@ -8,23 +8,23 @@ not a later refactor.
 
 - Root files: `AGENTS.md`, `README.md` / `README_zh.md`, and the changelog pair `CHANGELOG.md` /
   `CHANGELOG_zh.md` — **every version change is recorded in both changelogs** (see Commands).
-- `crates/rustgrid-core` — engine-agnostic domain: `Driver`/`Connection` traits, models
+- `crates/dbear-core` — engine-agnostic domain: `Driver`/`Connection` traits, models
   (`CellValue`, `ConnectionProfile`, `TablePage`, ...), `Error`, `DriverRegistry`.
   **No sqlx / GPUI / OS dependencies here.**
-- `crates/rustgrid-backup` — RustGrid's own `.rgbak` backup container (zstd chunks + JSON
+- `crates/dbear-backup` — DBear's own `.rgbak` backup container (zstd chunks + JSON
   manifest), used by the Backup main tab.
-- `crates/rustgrid-export` — table-data export writers: `.xlsx` (rust_xlsxwriter), `.csv`, `.sql`
+- `crates/dbear-export` — table-data export writers: `.xlsx` (rust_xlsxwriter), `.csv`, `.sql`
   and `.txt`. Engine-agnostic formatting fed by decoded `CellValue` rows.
-- `crates/rustgrid-import` — source-file readers for the Import Wizard: Excel workbooks
+- `crates/dbear-import` — source-file readers for the Import Wizard: Excel workbooks
   (`.xlsx`/`.xls`/`.xlsm`/`.xlsb`/`.ods`) via `calamine`, and `.csv`/`.txt` with an RFC 4180
   parser (`encoding_rs` GB18030 fallback; TXT auto-detects its field delimiter among
   tab/comma/semicolon/pipe), plus the source-column type inference used when the wizard creates a
   table.
-- `crates/rustgrid-mysql` — the MySQL-protocol drivers; implements the core traits with sqlx.
+- `crates/dbear-mysql` — the MySQL-protocol drivers; implements the core traits with sqlx.
   It serves both **MySQL** and **MariaDB** (`MysqlDriver` / `MariaDbDriver`) because they share the
   wire protocol and almost all catalog/DDL syntax; `engine.rs`'s `Engine` carries the few dialect
   differences (driver id, session-variable names).
-- `crates/rustgrid-sqlite` — the file-based **SQLite** driver. One database is one file: the
+- `crates/dbear-sqlite` — the file-based **SQLite** driver. One database is one file: the
   profile's `database` holds the path and there is no server/user/password (see `Driver::is_file_based`).
   Browsing, paging, editing, arbitrary SQL, table DDL and backup/restore are implemented; SQLite has
   no stored routines or events, so those trait methods return empty. Its 常规 page also offers
@@ -43,7 +43,7 @@ not a later refactor.
   SQLite/OpenSSL. Upstream's `bundled-sqlcipher` needs OpenSSL (Perl/NASM/`make` on Windows), which
   the project does not otherwise require; this keeps SQLCipher support in every build without new
   native tooling. `build.rs` compiles SQLCipher and the minimal libtomcrypt provider, and
-  `src/bindings.rs` is included directly. See `vendor/libsqlite3-sys/RUSTGRID_PATCHES.md`; remove it
+  `src/bindings.rs` is included directly. See `vendor/libsqlite3-sys/DBEAR_PATCHES.md`; remove it
   once upstream (or an sqlx release) builds SQLCipher with libtomcrypt.
 - `vendor/sqlx-mysql` — the published `sqlx-mysql` 0.9.0 (the version sqlx 0.9 drives MySQL with),
   patched through `[patch.crates-io]`. The older fixes let MySQL before 5.5 log in; the current
@@ -53,16 +53,16 @@ not a later refactor.
   `MySqlConnection::select_database` (COM_INIT_DB, what `mysql_select_db` sends) so a `USE`
   statement never goes through the proxy's SQL parser, and keeps the greeting's full
   `server_version_string` so the driver can recognise UDAL before sending a prepare. See
-  `vendor/sqlx-mysql/RUSTGRID_PATCHES.md`; remove it once upstream behaves the same.
+  `vendor/sqlx-mysql/DBEAR_PATCHES.md`; remove it once upstream behaves the same.
 - `vendor/mongodb` — the published `mongodb` **3.10.2** (the newest 3.10, with its security
   patches), patched through `[patch.crates-io]` to keep **MongoDB 3.6+** working: the minimum
   wire version is 6 / `"3.6"` (3.4.1 raised it to 4.2 and 3.9.0's `RUST-2411` removed 4.2), and
   SCRAM now sends the third, empty `saslContinue` that servers before 4.4 expect after ignoring
   `skipEmptyExchange`. 4.4+ never reaches the extra round. 3.6 is the floor because it is the
   first release with `OP_MSG` and sessions, which the 3.x driver uses. See
-  `vendor/mongodb/RUSTGRID_PATCHES.md`; remove it once upstream restores support (or RustGrid
+  `vendor/mongodb/DBEAR_PATCHES.md`; remove it once upstream restores support (or DBear
   drops the old servers).
-- `crates/rustgrid-sqlserver` — the **Microsoft SQL Server** driver, built on **tiberius** (pure-Rust
+- `crates/dbear-sqlserver` — the **Microsoft SQL Server** driver, built on **tiberius** (pure-Rust
   async TDS) with a **bb8** connection pool (`pool.rs`). It is not sqlx-based (sqlx 0.9 has no MSSQL
   driver). `driver.rs` builds the tiberius `Config` (host/port, SQL authentication, TLS, timeouts) and
   maps login failures to `Error::Authentication`; `connection.rs` implements `Connection` with
@@ -81,7 +81,7 @@ not a later refactor.
   `sspi-rs` backend is **not** enabled because it conflicts with the workspace's `russh`/`crypto-bigint`,
   so Unix offers SQL Server authentication only), while Navicat's Active Directory modes need an
   MSAL/OAuth flow tiberius does not provide.
-- `crates/rustgrid-postgresql` — the **PostgreSQL** driver, built on **sqlx 0.9** with its
+- `crates/dbear-postgresql` — the **PostgreSQL** driver, built on **sqlx 0.9** with its
   `postgres` feature (sharing the workspace's `tls-rustls-ring`). PostgreSQL cannot query across
   databases, so `PostgresConnection` keeps a **lazily-created `PgPool` per database** (`pools`,
   default database kept warm, others capped at 2 connections with a short idle timeout and an LRU
@@ -98,7 +98,7 @@ not a later refactor.
   `backup.rs` cover views, roles/ACLs and `.rgbak`. Multi-statement scripts run on **one pinned
   connection** through `raw_sql(...).fetch_many`, letting the server split dollar-quoted function
   bodies. See `docs/postgresql-driver.md`.
-- `crates/rustgrid-oracle` — the **Oracle** driver, built on Oracle's official pure-Rust thin driver
+- `crates/dbear-oracle` — the **Oracle** driver, built on Oracle's official pure-Rust thin driver
   **`oracledb`** (26.0.0-beta.4, pinned exactly; **no OCI / Instant Client**). Oracle is a
   **schema-first** engine like SQL Server/PostgreSQL (one connection sees every schema of its
   service/PDB), so a single `Arc<oracledb::Pool>` serves every operation. `oracledb` is a
@@ -116,7 +116,7 @@ not a later refactor.
   `oracledb`: its 26.0.0-beta.4 reader drops the first character of an alias right after a comment
   and the last line of an entry without a trailing newline (issue #65); when the resolver cannot
   find the alias, the alias is passed to `oracledb` exactly as before. See `docs/oracle-driver.md`.
-- `crates/rustgrid-redis` — the **Redis** driver, built on **`redis` 0.32** (redis-rs: async,
+- `crates/dbear-redis` — the **Redis** driver, built on **`redis` 0.32** (redis-rs: async,
   cluster, sentinel and rustls TLS). Redis has no tables, so the driver maps a numbered database to
   the object container and a **key** to a "table": a hash pages as field/value, a list as index/value,
   a set as member, a zset as member/score, a stream as entry id/field/value, a string/ReJSON key as a
@@ -130,7 +130,7 @@ not a later refactor.
   PTTL around the write). The query editor runs one command per line through the shared editor, and
   refuses what would break a shared connection (`SELECT`/`AUTH`, `MULTI`, `CLIENT REPLY`, blocking
   commands, `SHUTDOWN`). See `docs/redis-driver.md`.
-- `crates/rustgrid-mongodb` — the **MongoDB** driver, built on the official **`mongodb` 3.10**
+- `crates/dbear-mongodb` — the **MongoDB** driver, built on the official **`mongodb` 3.10**
   Rust driver (patched in `vendor/mongodb` so **MongoDB 3.6+** remains supported; the official
   floor moved to 4.2 in 3.4.1 and 3.9 dropped 4.2) with `bson-3` and rustls TLS (DNS/SRV,
   compression and the KMS integrations are off). A
@@ -152,12 +152,12 @@ not a later refactor.
   replaces the SQL table designer with a collection dialog (name + validator + validation
   level/action) wired to `collection_definition`/`create_collection`/`alter_collection`; there is
   no `.rgbak` backup, users/roles, routines or Views category. See `docs/mongodb-driver.md`.
-- `crates/rustgrid-tunnel` — the shared **SSH / SOCKS5 / HTTP** tunnel (local port forwarding) used
-  by the network drivers (`rustgrid-mysql`, `rustgrid-postgresql`, `rustgrid-oracle`,
-  `rustgrid-sqlserver`, `rustgrid-redis` in standalone mode,
-  `rustgrid-mongodb`). Migrated out of `rustgrid-mysql` so PostgreSQL reuses it; `rustgrid-mysql`
+- `crates/dbear-tunnel` — the shared **SSH / SOCKS5 / HTTP** tunnel (local port forwarding) used
+  by the network drivers (`dbear-mysql`, `dbear-postgresql`, `dbear-oracle`,
+  `dbear-sqlserver`, `dbear-redis` in standalone mode,
+  `dbear-mongodb`). Migrated out of `dbear-mysql` so PostgreSQL reuses it; `dbear-mysql`
   re-exports `Tunnel`.
-- `crates/rustgrid-odbc` — the **generic ODBC driver** (app feature `driver-odbc`, on by default).
+- `crates/dbear-odbc` — the **generic ODBC driver** (app feature `driver-odbc`, on by default).
   It connects through a user-installed ODBC driver or a raw connection string and speaks the engine's
   SQL, as the fallback for engines without a native Rust driver (DB2, 达梦, ...). The ODBC
   driver manager (`odbc32.dll` / `libodbc.so`) is loaded **at runtime** via `libloading` (`api.rs`),
@@ -185,14 +185,14 @@ not a later refactor.
   page's MySQL name (`gbk` on Chinese Windows, …) for an ANSI driver, whose bytes the driver
   manager converts with that code page. Older Connector/ODBC releases otherwise default to
   `latin1` and the server returns `?` for non-Latin text.
-- `crates/rustgrid-config` — versioned settings/profiles plus encrypted secret storage in the
+- `crates/dbear-config` — versioned settings/profiles plus encrypted secret storage in the
   OS config dir (`connections.json`, `settings.json`, `secrets.json`). Its `transfer` module owns
-  connection import/export: the RustGrid `.rgc` bundle, the Navicat `.ncx` reader (XML plus the
+  connection import/export: the DBear `.rgc` bundle, the Navicat `.ncx` reader (XML plus the
   `libcckeylibcckey` AES-128-CBC password scheme DBX also reads) and the DBX plain-JSON reader,
   all mapped onto a common `TransferConnection`. `ConfigStore::new` honours
-  `RUSTGRID_CONFIG_DIR` (tests/portable installs) and `with_root` builds one at an
+  `DBEAR_CONFIG_DIR` (tests/portable installs) and `with_root` builds one at an
   explicit directory.
-- `crates/rustgrid-app` — GPUI binary `RustGrid`: `src/app/` is the view/render layer, split
+- `crates/dbear-app` — GPUI binary `DBear`: `src/app/` is the view/render layer, split
   by feature (`mod.rs` holds `AppView`, its state, the `Render` entry, free helpers and
   tests; the rest are `impl AppView` submodules: `tree`, `database`, `db_dialog`, `objects`,
   `sidebar`, `tabs`, `toolbar`, `query`, `query_view`, `query_editor`, `grid`, `grid_input`,
@@ -230,23 +230,23 @@ not a later refactor.
   line to a git dependency on the Zed monorepo.
 - MySQL: **sqlx 0.9**, `default-features = false`, only features
   `runtime-tokio`, `mysql`, `tls-rustls-ring`, `chrono`.
-- SQLite: the same **sqlx 0.9** with its `sqlite` feature added by `rustgrid-sqlite` (this
+- SQLite: the same **sqlx 0.9** with its `sqlite` feature added by `dbear-sqlite` (this
   statically bundles **SQLCipher** through the patched `vendor/libsqlite3-sys`, so a C compiler is
   required — `gcc` on Windows, see Gotchas — but no OpenSSL/Perl toolchain: libtomcrypt is compiled
   from `sqlcipher-src`'s C sources). The same library opens plain SQLite files.
-- PostgreSQL: the same **sqlx 0.9** with its `postgres` feature added by `rustgrid-postgresql`
+- PostgreSQL: the same **sqlx 0.9** with its `postgres` feature added by `dbear-postgresql`
   (TLS via the workspace's `tls-rustls-ring`, so no new native dependency).
 - Oracle: **`oracledb = "=26.0.0-beta.4"`** (Oracle's official pure-Rust thin driver, `default-features
   = false`; **pinned exactly** because it is a pre-release whose API is still changing). It needs no
   OCI / Instant Client; TLS reuses the workspace's `rustls 0.23` (already in the lock file), so it
   adds no native compilation. Its API is **synchronous**, so the driver bridges through
-  `tokio::task::spawn_blocking` (see the `rustgrid-oracle` bullet).
+  `tokio::task::spawn_blocking` (see the `dbear-oracle` bullet).
 - Redis: **`redis` 0.32** (redis-rs) with only `tokio-comp`, `cluster-async`, `sentinel` and
   `tokio-rustls-comp`, so a single client covers standalone servers, Sentinel deployments and
   Cluster (including `MOVED`/`ASK` routing) with rustls TLS and no OpenSSL. RESP2 is used on purpose:
   it works from Redis 2.8 through 7.x, while RESP3 needs 6.0.
 - SQL Server: **tiberius 0.13** (`tds80` + `rustls` + `chrono`, `default-features = false`;
-  `winauth` added on Windows by `rustgrid-sqlserver` through a per-target dependency entry, for
+  `winauth` added on Windows by `dbear-sqlserver` through a per-target dependency entry, for
   Windows/SSPI authentication — the Unix `sspi-rs` backend is not enabled, as it pins
   `crypto-bigint 0.7.0-rc.8` against `russh`'s `0.7.5`) with
   **bb8 0.9** and **tokio-util** (`compat`). tiberius is not sqlx-based, uses rustls (so no OpenSSL),
@@ -266,14 +266,14 @@ not a later refactor.
 
 - **After every code change, ALWAYS build automatically before finishing** (do not wait to be
   asked): run `cargo fmt --all` then `cargo build` (use the GNU toolchain env vars in Gotchas on
-  Windows). A faster `cargo check -p rustgrid-app` (or `cargo check --workspace`) may be used while
+  Windows). A faster `cargo check -p dbear-app` (or `cargo check --workspace`) may be used while
   iterating; finish with `cargo build`. Debug builds do not need the shader toolchain below.
 - `cargo check --workspace` / `cargo build`
-- `cargo run -p rustgrid-app` (produced binary is `RustGrid`)
-- The generic ODBC driver is a **default feature** (see the `rustgrid-odbc` crate bullet); disable it with
+- `cargo run -p dbear-app` (produced binary is `DBear`)
+- The generic ODBC driver is a **default feature** (see the `dbear-odbc` crate bullet); disable it with
   `--no-default-features`. Either way there is no build dependency: the ODBC driver manager is loaded
   at runtime and is only needed if a user actually connects through ODBC.
-- Window builds (`cargo build` and `cargo build --release -p rustgrid-app`) need an HLSL compiler
+- Window builds (`cargo build` and `cargo build --release -p dbear-app`) need an HLSL compiler
   on Windows: `gpui-fast-d3d11` compiles its shaders at build time in **both** profiles. On this
   machine the Windows SDK `fxc.exe` is absent, so build the fallback shim once
   (`gcc -O2 -o fxc.exe tools/fxc-shim/fxc.c -lkernel32`). The gitignored `.cargo/config.toml`
@@ -282,34 +282,34 @@ not a later refactor.
   `.cargo/config.toml` lacks that entry. See Gotchas.
   The shim binary is gitignored; only `tools/fxc-shim/fxc.c` is tracked.
 - `cargo test --workspace`
-- Live MySQL integration test (ignored by default): set `RUSTGRID_MYSQL_PASSWORD` (and
-  optionally `RUSTGRID_MYSQL_HOST`/`PORT`/`USER`/`DATABASE`), then
-  `cargo test -p rustgrid-mysql -- --ignored`. It exercises connect, catalog listing, paging,
+- Live MySQL integration test (ignored by default): set `DBEAR_MYSQL_PASSWORD` (and
+  optionally `DBEAR_MYSQL_HOST`/`PORT`/`USER`/`DATABASE`), then
+  `cargo test -p dbear-mysql -- --ignored`. It exercises connect, catalog listing, paging,
   and the auth-failure mapping against a real server.
-- Live SQL Server integration test (ignored by default): set `RUSTGRID_SQLSERVER_PASSWORD` (and
-  optionally `RUSTGRID_SQLSERVER_HOST`/`PORT`/`USER`/`DATABASE`), then
-  `cargo test -p rustgrid-sqlserver -- --ignored`. It exercises connect, catalog listing, paging,
+- Live SQL Server integration test (ignored by default): set `DBEAR_SQLSERVER_PASSWORD` (and
+  optionally `DBEAR_SQLSERVER_HOST`/`PORT`/`USER`/`DATABASE`), then
+  `cargo test -p dbear-sqlserver -- --ignored`. It exercises connect, catalog listing, paging,
   editing, arbitrary SQL, schema introspection, backup/restore and views against a real server
   (e.g. Docker `mcr.microsoft.com/mssql/server`).
-- Live PostgreSQL integration test (ignored by default): set `RUSTGRID_PG_PASSWORD` (and optionally
-  `RUSTGRID_PG_HOST`/`PORT`/`USER`/`DATABASE`), then `cargo test -p rustgrid-postgresql -- --ignored`.
+- Live PostgreSQL integration test (ignored by default): set `DBEAR_PG_PASSWORD` (and optionally
+  `DBEAR_PG_HOST`/`PORT`/`USER`/`DATABASE`), then `cargo test -p dbear-postgresql -- --ignored`.
   It exercises connect, catalog/schema listing, paging with a filter, strongly-typed
   insert/update/delete, arbitrary SQL (multi-statement, dollar-quoted functions, transactions),
   schema management, table designer, views, routines, roles and backup/restore against a real server
   (e.g. Docker `postgres:17`).
-- Live Oracle integration test (ignored by default): set `RUSTGRID_ORACLE_PASSWORD` (and optionally
-  `RUSTGRID_ORACLE_HOST`/`PORT`/`USER`/`SERVICE`), then `cargo test -p rustgrid-oracle -- --ignored`.
+- Live Oracle integration test (ignored by default): set `DBEAR_ORACLE_PASSWORD` (and optionally
+  `DBEAR_ORACLE_HOST`/`PORT`/`USER`/`SERVICE`), then `cargo test -p dbear-oracle -- --ignored`.
   It exercises connect, catalog/schema listing, paging, editing and arbitrary SQL (including PL/SQL
   blocks and statements with a trailing `;`) against a real server
   (e.g. Docker `gvenzl/oracle-free:23-slim`, service `FREEPDB1`).
-- Live MongoDB integration test (ignored by default): set `RUSTGRID_MONGODB_PASSWORD` (and optionally
-  `RUSTGRID_MONGODB_HOST`/`PORT`/`USER`/`DATABASE`), or `RUSTGRID_MONGODB_AUTH=none` for a server
-  without authentication, then `cargo test -p rustgrid-mongodb -- --ignored`. It exercises connect,
+- Live MongoDB integration test (ignored by default): set `DBEAR_MONGODB_PASSWORD` (and optionally
+  `DBEAR_MONGODB_HOST`/`PORT`/`USER`/`DATABASE`), or `DBEAR_MONGODB_AUTH=none` for a server
+  without authentication, then `cargo test -p dbear-mongodb -- --ignored`. It exercises connect,
   catalog listing, paging, CRUD, BSON types, collection validators and raw commands against a real
   server (e.g. Docker `mongo:3.6`, `mongo:4.2` or `mongo:8`).
-- Live ODBC integration test (ignored by default): set `RUSTGRID_ODBC_CONNECTION_STRING` (e.g.
+- Live ODBC integration test (ignored by default): set `DBEAR_ODBC_CONNECTION_STRING` (e.g.
   `Driver={ODBC Driver 17 for SQL Server};Server=localhost,1433;UID=sa;PWD=...;TrustServerCertificate=yes;`),
-  then `cargo test -p rustgrid-odbc -- --ignored`. It exercises driver enumeration, catalog listing,
+  then `cargo test -p dbear-odbc -- --ignored`. It exercises driver enumeration, catalog listing,
   query, paging, insert/update/delete and table management against the real driver manager.
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
@@ -333,19 +333,12 @@ not a later refactor.
   `CHANGELOG_zh.md` is Chinese throughout. The only exceptions are the language-switcher line, the
   name of the other language, engine/product names, identifiers, file paths and code spans. Never
   paste a Chinese label into the English file (or an English label into the Chinese one) just because
-  that is what the UI, an issue or a commit message called it; a test
-  (`crates/rustgrid-app/src/app/changelog.rs`) fails on CJK anywhere else in `CHANGELOG.md`. Those
-  files — and any translated `CHANGELOG_<lang>.md` such as `CHANGELOG_ru.md` — are the single source
-  of the version's own notes: the release job publishes a link-only body pointing at them
-  (`CHANGELOG.md`, `CHANGELOG_zh.md`, plus any other `CHANGELOG_<lang>.md`) and fails when either
-  must-have file lacks the section, alongside its tag-vs-`Cargo.toml` check. 选项 → 关于
-  fetches the newer release's section — never this build's own — from the changelog for the UI
-  language (`changelog_file`), falls back to English when that language has no file or its translation
-  lags, and leaves the 更新日志 section off the page entirely while this build is the newest release
-  (`crates/rustgrid-app/src/app/changelog.rs`). The release body is never the notes; the app only
-  reads it as a fallback for a hand-written release, and the workflow's link-only body is ignored
-  (`update.rs::release_notes` → `changelog::version_notes`). A version bump with no changelog entry
-  therefore fails the app's own test (`changelog.rs`) as well as the release job — write the entry
+  that is what the UI, an issue or a commit message called it. Those files — and any translated
+  `CHANGELOG_<lang>.md` such as `CHANGELOG_ru.md` — are the single source of the version's own notes:
+  the release job publishes a link-only body pointing at them (`CHANGELOG.md`, `CHANGELOG_zh.md`,
+  plus any other `CHANGELOG_<lang>.md`) and fails when either must-have file lacks the section,
+  alongside its tag-vs-`Cargo.toml` check. The app itself has **no online updater**: 选项 → 关于 only
+  shows the version. A version bump with no changelog entry fails the release job — write the entry
   with the bump, never after it.
 
 ## Extensibility requirements (design for these from the start)
@@ -353,7 +346,7 @@ not a later refactor.
 Keep engine-specific code out of the UI/app layers. Adding a second engine must not require
 touching UI code.
 
-- **Engine abstraction.** UI depends only on `rustgrid_core::{Driver, Connection}` and core
+- **Engine abstraction.** UI depends only on `dbear_core::{Driver, Connection}` and core
   models — never on `sqlx::MySql*` types or raw SQL strings.
 - **Driver loading.** `DriverRegistry` plus the `DriverSource` trait are the loader boundary.
   Future runtime driver installation adds a `DriverSource`; keep each driver in its own crate
@@ -518,7 +511,7 @@ touching UI code.
   designer's working copy is only written to the server by 保存 / Ctrl+S, which reloads the schema
   and so clears the highlights.
 - **Internationalization.** Route every user-facing string through `t!`. Keys live in
-  `crates/rustgrid-app/locales/{en,zh-CN,zh-TW,ja,ko,ru}.yml` and must be added to **all** locale
+  `crates/dbear-app/locales/{en,zh-CN,zh-TW,ja,ko,ru}.yml` and must be added to **all** locale
   files. `t!` returns `Cow<'_, str>`; call `.to_string()` before handing it to a gpui element.
   **Driver crates never author UI text**: a driver returns the server's own message unchanged, or
   a structured variant for guidance the app owns (the MongoDB anonymous-connection case returns
@@ -537,7 +530,7 @@ touching UI code.
   comment (`--`, `//`, `#` on MySQL, `/*` to the end while unclosed), rewrites what the engine
   would not accept before a run, and splits MySQL scripts (`DELIMITER`, routine bodies). Keep
   highlighting and execution on that one scanner so they cannot disagree.
-- **Config storage.** Use `rustgrid_config::ConfigStore`. It owns these files under the OS
+- **Config storage.** Use `dbear_config::ConfigStore`. It owns these files under the OS
   config dir: `connections.json` (`CURRENT_VERSION`), `settings.json` (`SETTINGS_VERSION`),
   and encrypted `secrets.json` + `secret.key`; `session.json` holds the workspace session (open
   tabs, connections and databases, restored on start — `src/app/workspace.rs`). Bump the matching
@@ -554,12 +547,12 @@ touching UI code.
   `gpui_kit::component::TitleBar`: `ui::window_options(title)` sets the transparent titlebar and
   `app_owns_titlebar_drag`, `ui::title_bar(theme)` applies the app palette, `ui::bar_title` adds
   the logo + title, and `ui::window_title_bar` is the child-window bar. Every window reports
-  `WINDOW_APP_ID` (`RustGrid`) as `WindowOptions::app_id`, which Wayland forwards to
+  `WINDOW_APP_ID` (`DBear`) as `WindowOptions::app_id`, which Wayland forwards to
   `xdg_toplevel.set_app_id` (and X11 to `WM_CLASS`), so the desktop shell associates the window
   with the app's `.desktop` entry instead of grouping it as an unknown app. The kit draws the window
   controls itself (native caption buttons on Windows, window-manager controls on Linux, native
   traffic lights on macOS), so do not add app-drawn min/max/close buttons back. The main window's
-  theme/GitHub/update/settings cluster must stay inside `ui::action_cluster`: it occludes the kit
+  theme/GitHub/settings cluster must stay inside `ui::action_cluster`: it occludes the kit
   bar's full-width `WindowControlArea::Drag` hitbox, without which Windows hit-tests those buttons
   as `HTCAPTION` and they never receive a click. Closing goes through the platform close path and
   `Window::on_window_should_close`; do not put the unsaved-work confirmation on a custom button.
@@ -910,7 +903,7 @@ shadcn chrome described above. Implemented today:
    plain closures that defer the reorder: notifying the tab bar from inside a listener bound to
    the tab bar itself (or during its entity update) would borrow it a second time. The tab context
    menu's 关闭右侧 closes every tab to the right of the clicked one.
-   Dragging a file onto the window (or onto `RustGrid.exe`, which forwards it to the running
+   Dragging a file onto the window (or onto `DBear.exe`, which forwards it to the running
    instance) opens it through the generic drop frame in `app/file_drop.rs`; SQLite is the only
    recognised format today, and `classify_dropped_file` is the extension point for the next one.
 2. Enumerate databases; create/edit/delete a database (charset + collation) and edit defaults
@@ -958,7 +951,7 @@ shadcn chrome described above. Implemented today:
    P2 tables + output paths (native folder/file dialogs via `rfd`, defaulting to the desktop),
    P3 exported columns per selected table (source-table dropdown when several are chosen, all
    fields by default), and P4 options + run (include column titles, continue on error) with a
-   live log/progress view. Writes go through `rustgrid-export`; the wizard streams table pages via
+   live log/progress view. Writes go through `dbear-export`; the wizard streams table pages via
    `Connection::fetch_page` (ordered by the primary key when the table has one).
    A grid's own 导出 first asks **全部记录 / 当前 N 条记录 / 取消** (Navicat's choice): 当前记录
    exports exactly the rows on screen — the applied filter and sort and the current page — through
@@ -972,7 +965,7 @@ shadcn chrome described above. Implemented today:
    table whose name matches an existing table targets it; otherwise the name becomes the table name
    and **Create Table** is ticked automatically (`database_table_names` + `find_existing`).
    Field matching is case/separator-insensitive (`normalize_key`). A created table's columns and
-   types are inferred from the data by `rustgrid-import::infer_columns` (integer → `bigint`,
+   types are inferred from the data by `dbear-import::infer_columns` (integer → `bigint`,
    decimal → `decimal(20,6)`, dates → `date`/`datetime`, booleans → `tinyint(1)`, text → `varchar`/
    `longtext`), and the `id` column becomes the primary key (forced `NOT NULL`). Rows are inserted
    in `IMPORT_BATCH_ROWS` batches through `Connection::insert_rows`; unmatched source columns are
@@ -1056,7 +1049,7 @@ shadcn chrome described above. Implemented today:
 
 15. Connection import/export (`config::transfer` + `app/transfer.rs`): the New Connection dropdown
     and the connection tree's blank-area menu end with a separator, then 导入连接 (a submenu with
-    导入RustGrid 连接 / 导入Navicat 连接 / 导入DBX 连接) and 导出连接. Each import entry opens a
+    导入DBear 连接 / 导入Navicat 连接 / 导入DBX 连接) and 导出连接. Each import entry opens a
     native picker pre-filtered by its extension (`.rgc` / `.ncx` / `.json`|`.dbx`), parses on
     tokio's blocking pool, and adds the connections straight to the tree (deduplicated names,
     passwords written to the encrypted store, unsupported engines and undecryptable passwords
@@ -1067,7 +1060,7 @@ shadcn chrome described above. Implemented today:
     whole 16-byte blocks, else v1 (Blowfish, Navicat 11). 导出连接 opens a separate OS window (like
     the export/import wizards, since the save picker must not run on gpui's event thread): a
     checkable connection list with 全选/取消全选 and 导出密码. 确定 opens the native save dialog
-    (defaulting to `rustgrid-connections.rgc` on the desktop), and the window closes once the file
+    (defaulting to `dbear-connections.rgc` on the desktop), and the window closes once the file
     is written. When 导出密码 is ticked the passwords are written **encrypted** (XChaCha20-Poly1305
     under a fixed built-in key, `password_protection: "builtin"`) rather than as plaintext; unchecked
     the file carries no password but still imports. All six engines are read (MySQL/MariaDB,
@@ -1156,7 +1149,7 @@ shadcn chrome described above. Implemented today:
     `DetailList`), so the buttons appear on the next frame instead of waiting for another render,
     and selecting a result scrolls its tag into view.
 
-19. Redis (`crates/rustgrid-redis` + `app/grid_key.rs`): a Redis connection is browsed through
+19. Redis (`crates/dbear-redis` + `app/grid_key.rs`): a Redis connection is browsed through
     the shared object list. For `DriverCapability::KeyValue` the database node expands to its
     **namespace folders** (key prefixes with counts, from `list_namespaces`) instead of SQL
     categories; the database row itself is the all-keys view (the prototype's key count sits on
@@ -1280,7 +1273,7 @@ make more engines cheap later — do not build those features early.
   parenthesized). Each node carries its own `FilterConjunction` (how it joins its previous sibling),
   so a group may mix `AND`/`OR`; the root is an implicit list. UI rows are addressed by a node
   **path** (`Vec<usize>`, indices from the root) — keep that in sync when adding node operations.
-  `rustgrid-mysql::filter_clause` and `session.rs::filter_display_clause` recurse over the tree,
+  `dbear-mysql::filter_clause` and `session.rs::filter_display_clause` recurse over the tree,
   skip disabled/incomplete nodes, drop groups left empty, and must keep bind order identical to the
   rendered `?` placeholders. The filter builder is a compact take on the reference design: 24px
   controls, a 66px left rail, and 22px `−`/`+` row actions. Every in-group condition row leads with
@@ -1441,19 +1434,19 @@ make more engines cheap later — do not build those features early.
   server's current state. Keep that pairing if the merge (or the object cache) changes: reloading
   before the merge would be discarded by it, and reloading only the tables leaves the Functions tab
   stale.
-- `rustgrid-mysql::map_connect_error` flags authentication failures as
-  `rustgrid_core::Error::Authentication` by checking `MySqlDatabaseError::number()`
+- `dbear-mysql::map_connect_error` flags authentication failures as
+  `dbear_core::Error::Authentication` by checking `MySqlDatabaseError::number()`
   (1044/1045/1698) — **not** `DatabaseError::code()`, which returns the SQLSTATE (e.g.
   `28000`). The app keys its password prompt off this variant.
 - The MySQL account editor reads database/table/routine grants from the
   `information_schema.*_PRIVILEGES` views **including `IS_GRANTABLE`**
-  (`rustgrid-mysql::user::row_privileges`). A database the account holds only an entry for
+  (`dbear-mysql::user::row_privileges`). A database the account holds only an entry for
   (`GRANT USAGE ON db.* WITH GRANT OPTION`) is reported as the keyword `USAGE`, which the privilege
   catalog does not know; `IS_GRANTABLE` is the only sign of it, so dropping it hid that database
   from the editor (Navicat lists it, and `SHOW DATABASES` returns it). Never drop a row just because
   its `PRIVILEGE_TYPE` is unknown — read its grant option. `REVOKE GRANT OPTION ON db.*` is what
   actually removes such an entry; `REVOKE USAGE …` / `REVOKE ALL PRIVILEGES …` leave it in place.
-- `rustgrid-mysql::decode_cell` uses sqlx's **checked** `try_get` (which enforces
+- `dbear-mysql::decode_cell` uses sqlx's **checked** `try_get` (which enforces
   `Type::compatible`) for every known type, then falls back to `try_get_unchecked::<Vec<u8>>`
   + UTF-8 for text-encoded types (DECIMAL, JSON) and raw bytes otherwise. Do not reorder to
   put `String` first or use `try_get_unchecked` for numeric/binary types: checked decoding is
@@ -1505,10 +1498,10 @@ make more engines cheap later — do not build those features early.
   named differently).
   `tools/udal-proxy/proxy.js` reproduces the reactive fallback against a real MySQL server (leave
   the connection form's 数据库 empty so the session starts without one), and
-  `crates/rustgrid-mysql/tests/mysql_compatibility.rs` reproduces it on a wire-protocol fixture
+  `crates/dbear-mysql/tests/mysql_compatibility.rs` reproduces it on a wire-protocol fixture
   without a server (including the plain-OK metadata terminator when `DEPRECATE_EOF` is requested).
   A **real** DBProxy lab (`tools/udal-lab/`, built from `gitee.com/teledb/teledb-dbproxy`) and the
-  ignored `crates/rustgrid-mysql/tests/live_udal.rs` cover the proactive path against the actual
+  ignored `crates/dbear-mysql/tests/live_udal.rs` cover the proactive path against the actual
   server; the open-source DBProxy forbids every `CREATE`/`DROP` (`UDAL - CREATE command denied`).
 - Grid writes identify a row by its primary key, falling back to **every column** when the table
   has no primary key (`GridState` column `primary_key` flags). Key values are
@@ -1529,7 +1522,7 @@ make more engines cheap later — do not build those features early.
   (`reordered_column_names`) and emits `MODIFY COLUMN ... FIRST` / `AFTER` for those. Without
   that, 上移/下移 changes the grid but 保存 reports 暂无更改.
 - The query editor runs arbitrary SQL through `Connection::execute_query`
-  (`rustgrid-mysql`), which uses the text protocol on a **pinned pooled connection** (so `USE db`
+  (`dbear-mysql`), which uses the text protocol on a **pinned pooled connection** (so `USE db`
   and the statement share a session). Since MySQL cannot tell the caller whether a statement
   returns rows ahead of time, `returns_result_set` classifies it by the leading keyword: that path
   uses `raw_sql(..).fetch_all` (falling back to `prepare` for column metadata on a 0-row result),
@@ -1547,7 +1540,7 @@ make more engines cheap later — do not build those features early.
   `rfd::AsyncFileDialog` awaited from a gpui task, which runs the dialog on rfd's own thread.
   The wizard reads table rows through
   `Connection::fetch_page` in `EXPORT_PAGE_SIZE` pages (ordered by the primary key when there is
-  one, for stable offsets) and feeds them to `rustgrid_export::TableWriter`, which streams CSV/SQL/
+  one, for stable offsets) and feeds them to `dbear_export::TableWriter`, which streams CSV/SQL/
   TXT and buffers `.xlsx`. Field selection is applied by projecting each page's columns down to the
   chosen ones, so the writer's header and the row values stay aligned. A table with no primary key
   exports in the engine's natural order.
@@ -1556,7 +1549,7 @@ make more engines cheap later — do not build those features early.
   and must not run on gpui's event thread. It opens the workbook once per read (`sheet_names`, then
   `read_sheet` per sheet), and the whole sheet (header + rows) is held in `ImportSheetFields` so a
   freshly created table can infer its column types. Keep new source formats inside
-  `rustgrid-import`; the app only sees `SheetData`/`infer_columns`.
+  `dbear-import`; the app only sees `SheetData`/`infer_columns`.
 - DB work is tokio-based but gpui's executor is not tokio. Inside `cx.spawn`, run sqlx
   futures through `Runtime::spawn` and `.await` the returned `JoinHandle` (see
   `app.rs`). Awaiting sqlx directly in a gpui task panics with "there is no reactor running".
@@ -1576,7 +1569,7 @@ make more engines cheap later — do not build those features early.
   `execute` drains rows for Run SQL File, while `collect_results` (now backing both
   `execute_query_many` and the session's `execute_many`) builds result-set grids. Keep the two
   paths on one decoder.
-- Stored passwords are encrypted with XChaCha20-Poly1305 (`rustgrid-config/src/secrets.rs`);
+- Stored passwords are encrypted with XChaCha20-Poly1305 (`dbear-config/src/secrets.rs`);
   `secrets.json` holds ciphertext keyed by profile `id` and `secret.key` holds the key. The
   profile JSON must stay password-free (a test asserts the plaintext never hits disk).
 - **SQLCipher replaces the SQLite library; it is not an attachable extension.** The workspace
@@ -1596,7 +1589,7 @@ make more engines cheap later — do not build those features early.
   `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu`,
   `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc`, `CC=gcc` (MinGW-w64 `gcc` is on `PATH`).
   A plain `cargo build` fails with `linker link.exe not found`. With the GNU toolchain the
-  host *is* the GNU target, so the binary lands at `target/debug/RustGrid.exe` (not under a
+  host *is* the GNU target, so the binary lands at `target/debug/DBear.exe` (not under a
   triple-named subdirectory). The gitignored `.cargo/config.toml` also carries this machine's
   settings (see "Commands"): `[build] jobs = 4` caps Cargo's parallelism — one job per core (12
   here) froze the machine — and `[env] GPUI_FXC_PATH` points at the release-build shader shim. A
@@ -1665,25 +1658,16 @@ make more engines cheap later — do not build those features early.
   file via `gpui-fast-macos`. That file is the near-full-bleed `assets/logo.png` art scaled to ~80%
   of a 512×512 canvas, because macOS does not inset app artwork itself: handing it `logo.png` made
   the Dock tile larger than every system icon (issue #49). A real bundle takes its icon from
-  `AppIcon.icns` (next bullet), so this is the fallback that keeps a bundle-less run — an install the
-  updater left bare, or the executable copied out of `Contents/MacOS` — from showing the generic
-  executable icon.
-- **The macOS release is a `.app` bundle, and the updater swaps it as one.** `.github/workflows/
-  release.yml` assembles `RustGrid.app` from `packaging/macos/` (an `Info.plist` template plus
-  `make-icns.sh`, which turns `assets/logo_dock.png` into `Contents/Resources/AppIcon.icns` with
-  `sips`/`iconutil` — the same padded art keeps Finder and the Dock consistent, and the 1024px
-  `icon_512x512@2x` entry is upscaled from the 512px source) and ad-hoc signs it, so Finder, the
-  menu bar and the Dock read their icon and app name from the bundle.
-  `update.rs::configure_macos_layout` mirrors that layout: inside a bundle
-  it uses `self_update`'s **bundle mode** (`bundle_path_in_archive("RustGrid.app")`, which swaps the
-  whole directory in one rename and defaults its install path to the nearest `.app` ancestor of the
-  running exe), and a bare-executable install instead extracts `RustGrid.app/Contents/MacOS/RustGrid`
-  via `bin_path_in_archive` so updating from an older release layout still works (it just stays bare).
-  The two modes are mutually exclusive in one config (`Error::ConflictingConfig`), so never set both.
-  The bundle is **unsigned** (no Developer ID, no notarization), so a quarantined download shows the
-  "unidentified developer" prompt, and a quarantined app runs translocated — from a read-only
-  randomized mount, where `self_update` fails with `Error::AppTranslocated` naming the fix (move the
-  app out of quarantine) rather than corrupting the install.
+  `AppIcon.icns` (next bullet), so this is the fallback that keeps a bundle-less run — the
+  executable copied out of `Contents/MacOS` — from showing the generic executable icon.
+- **The macOS release is a `.app` bundle.** `.github/workflows/release.yml` assembles `DBear.app`
+  from `packaging/macos/` (an `Info.plist` template plus `make-icns.sh`, which turns
+  `assets/logo_dock.png` into `Contents/Resources/AppIcon.icns` with `sips`/`iconutil` — the same
+  padded art keeps Finder and the Dock consistent, and the 1024px `icon_512x512@2x` entry is
+  upscaled from the 512px source) and ad-hoc signs it, so Finder, the menu bar and the Dock read
+  their icon and app name from the bundle. The bundle is **unsigned** (no Developer ID, no
+  notarization), so a quarantined download shows the "unidentified developer" prompt; move it out
+  of quarantine once before running.
 - **Windows builds need `fxc.exe` in every profile.** `gpui-fast-windows` compiles its HLSL only
   when `debug_assertions` is off (release), but the current engine splits the D3D11 renderer into
   `gpui-fast-d3d11`, whose build script compiles the shaders **always** — so `cargo build` (debug)
@@ -1706,7 +1690,7 @@ make more engines cheap later — do not build those features early.
   `cargo clean -p gpui-fast-d3d11` to force it to be re-read.
 - **The host embeds the Windows application manifest.** gpui-kit enables gpui-fast's
   `windows-manifest-provided-by-host`, so the engine no longer embeds its own
-  `resources/windows/gpui.manifest.xml`: the app must. `crates/rustgrid-app/assets/RustGrid.manifest`
+  `resources/windows/gpui.manifest.xml`: the app must. `crates/dbear-app/assets/DBear.manifest`
   is linked as `RT_MANIFEST` id 1 by `build.rs` (alongside the icon and `VERSIONINFO`). Without it
   Windows resolves common controls v5, whose `comctl32.dll` does not export `TaskDialogIndirect`;
   any binary that imports it — the test harness does, through `rfd` — then dies before `main` with
@@ -1719,14 +1703,14 @@ make more engines cheap later — do not build those features early.
   because common controls v6 is requested), it is just a linker bug.
 - **`target/debug` stays small because dev builds carry no full DWARF.** The root `Cargo.toml` sets
   `[profile.dev] debug = "line-tables-only"`: with the default `debug = 2` the directory passed
-  43 GB, almost all of it debug sections (the 1.7 GB `RustGrid.exe` was 1.38 GB DWARF, 899 MB in
+  43 GB, almost all of it debug sections (the 1.7 GB `DBear.exe` was 1.38 GB DWARF, 899 MB in
   `.debug_str`). Line tables keep `file:line` in backtraces and let a debugger step through the
   workspace, so do not raise it back to `2` without checking the size — the same profile builds
   `target/debug` at ~6 GB. Cargo never prunes what a fingerprint change leaves behind, so a rebuild
   under a new profile/dependency set can strand whole old binaries in `target/debug/deps`
-  (`RustGrid-<hash>.exe`, ~1.7 GB each; only the newest is hardlinked to
-  `target/debug/RustGrid.exe`). Those, and `target/debug/incremental`, are pure cache: delete them
-  freely (or `cargo clean -p rustgrid-app`), Cargo recreates whatever it needs.
+  (`DBear-<hash>.exe`, ~1.7 GB each; only the newest is hardlinked to
+  `target/debug/DBear.exe`). Those, and `target/debug/incremental`, are pure cache: delete them
+  freely (or `cargo clean -p dbear-app`), Cargo recreates whatever it needs.
 - **Cross-platform** (Windows/macOS/Linux). Avoid OS-only APIs; gate platform-specific code
   behind `#[cfg(target_os = ...)]`; watch per-OS native deps (e.g. Linux system libraries).
 - **Small install size is a hard requirement.** The release profile sets `lto`, `strip`,

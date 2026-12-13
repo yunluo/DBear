@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generates the RustGrid docs benchmark data set (1M / 10M rows) in the local Docker databases.
+# Generates the DBear docs benchmark data set (1M / 10M rows) in the local Docker databases.
 # Usage: generate.sh mysql|postgres|oracle|mongo
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

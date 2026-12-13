@@ -1,14 +1,14 @@
 # Website
 
-The documentation site lives in `site/` and is published to
-<https://yisier.github.io/rustgrid/> by `.github/workflows/pages.yml`.
+The documentation site lives in `site/` and is built from there. The project repository is
+<https://gitee.com/yunluo/dbear>.
 
 ## Local preview
 
 ```bash
 cd site
 npm install
-npm run dev      # http://localhost:8080/rustgrid/
+npm run dev      # http://localhost:8080/dbear/
 npm run build    # site/.vuepress/dist
 ```
 
@@ -40,4 +40,4 @@ generated JSON over `site/.vuepress/data/bench.json` and rebuild.
 
 Repository **Settings → Pages → Build and deployment → Source** must be **GitHub Actions**.
 Pushing a change under `site/` (or manual dispatch) builds and deploys the site. The project
-path is configured by `base: '/rustgrid/'` in `site/.vuepress/config.ts`.
+path is configured by `base: '/dbear/'` in `site/.vuepress/config.ts`.

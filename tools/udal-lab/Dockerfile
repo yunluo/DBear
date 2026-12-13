@@ -18,7 +18,7 @@ WORKDIR /src
 # exercise the app's table designer. It is deliberately off by default.
 ARG UDAL_ALLOW_DDL=0
 RUN if [ "$UDAL_ALLOW_DDL" = "1" ]; then \
-      sed -i 's/return NONE_MASK == mask;/return false; \/\/ RustGrid lab: allow DDL/' \
+      sed -i 's/return NONE_MASK == mask;/return false; \/\/ DBear lab: allow DDL/' \
         src/main/java/com/ctg/udal/dbproxy/configloader/model/PrivilegeConfig.java; \
     fi
 COPY m2-settings.xml /tmp/m2-settings.xml

@@ -12,19 +12,19 @@
 	<string>en</string>
 	<!-- Must match the executable the workflow copies to Contents/MacOS. -->
 	<key>CFBundleExecutable</key>
-	<string>RustGrid</string>
+	<string>DBear</string>
 	<!-- The bare name of Contents/Resources/AppIcon.icns (macOS appends the extension). -->
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.yisier.rustgrid</string>
+	<string>com.yunluo.dbear</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<!-- What the menu bar shows; without a bundle it falls back to the executable's file name. -->
 	<key>CFBundleName</key>
-	<string>RustGrid</string>
+	<string>DBear</string>
 	<key>CFBundleDisplayName</key>
-	<string>RustGrid</string>
+	<string>DBear</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -39,6 +39,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Apache-2.0 · https://github.com/yisier/rustgrid</string>
+	<string>Apache-2.0 · https://gitee.com/yunluo/dbear</string>
 </dict>
 </plist>

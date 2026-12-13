@@ -1,4 +1,4 @@
-// RustGrid docs benchmark data set: SQLite (1M / 10M rows).
+// DBear docs benchmark data set: SQLite (1M / 10M rows).
 // Run with: node tools/rgbench/sql/sqlite.mjs
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, rmSync } from "node:fs";

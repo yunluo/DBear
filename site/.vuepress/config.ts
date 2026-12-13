@@ -3,19 +3,19 @@ import { defaultTheme } from '@vuepress/theme-default'
 import { viteBundler } from '@vuepress/bundler-vite'
 
 export default defineUserConfig({
-  base: '/rustgrid/',
+  base: '/dbear/',
   lang: 'en-US',
-  title: 'RustGrid',
+  title: 'DBear',
   description: 'A lightweight, native, Navicat-style database GUI written in Rust.',
   head: [
-    ['link', { rel: 'icon', href: '/rustgrid/images/logo.png' }],
+    ['link', { rel: 'icon', href: '/dbear/images/logo.png' }],
     ['meta', { name: 'theme-color', content: '#3b82f6' }],
     [
       'script',
       {},
       `(function () {
   try {
-    var base = '/rustgrid/';
+    var base = '/dbear/';
     var pages = [
       '',
       'index.html',
@@ -55,12 +55,12 @@ export default defineUserConfig({
   locales: {
     '/': {
       lang: 'en-US',
-      title: 'RustGrid',
+      title: 'DBear',
       description: 'A lightweight, native, Navicat-style database GUI written in Rust.',
     },
     '/zh/': {
       lang: 'zh-CN',
-      title: 'RustGrid',
+      title: 'DBear',
       description: '用 Rust 编写的轻量原生数据库管理工具，操作习惯对齐 Navicat。',
     },
   },
@@ -70,7 +70,7 @@ export default defineUserConfig({
   theme: defaultTheme({
     logo: '/images/logo.png',
     logoDark: '/images/logo.png',
-    repo: 'yisier/rustgrid',
+    repo: 'yisier/dbear',
     docsDir: '.',
     sidebarDepth: 0,
     editLink: false,
@@ -79,7 +79,7 @@ export default defineUserConfig({
     navbar: [
       { text: 'Guide', link: '/guide/install.html' },
       { text: 'Benchmark', link: '/#benchmark' },
-      { text: 'Download', link: 'https://github.com/yisier/rustgrid/releases/latest' },
+      { text: 'Download', link: 'https://gitee.com/yunluo/dbear/releases/latest' },
     ],
     sidebar: {
       '/guide/': [
@@ -130,7 +130,7 @@ export default defineUserConfig({
         navbar: [
           { text: 'Guide', link: '/guide/install.html' },
           { text: 'Benchmark', link: '/#benchmark' },
-          { text: 'Download', link: 'https://github.com/yisier/rustgrid/releases/latest' },
+          { text: 'Download', link: 'https://gitee.com/yunluo/dbear/releases/latest' },
         ],
         sidebar: {
           '/guide/': [
@@ -181,7 +181,7 @@ export default defineUserConfig({
         navbar: [
           { text: '指南', link: '/zh/guide/install.html' },
           { text: '性能报告', link: '/zh/#benchmark' },
-          { text: '下载', link: 'https://github.com/yisier/rustgrid/releases/latest' },
+          { text: '下载', link: 'https://gitee.com/yunluo/dbear/releases/latest' },
         ],
         sidebar: {
           '/zh/guide/': [

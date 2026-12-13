@@ -12,7 +12,7 @@ The connection tree on the left is where everything starts. Connect, group and c
 
 ![The General page of a new MySQL connection](./assets/en/new-connection.png)
 
-- **Remember password** stores the password in the encrypted secret store. Without it, RustGrid prompts each time the connection opens, and never writes the password into `connections.json`.
+- **Remember password** stores the password in the encrypted secret store. Without it, DBear prompts each time the connection opens, and never writes the password into `connections.json`.
 - Engine-specific fields sit on the General page: Oracle's service name / SID / TNS alias, SQL Server authentication and application name, SQLite's file path and SQLCipher mode, Redis's key limit, and the ODBC driver or connection string.
 - The username starts with the engine's own default (`root`, `postgres`, `sa`) or stays empty where there is no conventional account.
 
@@ -42,11 +42,11 @@ The **Advanced** page holds the standard knobs every network engine honours:
 - **Groups**: right-click the blank tree area and choose **New Group**. Drag connections into a group, or use **Manage Groups → Move to**. Groups nest; **Exclude from Group** takes a connection back to the root. A group's **Delete** keeps its children by moving them up one level.
 - **Colours**: a connection's context menu offers **Colour → Red / Yellow / Green**. The colour paints the whole subtree and every tab that belongs to that connection, so a production server stays visible. Picking the active colour again clears it.
 - **Search**: the box at the top filters groups, connections, databases, schemas and tables. Qualified names work: `orders` matches a table, `sales.orders` matches schema + table, and `db.sales.orders` matches the fully-qualified name. **Down** / **Up** moves from the box into the results.
-- **Refresh** reloads the database list and the objects behind each open database. A table created outside RustGrid appears without reconnecting.
+- **Refresh** reloads the database list and the objects behind each open database. A table created outside DBear appears without reconnecting.
 
 ## Import and export
 
-- **Import Connections** accepts a RustGrid `.rgc` bundle, a Navicat `.ncx` file or DBX JSON. A `.rgc` also restores groups and their order; other formats import flat. Passwords are written to the encrypted store.
+- **Import Connections** accepts a DBear `.rgc` bundle, a Navicat `.ncx` file or DBX JSON. A `.rgc` also restores groups and their order; other formats import flat. Passwords are written to the encrypted store.
 - **Export Connections** opens a small window: tick connections, choose whether to include passwords, then save one `.rgc`. Exported passwords are encrypted, never plaintext.
 
 ## Disconnect and delete

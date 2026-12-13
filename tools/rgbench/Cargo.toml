@@ -7,14 +7,14 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 publish = false
-description = "Benchmark harness for the RustGrid documentation site (1M / 10M row data sets)."
+description = "Benchmark harness for the DBear documentation site (1M / 10M row data sets)."
 
 [dependencies]
-rustgrid-core.workspace = true
-rustgrid-mysql.workspace = true
-rustgrid-postgresql.workspace = true
-rustgrid-sqlite.workspace = true
-rustgrid-oracle.workspace = true
+dbear-core.workspace = true
+dbear-mysql.workspace = true
+dbear-postgresql.workspace = true
+dbear-sqlite.workspace = true
+dbear-oracle.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

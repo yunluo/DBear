@@ -1,4 +1,4 @@
-// RustGrid docs benchmark data set: MongoDB.
+// DBear docs benchmark data set: MongoDB.
 // Run with:
 //   docker exec -i db-mongodb mongosh -u root -p 'Root123!' --authenticationDatabase admin --quiet < mongo.js
 const db = db.getSiblingDB("rgbench");

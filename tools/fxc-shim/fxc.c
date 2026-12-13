@@ -19,7 +19,7 @@
  *   gcc -O2 -o fxc.exe tools/fxc-shim/fxc.c -lkernel32
  *
  * Then point gpui at it before a build:
- *   GPUI_FXC_PATH=<abs path to fxc.exe> cargo build -p RustGrid
+ *   GPUI_FXC_PATH=<abs path to fxc.exe> cargo build -p DBear
  */
 
 #include <windows.h>

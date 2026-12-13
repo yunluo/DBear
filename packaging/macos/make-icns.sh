@@ -18,7 +18,7 @@ out_icns="$2"
 
 # An explicit template keeps this portable across BSD `mktemp` (macOS) and GNU `mktemp`, which
 # disagree about the default when no template is given.
-work="$(mktemp -d "${TMPDIR:-/tmp}/rustgrid-icns.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/dbear-icns.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 # `iconutil` only accepts the `.iconset` layout, and it wants the @2x names to hold the doubled

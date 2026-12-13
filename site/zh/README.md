@@ -2,11 +2,11 @@
 home: true
 heroImage: /images/logo.png
 heroHeight: 160
-heroText: RustGrid
+heroText: DBear
 tagline: Rust 原生数据库管理工具，布局与操作对齐 Navicat。
 actions:
   - text: 下载
-    link: https://github.com/yisier/rustgrid/releases/latest
+    link: https://gitee.com/yunluo/dbear/releases/latest
     type: primary
   - text: 快速开始
     link: /zh/guide/install.html

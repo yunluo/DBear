@@ -2,11 +2,11 @@
 home: true
 heroImage: /images/logo.png
 heroHeight: 160
-heroText: RustGrid
+heroText: DBear
 tagline: A lightweight, native database GUI in Rust. Navicat layout, zero learning curve.
 actions:
   - text: Download
-    link: https://github.com/yisier/rustgrid/releases/latest
+    link: https://gitee.com/yunluo/dbear/releases/latest
     type: primary
   - text: Quick start
     link: /guide/install.html

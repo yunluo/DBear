@@ -1,11 +1,11 @@
 -- ============================================================================
--- RustGrid issue #41 reproduction data.
+-- DBear issue #41 reproduction data.
 --
 -- One wide table (`orders_1m`) with 1,000,000 rows, built server-side in 10
 -- batches of 100,000 so no giant single transaction is needed.
 --
 --   * MySQL 5.7+ / 8.x, or MariaDB 10.2+ (InnoDB, utf8mb4).
---   * Creates a dedicated database `rustgrid_perf`; nothing outside it is
+--   * Creates a dedicated database `dbear_perf`; nothing outside it is
 --     dropped. Re-running the script rebuilds the table from scratch.
 --   * The `tag` column deliberately has NO index: filtering on it is the
 --     worst case a big table hits (full-scan COUNT(*) + page fetch).
@@ -36,11 +36,11 @@ SET SESSION foreign_key_checks = 0;
 -- makes the load much faster. It needs SUPER / SYSTEM_VARIABLES_ADMIN.
 -- SET SESSION sql_log_bin = 0;
 
-CREATE DATABASE IF NOT EXISTS rustgrid_perf
+CREATE DATABASE IF NOT EXISTS dbear_perf
   DEFAULT CHARACTER SET utf8mb4
   DEFAULT COLLATE utf8mb4_general_ci;
 
-USE rustgrid_perf;
+USE dbear_perf;
 
 DROP PROCEDURE IF EXISTS fill_orders_1m;
 DROP TABLE IF EXISTS orders_1m;
@@ -271,7 +271,7 @@ SELECT table_rows AS approx_rows,
        ROUND(data_length / 1024 / 1024, 1) AS data_mb,
        ROUND(index_length / 1024 / 1024, 1) AS index_mb
 FROM information_schema.tables
-WHERE table_schema = 'rustgrid_perf' AND table_name = 'orders_1m';
+WHERE table_schema = 'dbear_perf' AND table_name = 'orders_1m';
 
 SELECT id, user_name, email, city, product_name, quantity, unit_price,
        total_amount, status, tag, created_at
@@ -280,7 +280,7 @@ ORDER BY id
 LIMIT 20;
 
 -- ---------------------------------------------------------------------------
--- The queries RustGrid sends when a filter is applied. `tag` has no index, so
+-- The queries DBear sends when a filter is applied. `tag` has no index, so
 -- the COUNT is a 1,000,000-row scan and the page fetch is what a big-table
 -- filter costs. Each tag value matches about 20,000 rows.
 -- ---------------------------------------------------------------------------

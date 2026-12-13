@@ -1,6 +1,6 @@
 # Navicat Premium Lite 18 — Oracle 新建连接分析
 
-> 本文档是一次逆向分析 + RustGrid 改造说明，**不提交到仓库**。
+> 本文档是一次逆向分析 + DBear 改造说明，**不提交到仓库**。
 >
 > 分析对象：`D:\Program Files\Navicat\Navicat Premium Lite 18`（文档里的路径按本机安装位置写）。
 >
@@ -17,13 +17,13 @@ Navicat 的 Oracle 连接表单之所以简单，是因为它把 Oracle 的连�
 
 它默认只显示 Basic；TNS 和其它高级选项都在「连接类型」或高级设置里，不占用默认页面。底层依旧是 OCI + 连接描述符，但用户看不到描述符。
 
-RustGrid 原来的 Oracle 表单把 4 个模式（服务名 / SID / TNS 别名 / 连接串）平铺在同一层，而且连接串是单行输入，导致：
+DBear 原来的 Oracle 表单把 4 个模式（服务名 / SID / TNS 别名 / 连接串）平铺在同一层，而且连接串是单行输入，导致：
 
 - 默认页面比 Navicat 长；
 - 用户很容易选中「连接串 / 描述符」，粘贴一段带空 `( )` 的文本，然后收到 `oracledb` 的原始 parse error；
 - 选错模式后旧的字段仍然可见/生效。
 
-本次改造把 RustGrid 的 Oracle 表单改成 **基本 / TNS / 高级** 三个模式，模式选择放在最上面，按模式切换字段，并把连接描述符改成「高级」tab 里的多行输入。
+本次改造把 DBear 的 Oracle 表单改成 **基本 / TNS / 高级** 三个模式，模式选择放在最上面，按模式切换字段，并把连接描述符改成「高级」tab 里的多行输入。
 
 ## 2. 分析方法与证据
 
@@ -208,7 +208,7 @@ TNS 别名由 OCI 解析，`tnsnames.ora` 的位置来自：
 - `ORACLE_HOME\network\admin`；
 - `ORACLE_HOME\net80\admin`。
 
-## 5. 为什么 RustGrid 原来显得复杂
+## 5. 为什么 DBear 原来显得复杂
 
 1. **模式平铺**：`服务名 / SID / TNS 别名 / 连接串` 是四个平级选项，用户不知道哪个是默认路径。
 2. **连接类型位置靠后**：连接类型在用户名/密码之后，用户先填了一堆字段才看到模式。
@@ -219,7 +219,7 @@ TNS 别名由 OCI 解析，`tnsnames.ora` 的位置来自：
    > 描述符 → TNS 别名 → 服务名的原优先级。
 6. **TNS 配置目录藏在高级**：用户不知道 TNS 别名需要 `tnsnames.ora`。
 
-## 6. RustGrid 的新设计（提案，已回退）
+## 6. DBear 的新设计（提案，已回退）
 
 ### 6.1 常规页
 
@@ -280,14 +280,14 @@ TNS 别名 *     [...........................]
 
 | 文件 | 改动 |
 | --- | --- |
-| `crates/rustgrid-core/src/descriptor.rs` | 新增 `ConnectionFieldPlacement`，`ConnectionFieldSpec` 增加 `placement` / `required`，`ConnectionFieldLabel` 增加 `required`，`ConnectionFieldKind` 增加 `Radio` / `Multiline` |
-| `crates/rustgrid-core/src/driver.rs` | 新增 `Driver::normalize_connection_options` 默认钩子 |
-| `crates/rustgrid-oracle/src/driver.rs` | 新表单 spec、模式迁移、`connect_string` 按模式分流、SID/服务名单选、测试 |
-| `crates/rustgrid-app/src/app/connection_form.rs` | 常规页按 Leading/Target/Trailing 分区渲染、单选、必填提示、多行描述符 |
-| `crates/rustgrid-app/src/app/form.rs` | 必填校验按可见性/模式执行，`form_option_errors` |
-| `crates/rustgrid-app/src/form.rs` | `option_visible` 默认选项语义、`missing_required` 跳过隐藏字段、Oracle 表单测试 |
-| `crates/rustgrid-app/src/app/tree.rs` | 打开表单前调用驱动的选项迁移 |
-| `crates/rustgrid-app/locales/{en,zh-CN,ru}.yml` | 新增/更新 Oracle 模式、服务名/SID、TNS 目录提示 |
+| `crates/dbear-core/src/descriptor.rs` | 新增 `ConnectionFieldPlacement`，`ConnectionFieldSpec` 增加 `placement` / `required`，`ConnectionFieldLabel` 增加 `required`，`ConnectionFieldKind` 增加 `Radio` / `Multiline` |
+| `crates/dbear-core/src/driver.rs` | 新增 `Driver::normalize_connection_options` 默认钩子 |
+| `crates/dbear-oracle/src/driver.rs` | 新表单 spec、模式迁移、`connect_string` 按模式分流、SID/服务名单选、测试 |
+| `crates/dbear-app/src/app/connection_form.rs` | 常规页按 Leading/Target/Trailing 分区渲染、单选、必填提示、多行描述符 |
+| `crates/dbear-app/src/app/form.rs` | 必填校验按可见性/模式执行，`form_option_errors` |
+| `crates/dbear-app/src/form.rs` | `option_visible` 默认选项语义、`missing_required` 跳过隐藏字段、Oracle 表单测试 |
+| `crates/dbear-app/src/app/tree.rs` | 打开表单前调用驱动的选项迁移 |
+| `crates/dbear-app/locales/{en,zh-CN,ru}.yml` | 新增/更新 Oracle 模式、服务名/SID、TNS 目录提示 |
 
 ## 8. 分析限制
 
@@ -298,9 +298,9 @@ TNS 别名 *     [...........................]
 
 ## 9. 验证
 
-- `cargo check -p rustgrid-app` 通过。
-- `cargo test -p rustgrid-oracle`：33 个单元测试通过（含新表单 spec 和旧模式迁移）。
-- `cargo test -p rustgrid-app`：247 个测试通过（含新增的 Oracle 模式切换测试）。
-- `cargo test -p rustgrid-core -p rustgrid-sqlserver -p rustgrid-sqlite -p rustgrid-redis -p rustgrid-mongodb -p rustgrid-mysql` 通过。
+- `cargo check -p dbear-app` 通过。
+- `cargo test -p dbear-oracle`：33 个单元测试通过（含新表单 spec 和旧模式迁移）。
+- `cargo test -p dbear-app`：247 个测试通过（含新增的 Oracle 模式切换测试）。
+- `cargo test -p dbear-core -p dbear-sqlserver -p dbear-sqlite -p dbear-redis -p dbear-mongodb -p dbear-mysql` 通过。
 - `cargo test --workspace` 通过（SQLCipher 测试会打印 `sqlcipher_codec_ctx_set_error` 日志，但测试结果为成功）。
 - `cargo build` 通过（Windows GNU 工具链；链接器会打印一条既有的 `.rsrc merge failure: multiple non-default manifests` 警告，不影响产物）。

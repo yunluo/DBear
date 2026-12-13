@@ -1,6 +1,6 @@
 # Backup & restore
 
-RustGrid's own backup format is `.rgbak`: one file holding the schema and the rows, written as compressed chunks with a JSON manifest. It is independent of the server's dump tools and restores on another machine.
+DBear's own backup format is `.rgbak`: one file holding the schema and the rows, written as compressed chunks with a JSON manifest. It is independent of the server's dump tools and restores on another machine.
 
 ![New Backup: target, object selection and profile name](./assets/en/backup.png)
 

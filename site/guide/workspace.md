@@ -1,6 +1,6 @@
 # The main window
 
-RustGrid follows Navicat's layout: a connection tree on the left, a tabbed workspace on the right and one shared command toolbar above both. Once you know these four regions, every module works the same way.
+DBear follows Navicat's layout: a connection tree on the left, a tabbed workspace on the right and one shared command toolbar above both. Once you know these four regions, every module works the same way.
 
 ![The connection tree, object list, tab strip and data grid](./assets/en/tables.png)
 

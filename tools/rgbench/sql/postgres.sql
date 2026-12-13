@@ -1,4 +1,4 @@
--- RustGrid docs benchmark data set: PostgreSQL.
+-- DBear docs benchmark data set: PostgreSQL.
 \set ON_ERROR_STOP on
 DROP DATABASE IF EXISTS rgbench;
 CREATE DATABASE rgbench;

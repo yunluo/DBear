@@ -1,7 +1,7 @@
-//! Benchmark harness for the RustGrid documentation site.
+//! Benchmark harness for the DBear documentation site.
 //!
 //! Runs the operations the grid actually performs (first page, deep page, count, filtered page and
-//! primary-key lookups) through RustGrid's own driver crates, against the 1M / 10M row data sets
+//! primary-key lookups) through DBear's own driver crates, against the 1M / 10M row data sets
 //! created by `tools/rgbench/sql/*`.
 //!
 //! ```text
@@ -14,16 +14,16 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use rustgrid_core::{
+use dbear_core::{
     Connection, ConnectionConfig, ConnectionOptions, Driver, DriverId, FilterCondition,
     FilterConjunction, FilterNode, FilterOperator, PageRequest, SortColumn,
 };
 use serde_json::{Map, Value, json};
 
-use rustgrid_mysql::MysqlDriver;
-use rustgrid_oracle::OracleDriver;
-use rustgrid_postgresql::PostgresDriver;
-use rustgrid_sqlite::SqliteDriver;
+use dbear_mysql::MysqlDriver;
+use dbear_oracle::OracleDriver;
+use dbear_postgresql::PostgresDriver;
+use dbear_sqlite::SqliteDriver;
 
 const PAGE: u64 = 1000;
 const LOOKUPS: usize = 30;

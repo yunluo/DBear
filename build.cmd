@@ -5,7 +5,7 @@ rem include_bytes!/i18n!, so dist\ ends up with a single portable DBear.exe.
 setlocal
 cd /d "%~dp0"
 
-cargo build --release -p rustgrid-app
+cargo build --release -p dbear-app
 if errorlevel 1 (
     echo Build failed.
     exit /b 1

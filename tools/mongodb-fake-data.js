@@ -1,5 +1,5 @@
 // ============================================================================
-// RustGrid MongoDB sample data.
+// DBear MongoDB sample data.
 //
 // Seeds two databases on a throwaway/test MongoDB server:
 //
@@ -383,7 +383,7 @@ test.type_showcase.insertOne({
     city: "杭州",
   },
   long_text:
-    "这是一段超过 80 个字符的长文本，用来验证 RustGrid 行表单的多行编辑器、滚动和格式化显示。" +
+    "这是一段超过 80 个字符的长文本，用来验证 DBear 行表单的多行编辑器、滚动和格式化显示。" +
     "第二句：包含换行。\n" +
     "第三句：包含 emoji ✅ 和中文标点，结束。",
   min_key: MinKey(),

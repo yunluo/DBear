@@ -9,7 +9,7 @@ SQL Server / SQLite / Redis / Access, built with **Rust + GPUI**. Its layout and
 DBeaver, so switching costs nothing: the connection tree, object lists, toolbars and dialogs all
 behave the way you already expect.
 
-Documentation, screenshots and the benchmark report: **<https://yisier.github.io/rustgrid/>**
+Repository, screenshots and the benchmark report: **<https://gitee.com/yunluo/dbear>**
 
 ## Screenshots
 
@@ -18,13 +18,13 @@ Click a screenshot to view it full size.
 <table>
   <tr>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img1_en.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img1_en.png">
         <img src="docs/img/img1_en.png" width="400" alt="Connection tree and object list">
       </a>
       <p align="center"><b>1.</b> Connection tree &amp; object list<br>— groups, search, environment colours</p>
     </td>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img2_en.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img2_en.png">
         <img src="docs/img/img2_en.png" width="400" alt="Table data grid and row form">
       </a>
       <p align="center"><b>2.</b> Table data grid &amp; row form<br>— in-place editing, JSON preview</p>
@@ -32,13 +32,13 @@ Click a screenshot to view it full size.
   </tr>
   <tr>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img3_en.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img3_en.png">
         <img src="docs/img/img3_en.png" width="400" alt="Backup and restore">
       </a>
       <p align="center"><b>3.</b> Backup &amp; restore<br>— object selection and a live log</p>
     </td>
     <td width="50%">
-      <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img4_en.png">
+      <a href="https://gitee.com/yunluo/dbear/raw/main/docs/img/img4_en.png">
         <img src="docs/img/img4_en.png" width="400" alt="Database sync">
       </a>
       <p align="center"><b>4.</b> Sync<br>— compare databases and apply structure or data</p>
@@ -72,7 +72,7 @@ Click a screenshot to view it full size.
 
 - **Connections** — create / edit / delete, connect with a password prompt, nested groups with
   drag-and-drop, per-connection environment colours (red / yellow / green), TLS and SSH / SOCKS5 /
-  HTTP tunnels, plus Import Connections (RustGrid, Navicat, DBX) and Export Connections. Passwords
+  HTTP tunnels, plus Import Connections (DBear, Navicat, DBX) and Export Connections. Passwords
   are encrypted on disk (XChaCha20-Poly1305) and never stored in a profile.
 - **Databases & schemas** — enumerate databases and create, edit or delete them where the engine
   allows; SQL Server, PostgreSQL and Oracle show their schemas as a tree level.
@@ -92,7 +92,7 @@ Click a screenshot to view it full size.
 - **Sync** — compare a source and a target database, across engines too, and apply structure, data,
   both or a full table copy, with per-table status, row-level diffs, a SQL preview, a run log and
   saved configurations.
-- **Backup & restore** — RustGrid's own `.rgbak` container (zstd-compressed), with object
+- **Backup & restore** — DBear's own `.rgbak` container (zstd-compressed), with object
   selection, saved configurations, restore and Extract SQL.
 - **Import & export wizards** — Excel workbooks, CSV and TXT import with column mapping and
   automatic table creation; `.xlsx` / `.csv` / `.sql` / `.txt` export for a whole table or just the
@@ -120,7 +120,7 @@ Prerequisite: Rust stable (edition 2024; the toolchain is pinned in `rust-toolch
 ```bash
 git clone git@gitee.com:yunluo/dbear.git
 cd dbear
-cargo run -p rustgrid-app   # dev / debug
+cargo run -p dbear-app   # dev / debug
 build.cmd                   # release build, artifact collected into dist\
 ```
 
@@ -135,29 +135,29 @@ installed the default toolchain works; otherwise use the GNU toolchain:
 $env:RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-gnu"
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="gcc"
 $env:CC="gcc"
-cargo run -p rustgrid-app
+cargo run -p dbear-app
 ```
 
 ## Project layout (Cargo workspace)
 
-- `crates/rustgrid-core` — engine-agnostic domain: driver/connection traits and models.
-- `crates/rustgrid-mysql` — MySQL and MariaDB drivers.
-- `crates/rustgrid-sqlite` — SQLite driver.
-- `crates/rustgrid-sqlserver` — SQL Server driver.
-- `crates/rustgrid-postgresql` — PostgreSQL driver.
-- `crates/rustgrid-oracle` — Oracle driver (Oracle's pure-Rust `oracledb` thin driver, no Instant
+- `crates/dbear-core` — engine-agnostic domain: driver/connection traits and models.
+- `crates/dbear-mysql` — MySQL and MariaDB drivers.
+- `crates/dbear-sqlite` — SQLite driver.
+- `crates/dbear-sqlserver` — SQL Server driver.
+- `crates/dbear-postgresql` — PostgreSQL driver.
+- `crates/dbear-oracle` — Oracle driver (Oracle's pure-Rust `oracledb` thin driver, no Instant
   Client).
-- `crates/rustgrid-redis` — Redis driver (standalone / Sentinel / Cluster); see
+- `crates/dbear-redis` — Redis driver (standalone / Sentinel / Cluster); see
   `docs/redis-driver.md`.
-- `crates/rustgrid-mongodb` — MongoDB driver (collections as tables, documents as rows, JSON
+- `crates/dbear-mongodb` — MongoDB driver (collections as tables, documents as rows, JSON
   commands in the query tab); see `docs/mongodb-driver.md`.
-- `crates/rustgrid-tunnel` — shared SSH / SOCKS5 / HTTP tunnel used by the network drivers.
-- `crates/rustgrid-odbc` — generic ODBC driver (DB2, Dameng, ...).
-- `crates/rustgrid-backup` — the `.rgbak` backup container.
-- `crates/rustgrid-export` — table-data exporters (`.xlsx` / `.csv` / `.sql` / `.txt`).
-- `crates/rustgrid-import` — Excel / CSV / TXT source readers.
-- `crates/rustgrid-config` — versioned settings/profiles and encrypted secret storage.
-- `crates/rustgrid-app` — the GPUI desktop application (binary `RustGrid`).
+- `crates/dbear-tunnel` — shared SSH / SOCKS5 / HTTP tunnel used by the network drivers.
+- `crates/dbear-odbc` — generic ODBC driver (DB2, Dameng, ...).
+- `crates/dbear-backup` — the `.rgbak` backup container.
+- `crates/dbear-export` — table-data exporters (`.xlsx` / `.csv` / `.sql` / `.txt`).
+- `crates/dbear-import` — Excel / CSV / TXT source readers.
+- `crates/dbear-config` — versioned settings/profiles and encrypted secret storage.
+- `crates/dbear-app` — the GPUI desktop application (binary `DBear`).
 
 ## Changelog
 

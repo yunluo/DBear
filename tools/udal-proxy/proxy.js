@@ -10,7 +10,7 @@
 // answers COM_STMT_PREPARE / COM_STMT_EXECUTE / COM_STMT_RESET with the UDAL error packet
 // instead of forwarding them. That is exactly what UDAL does when its DBProxy has
 // `enablePrepareStatement` off (or is an older build without the command): sqlx prepares even
-// for a `SELECT` without parameters, so RustGrid fails when it opens a database while Navicat,
+// for a `SELECT` without parameters, so DBear fails when it opens a database while Navicat,
 // which uses the text protocol, works. A statement that arrives before the session has selected
 // a database gets 1046, the second shape UDAL reports (issue #56) — the driver answers it by
 // issuing `USE <database>` and retrying.
@@ -19,7 +19,7 @@
 //
 //   1. Start a real MySQL/MariaDB (Docker is fine), e.g. 127.0.0.1:3306.
 //   2. node tools/udal-proxy/proxy.js
-//   3. In RustGrid create a MySQL connection to 127.0.0.1:13306 and leave 数据库 empty.
+//   3. In DBear create a MySQL connection to 127.0.0.1:13306 and leave 数据库 empty.
 //   4. Open a database: the table list, columns, pages and writes must all work.
 //
 // Environment variables:

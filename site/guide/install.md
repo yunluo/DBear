@@ -1,6 +1,6 @@
 # Install & first launch
 
-RustGrid is a single native executable: there is no installer and no runtime to add. Download the archive for your platform from [Releases](https://github.com/yisier/rustgrid/releases/latest), unpack it and start `RustGrid`.
+DBear is a single native executable: there is no installer and no runtime to add. Download the archive for your platform from [Releases](https://gitee.com/yunluo/dbear/releases/latest), unpack it and start `DBear`.
 
 ![Choose an engine when creating the first connection](./assets/en/engines.png)
 
@@ -8,8 +8,8 @@ RustGrid is a single native executable: there is no installer and no runtime to 
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| Windows 10/11 | `.zip` (x64 or arm64) | One `RustGrid.exe`; the ODBC driver manager is loaded only when needed. |
-| macOS 13+ | `.tar.gz` (contains `RustGrid.app`, Intel and Apple Silicon) | Unsigned build; the first launch uses the context menu → **Open**. |
+| Windows 10/11 | `.zip` (x64 or arm64) | One `DBear.exe`; the ODBC driver manager is loaded only when needed. |
+| macOS 13+ | `.tar.gz` (contains `DBear.app`, Intel and Apple Silicon) | Unsigned build; the first launch uses the context menu → **Open**. |
 | Linux x64 / arm64 | `.tar.gz` | One binary; no libraries beyond the desktop's normal GTK setup. |
 
 The download is around 10 MB. Themes, connections, saved queries and backups live in the OS configuration directory, not beside the executable.
@@ -20,7 +20,7 @@ Server version ranges are listed on [Supported engines](./engines.html): MySQL 5
 
 1. Click **New Connection** in the toolbar and pick an engine. MySQL is a good first choice.
 2. Enter the host, port and user name. The database is optional; SQLite takes a file path instead, and ODBC takes a driver or a connection string.
-3. Use **Test Connection** to check the settings, then **Save & Connect**. If the password is not remembered, RustGrid asks for it when the connection opens.
+3. Use **Test Connection** to check the settings, then **Save & Connect**. If the password is not remembered, DBear asks for it when the connection opens.
 
 The password is stored only when **Remember password** is on, and it goes to the encrypted secret store, never to the connection profile. The full form is described on [Connections](./connections.html).
 
@@ -35,7 +35,7 @@ The password is stored only when **Remember password** is on, and it goes to the
 
 Open **Options → About** to see the current version. The app has no online updater: a new build is installed by replacing the executable (or the `.app` bundle) by hand.
 
-To remove RustGrid, delete the executable or the `.app` bundle. The configuration directory can be removed separately if you also want to delete connections, saved queries and backups.
+To remove DBear, delete the executable or the `.app` bundle. The configuration directory can be removed separately if you also want to delete connections, saved queries and backups.
 
 ::: tip Platform notes
 The macOS build is unsigned, so a quarantined download needs **Open** from the context menu once. Linux builds need no extra services, and Windows needs no ODBC installation unless you actually create an ODBC connection.

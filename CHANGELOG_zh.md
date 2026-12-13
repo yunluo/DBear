@@ -2,7 +2,7 @@
 
 [English](CHANGELOG.md) | 简体中文 | [Русский](CHANGELOG_ru.md)
 
-本文件记录 RustGrid 的每个版本变更。格式参考
+本文件记录 DBear 的每个版本变更。格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
@@ -11,15 +11,15 @@
 ### 新增
 
 - 连接树：右键数据库可设置本地备注，在库名后淡色显示并支持搜索
-  （[#79](https://github.com/yisier/rustgrid/issues/79)）。
+  （[#79](https://gitee.com/yunluo/dbear/issues/79)）。
 - 表设计器：timestamp、datetime 列支持「根据当前时间戳更新」
-  （[#89](https://github.com/yisier/rustgrid/issues/89)），MySQL 和 Oracle 的字符串字段会填入默认
-  长度（[#84](https://github.com/yisier/rustgrid/issues/84)）。
+  （[#89](https://gitee.com/yunluo/dbear/issues/89)），MySQL 和 Oracle 的字符串字段会填入默认
+  长度（[#84](https://gitee.com/yunluo/dbear/issues/84)）。
 - MongoDB：支持 3.6 及以上服务端（含 4.2）
-  （[#87](https://github.com/yisier/rustgrid/issues/87)），无认证连接时用户名可选
-  （[#88](https://github.com/yisier/rustgrid/issues/88)）。
+  （[#87](https://gitee.com/yunluo/dbear/issues/87)），无认证连接时用户名可选
+  （[#88](https://gitee.com/yunluo/dbear/issues/88)）。
 - 编辑表单：新增关闭按钮和密码显示切换，多行编辑框高度按字段记住。
-- 选项：「常规」页新增主题选择（[#82](https://github.com/yisier/rustgrid/issues/82)）。
+- 选项：「常规」页新增主题选择（[#82](https://gitee.com/yunluo/dbear/issues/82)）。
 - 关于：新增 GitHub 仓库链接。
 
 ### 变更
@@ -33,9 +33,9 @@
 - 表格：字段筛选的「全选 / 反选」只作用于搜索结果。
 - 查询：语句中含逗号时单表结果仍可编辑。
 - 标签页：设计表打开时双击表格能正常切换
-  （[#83](https://github.com/yisier/rustgrid/issues/83)）。
+  （[#83](https://gitee.com/yunluo/dbear/issues/83)）。
 - 文件对话框：无标准扩展名的文件可通过「所有文件」选择
-  （[#86](https://github.com/yisier/rustgrid/issues/86)）。
+  （[#86](https://gitee.com/yunluo/dbear/issues/86)）。
 - MongoDB：匿名连接需要认证的服务器时，连接阶段即给出提示并已本地化。
 
 ## [0.1.22] - 2026-12-09
@@ -44,7 +44,7 @@
 
 - 连接：新建/编辑连接窗口新增「数据库」页，可限定连接树显示哪些数据库，支持库名搜索、
   全选 / 清空，以及为受限账号手动添加库名
-  （[#78](https://github.com/yisier/rustgrid/issues/78)）。
+  （[#78](https://gitee.com/yunluo/dbear/issues/78)）。
 - 同步：新增「生成迁移 SQL」，按当前模式（仅结构 / 仅数据 / 全部）预览本次同步会为所有比对表
   执行的脚本，可复制与导出。
 - 语言：新增繁体中文、日语和韩语，首次启动会按系统语言自动选择。
@@ -60,7 +60,7 @@
 ### 修复
 
 - 连接：打开「使用 SSH/HTTP/SOCKS 隧道」后，隧道页立即显示其输入项
-  （[#76](https://github.com/yisier/rustgrid/issues/76)）。
+  （[#76](https://gitee.com/yunluo/dbear/issues/76)）。
 - 软件更新：切换「更新源」后立即用新源检查，取消则回到已保存源的结果。
 
 ## [0.1.20] - 2026-11-30
@@ -77,8 +77,8 @@
 ### 修复
 
 - Linux：窗口边框恢复圆角，各窗口自身的背景也随圆角裁切
-  （[#75](https://github.com/yisier/rustgrid/issues/75)）。
-- Oracle：驱动不支持的 TNS 别名会在连接前自行解析（[#65](https://github.com/yisier/rustgrid/issues/65)）。
+  （[#75](https://gitee.com/yunluo/dbear/issues/75)）。
+- Oracle：驱动不支持的 TNS 别名会在连接前自行解析（[#65](https://gitee.com/yunluo/dbear/issues/65)）。
 
 ## [0.1.19] - 2026-11-28
 
@@ -92,13 +92,13 @@
 
 - 软件更新：选项 → 关于 改为与选项一致的布局，新增「更新源」（GitHub / CNB）；检查与安装改用
   发布清单并校验 SHA-256，避开 GitHub 请求频率限制
-  （[#61](https://github.com/yisier/rustgrid/issues/61)）；0.1.19 之前的版本需手动更新。
+  （[#61](https://gitee.com/yunluo/dbear/issues/61)）；0.1.19 之前的版本需手动更新。
 
 ### 修复
 
 - 选项：设置无改动时「应用」不可点击。
 - 用户：编辑窗口的长标签自动换行，角色勾选列加宽，SQL 预览不再裁掉第一行
-  （[#74](https://github.com/yisier/rustgrid/issues/74)）。
+  （[#74](https://gitee.com/yunluo/dbear/issues/74)）。
 - 连接：新建/编辑窗口增加最小尺寸，长字段提示自动换行。
 - 备份：目标行换行，长转储范围名称截断。
 
@@ -111,11 +111,11 @@
 ### 修复
 
 - PostgreSQL：重新支持 10 之前的服务器（9.3 起），可正常浏览和设计表，自增列以 `serial` 序列创建
-  （[#73](https://github.com/yisier/rustgrid/issues/73)）。
+  （[#73](https://gitee.com/yunluo/dbear/issues/73)）。
 - PostgreSQL：查询在编辑器或「运行 SQL 文件」中选择的模式下执行，未限定的表名可以解析。
 - 查询：关键字列表未识别的语句也会显示结果集（`DBCC`、MySQL `OPTIMIZE`、SQLite `RETURNING` 等），
   `SET`/`DECLARE` 不再打开空结果标签。
-- Linux：所有窗口都上报应用 ID，桌面会把窗口归入 RustGrid 并显示其图标。
+- Linux：所有窗口都上报应用 ID，桌面会把窗口归入 DBear 并显示其图标。
 
 ## [0.1.17] - 2026-11-26
 
@@ -142,7 +142,7 @@
 - 同步：表筛选现在同时限制实际同步的对象和「同步」按钮的计数。
 - 备份：对象搜索框移到「已选」旁，窄窗口中计数仍可完整显示。
 - 备份：列表去掉容易误解的「注释」列，详情的同名字段改称「配置名称」
-  （[#71](https://github.com/yisier/rustgrid/issues/71)）。
+  （[#71](https://gitee.com/yunluo/dbear/issues/71)）。
 
 ## [0.1.16] - 2026-11-22
 
@@ -150,10 +150,10 @@
 
 - 备份：「转储 SQL 文件」打开「对象选择 / 信息日志」窗口，可针对数据库、模式或单张表选择要转储的对象。
 - 表设计器：可在「枚举值」编辑器中编辑 `ENUM` 和 `SET` 的成员值，并将其作为默认值建议
-  （[#67](https://github.com/yisier/rustgrid/issues/67)）。
+  （[#67](https://gitee.com/yunluo/dbear/issues/67)）。
 - 表设计器：类型单元格可直接输入类型，如 `varchar(50)`、`int unsigned`。
 - 查询：连接树的模式节点也提供「运行 SQL 文件」，并在该模式中执行
-  （[#70](https://github.com/yisier/rustgrid/issues/70)）。
+  （[#70](https://gitee.com/yunluo/dbear/issues/70)）。
 - 文档网站：新增中英文使用指南和性能报告。
 
 ### 变更
@@ -176,10 +176,10 @@
 
 - 支持 ClickHouse：通过 HTTP 连接，浏览数据库、表和视图，执行 SQL 并设计表。
 - 表格在离开一行时保存，在最后一行按向下键新建记录并显示列默认值，`ENUM` 单元格可从下拉框选择
-  （[#66](https://github.com/yisier/rustgrid/pull/66)）。
+  （[#66](https://gitee.com/yunluo/dbear/pull/66)）。
 - 表设计器支持键盘操作：方向键、Tab、Home/End、Insert、Ctrl+Delete 和 F6 在字段与详情之间移动。
 - 标签页可拖动排序，带浮动的标签预览和落点标记，标签菜单新增「关闭右侧」
-  （[#64](https://github.com/yisier/rustgrid/issues/64)）。
+  （[#64](https://gitee.com/yunluo/dbear/issues/64)）。
 - 表的右键菜单新增「对象信息」和「转储 SQL 文件」。
 
 ### 变更
@@ -190,7 +190,7 @@
 ### 修复
 
 - OceanBase 3.x 可以连接，并可打开表设计器、函数和视图
-  （[#62](https://github.com/yisier/rustgrid/issues/62)）。
+  （[#62](https://gitee.com/yunluo/dbear/issues/62)）。
 - MySQL 脚本会执行条件注释中的语句。
 - 只读表格显示「刷新」和「只读」，不再显示一排不可用的记录按钮。
 - 冻结列后水平滚动条仍可拖动，只读单元格的文本可选中复制。
@@ -203,12 +203,12 @@
 ### 新增
 
 - 「选项」新增导航面板、主面板和表格字体与 Ctrl + 鼠标滚轮缩放，新增「应用」按钮并重做布局
-  （[#58](https://github.com/yisier/rustgrid/issues/58)）。
+  （[#58](https://gitee.com/yunluo/dbear/issues/58)）。
 
 ### 变更
 
 - 大结果集解码大幅提速，百万行数据的查询只需此前一小部分时间
-  （[#58](https://github.com/yisier/rustgrid/issues/58)）。
+  （[#58](https://gitee.com/yunluo/dbear/issues/58)）。
 
 ## [0.1.13] - 2026-11-12
 
@@ -221,9 +221,9 @@
 ### 修复
 
 - 通过 UDAL/TeleDB DBProxy 连接可以列出表、显示数据库信息并打开表设计器
-  （[#56](https://github.com/yisier/rustgrid/issues/56)）。
+  （[#56](https://gitee.com/yunluo/dbear/issues/56)）。
 - 通过代理执行的查询不再报 `buffer exhausted`
-  （[#56](https://github.com/yisier/rustgrid/issues/56)）。
+  （[#56](https://gitee.com/yunluo/dbear/issues/56)）。
 
 ## [0.1.12] - 2026-11-11
 
@@ -238,26 +238,26 @@
 
 ### 修复
 
-- 对大表筛选不再需要几十秒（[#57](https://github.com/yisier/rustgrid/issues/57)）。
+- 对大表筛选不再需要几十秒（[#57](https://gitee.com/yunluo/dbear/issues/57)）。
 - 筛选结果较少时直接由当前页得出总数，不再重复扫描整表。
-- 空表显示空状态，Insert 和 F5 在空表中也可用（[#51](https://github.com/yisier/rustgrid/issues/51)）。
+- 空表显示空状态，Insert 和 F5 在空表中也可用（[#51](https://gitee.com/yunluo/dbear/issues/51)）。
 - 表格列比窗口宽时，空状态保持居中。
-- 通过 UDAL/TeleDB 的 DBProxy 打开数据库不再报「No database selected」（[#56](https://github.com/yisier/rustgrid/issues/56)）。
+- 通过 UDAL/TeleDB 的 DBProxy 打开数据库不再报「No database selected」（[#56](https://gitee.com/yunluo/dbear/issues/56)）。
 
 ## [0.1.11] - 2026-11-10
 
 ### 新增
 
-- SQLite 连接设置中增加支持 SQLCipher 3/4 加密数据库（[#53](https://github.com/yisier/rustgrid/issues/53)）。
-- 表设计器可粘贴字段，连同完整定义复制到其他表（[#54](https://github.com/yisier/rustgrid/pull/54)）。
-- 表格记录操作按钮带提示和快捷键，Insert 可新增一行（[#51](https://github.com/yisier/rustgrid/issues/51)）。
+- SQLite 连接设置中增加支持 SQLCipher 3/4 加密数据库（[#53](https://gitee.com/yunluo/dbear/issues/53)）。
+- 表设计器可粘贴字段，连同完整定义复制到其他表（[#54](https://gitee.com/yunluo/dbear/pull/54)）。
+- 表格记录操作按钮带提示和快捷键，Insert 可新增一行（[#51](https://gitee.com/yunluo/dbear/issues/51)）。
 
 ### 修复
 
-- macOS 程序坞图标不再偏大（[#49](https://github.com/yisier/rustgrid/issues/49)）。
-- 筛选或排序后表格滚动条不再闪烁（[#50](https://github.com/yisier/rustgrid/issues/50)）。
-- 字段筛选的按钮在长语言下保持在弹窗内（[#52](https://github.com/yisier/rustgrid/issues/52)）。
-- 连接树搜索只包含已打开的模式，点击模式的展开箭头会打开它（[#44](https://github.com/yisier/rustgrid/issues/44)）。
+- macOS 程序坞图标不再偏大（[#49](https://gitee.com/yunluo/dbear/issues/49)）。
+- 筛选或排序后表格滚动条不再闪烁（[#50](https://gitee.com/yunluo/dbear/issues/50)）。
+- 字段筛选的按钮在长语言下保持在弹窗内（[#52](https://gitee.com/yunluo/dbear/issues/52)）。
+- 连接树搜索只包含已打开的模式，点击模式的展开箭头会打开它（[#44](https://gitee.com/yunluo/dbear/issues/44)）。
 - 保存单元格后，翻页加载期间新值保持显示。
 - 连接树中正在加载的行显示加载动画。
 
@@ -278,7 +278,7 @@
 - ODBC 连接 MySQL 时，中文等非拉丁文字不再变成 `?`，筛选、排序、分页和按主键编辑均正常。
 - SQLite 表在对象列表中显示数据长度和下一个自增值。
 - SQL Server 脚本把 `GO` 与 `GO n` 当作客户端批处理分隔符。
-- 连接树搜索不再搜到从未打开的模式中的表（[#44](https://github.com/yisier/rustgrid/issues/44)）。
+- 连接树搜索不再搜到从未打开的模式中的表（[#44](https://gitee.com/yunluo/dbear/issues/44)）。
 
 ## [0.1.9] - 2026-11-08
 
@@ -296,14 +296,14 @@
 
 ### 修复
 
-- 在筛选值中按回车会导致程序退出（[#40](https://github.com/yisier/rustgrid/issues/40)）。
-- SQL Server 可连接仅支持 TLS 1.0/1.1 的服务器，新增「不加密(不安全)」选项（[#31](https://github.com/yisier/rustgrid/issues/31)）。
-- MySQL 可通过拒绝服务端预处理语句的代理（UDAL/TeleDB DBProxy）正常使用（[#42](https://github.com/yisier/rustgrid/issues/42)）。
+- 在筛选值中按回车会导致程序退出（[#40](https://gitee.com/yunluo/dbear/issues/40)）。
+- SQL Server 可连接仅支持 TLS 1.0/1.1 的服务器，新增「不加密(不安全)」选项（[#31](https://gitee.com/yunluo/dbear/issues/31)）。
+- MySQL 可通过拒绝服务端预处理语句的代理（UDAL/TeleDB DBProxy）正常使用（[#42](https://gitee.com/yunluo/dbear/issues/42)）。
 - 导入集合自身导出的数据时更新匹配文档，不再报主键重复。
 - 集合对话框显示「取消」和「创建」按钮。
 - 页码框按 Esc 不再导致程序退出。
 - 删除表、视图或函数后选中其所在的行。
-- 右键点击连接树中的表格时保持其选中状态（[#43](https://github.com/yisier/rustgrid/issues/43)）。
+- 右键点击连接树中的表格时保持其选中状态（[#43](https://gitee.com/yunluo/dbear/issues/43)）。
 - 表单可以滚动。
 - 无法读取函数或事件时，备份窗口仍列出表和视图。
 
@@ -453,22 +453,22 @@
 
 ### 新增
 
-- 新增俄语界面及其更新日志（[#22](https://github.com/yisier/rustgrid/pull/22)）。
+- 新增俄语界面及其更新日志（[#22](https://gitee.com/yunluo/dbear/pull/22)）。
 - 选项 → 常规：新增「单击模式」，连接、数据库、表等对象单击即可打开
-  （[#14](https://github.com/yisier/rustgrid/issues/14)）。
+  （[#14](https://gitee.com/yunluo/dbear/issues/14)）。
 - 选项 → 关于 按界面语言显示新版本的更新日志。
 
 ### 变更
 
 - 所有窗口统一使用同一套标题栏，窗口按钮交给系统绘制
-  （[#21](https://github.com/yisier/rustgrid/issues/21)）。
+  （[#21](https://gitee.com/yunluo/dbear/issues/21)）。
 
 ### 修复
 
 - MySQL 5.7 等没有 `GENERATION_EXPRESSION` 的服务器：表设计器与结构同步不再报 1054 错误
-  （[#20](https://github.com/yisier/rustgrid/issues/20)）。
+  （[#20](https://gitee.com/yunluo/dbear/issues/20)）。
 - 点击 表 / 视图 分类时，对象列表不再跳动或重新布局
-  （[#23](https://github.com/yisier/rustgrid/issues/23)）。
+  （[#23](https://gitee.com/yunluo/dbear/issues/23)）。
 - 俄语等较长的标签不再挤掉同步页的运行按钮。
 - 中文连接树的分类名称不再回退成英文。
 - 关闭有未保存改动的窗口时总会确认，包括 Alt+F4。
@@ -486,11 +486,11 @@
 
 ### 修复
 
-- PostgreSQL：查询结果重新显示结果集（[#12](https://github.com/yisier/rustgrid/issues/12)），表设计器
-  可以正常完成（[#15](https://github.com/yisier/rustgrid/issues/15)）。
+- PostgreSQL：查询结果重新显示结果集（[#12](https://gitee.com/yunluo/dbear/issues/12)），表设计器
+  可以正常完成（[#15](https://gitee.com/yunluo/dbear/issues/15)）。
 - PostgreSQL：ORDER BY 保留列的原生类型，数字与日期不再按文本排序。
 - 切换界面语言后，搜索与筛选框的提示文字随之更新
-  （[#19](https://github.com/yisier/rustgrid/issues/19)）。
+  （[#19](https://gitee.com/yunluo/dbear/issues/19)）。
 - 加载分页时表格不再上下跳动。
 - 从鼠标位置打开的菜单出现在指针下方，连接树的分组重命名输入框恢复可输入，切换主题后对象列表
   立即重绘。
@@ -622,7 +622,7 @@
 ### 新增
 
 - 连接树多选、拖动到分组，以及连接菜单中的 **导入连接**
-  （RustGrid / Navicat / DBX）与 **导出连接**。
+  （DBear / Navicat / DBX）与 **导出连接**。
 - macOS 打包为 `.app`，带 Dock 图标，更新器以整体替换的方式升级该 bundle。
 
 ### 修复
@@ -721,14 +721,14 @@
 
 ### 新增
 
-- Cargo workspace 骨架：与引擎无关的 `rustgrid-core`、MySQL 驱动、配置存储与 GPUI 应用；
+- Cargo workspace 骨架：与引擎无关的 `dbear-core`、MySQL 驱动、配置存储与 GPUI 应用；
   采用 Apache-2.0 许可。
 - 连接管理（新建 / 编辑 / 删除、连接、密码提示、加密密钥存储）与数据库管理（字符集 / 排序规则）。
 - 表与视图：分页且可就地编辑的网格 —— 插入行、Excel 式多区域选择、排序、筛选器构建器、
   可调列宽，以及选中数值单元格求和。
 - SQL 编辑器：语法高亮、关键字 / 表名补全、美化 SQL、解释、保存命名查询、多结果标签页，
   以及 Extract SQL 窗口。
-- 备份 / 还原（RustGrid 自有 `.rgbak` 容器），以及导入 / 导出向导
+- 备份 / 还原（DBear 自有 `.rgbak` 容器），以及导入 / 导出向导
   （Excel / CSV / TXT / `.xlsx` / `.sql`）。
 - 用户与权限管理、存储例程与视图设计器，以及所有列表页共用的资源管理器式列表交互。
 - 驱动：MySQL / MariaDB、SQLite、SQL Server、PostgreSQL、Oracle，以及运行时加载的通用
@@ -736,14 +736,14 @@
 - gpui-kit / shadcn 外观，浅色、深色、跟随系统主题，支持英文与简体中文。
 - GitHub Releases 便携版构建与自动更新。
 
-[0.0.11]: https://github.com/yisier/rustgrid/releases/tag/v0.0.11
-[0.0.10]: https://github.com/yisier/rustgrid/releases/tag/v0.0.10
-[0.0.9]: https://github.com/yisier/rustgrid/releases/tag/v0.0.9
-[0.0.8]: https://github.com/yisier/rustgrid/releases/tag/v0.0.8
-[0.0.7]: https://github.com/yisier/rustgrid/releases/tag/v0.0.7
-[0.0.6]: https://github.com/yisier/rustgrid/releases/tag/v0.0.6
-[0.0.5]: https://github.com/yisier/rustgrid/releases/tag/v0.0.5
-[0.0.4]: https://github.com/yisier/rustgrid/releases/tag/v0.0.4
-[0.0.3]: https://github.com/yisier/rustgrid/releases/tag/v0.0.3
-[0.0.2]: https://github.com/yisier/rustgrid/releases/tag/v0.0.2
-[0.0.1]: https://github.com/yisier/rustgrid/releases/tag/v0.0.1
+[0.0.11]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.11
+[0.0.10]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.10
+[0.0.9]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.9
+[0.0.8]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.8
+[0.0.7]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.7
+[0.0.6]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.6
+[0.0.5]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.5
+[0.0.4]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.4
+[0.0.3]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.3
+[0.0.2]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.2
+[0.0.1]: https://gitee.com/yunluo/dbear/releases/tag/v0.0.1

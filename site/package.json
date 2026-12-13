@@ -1,8 +1,8 @@
 {
-  "name": "rustgrid-docs",
+  "name": "dbear-docs",
   "private": true,
   "version": "0.1.0",
-  "description": "RustGrid documentation and benchmark report",
+  "description": "DBear documentation and benchmark report",
   "type": "module",
   "scripts": {
     "dev": "vuepress dev .",
