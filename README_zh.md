@@ -87,7 +87,7 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
   以及保存前可查看的 SQL 预览。
 - **同步** —— 比较源数据库与目标数据库（支持跨引擎），应用结构、数据、两者或整表复制；提供
   逐表状态、行级差异、SQL 预览、运行日志和可保存的同步配置。
-- **备份与还原** —— DBear 自有的 `.rgbak` 容器（zstd 压缩），支持对象选择、保存备份配置、
+- **备份与还原** —— DBear 自有的 `.dbbak` 容器（zstd 压缩），支持对象选择、保存备份配置、
   还原和提取 SQL。
 - **导入导出向导** —— Excel 工作簿、CSV 和 TXT 导入，支持字段映射和自动建表；整表或当前屏幕上
   的行可导出为 `.xlsx` / `.csv` / `.sql` / `.txt`。
@@ -139,7 +139,7 @@ cargo run -p dbear-app
   `docs/mongodb-driver.md`。
 - `crates/dbear-tunnel` —— 共享的 SSH / SOCKS5 / HTTP 隧道，供网络驱动复用。
 - `crates/dbear-odbc` —— 通用 ODBC 驱动（DB2、达梦 等）。
-- `crates/dbear-backup` —— `.rgbak` 备份容器。
+- `crates/dbear-backup` —— `.dbbak` 备份容器。
 - `crates/dbear-export` —— 表数据导出器（`.xlsx` / `.csv` / `.sql` / `.txt`）。
 - `crates/dbear-import` —— Excel / CSV / TXT 源文件读取。
 - `crates/dbear-config` —— 带版本号的设置 / 连接配置，以及加密的密钥存储。

@@ -1,4 +1,4 @@
-# rgbench
+# dbbench
 
 The benchmark harness behind the performance report on the documentation site
 (<https://gitee.com/yunluo/dbear/#benchmark>).
@@ -36,21 +36,21 @@ Run one against the local Docker lab:
 
 ```bash
 # WSL / Linux shell
-tools/rgbench/generate.sh mysql      # postgres | oracle | mongo
-node tools/rgbench/sql/sqlite.mjs    # writes target/rgbench/rgbench.db
+tools/dbbench/generate.sh mysql      # postgres | oracle | mongo
+node tools/dbbench/sql/sqlite.mjs    # writes target/dbbench/dbbench.db
 ```
 
-The MySQL/PostgreSQL scripts recreate the `rgbench` database. Oracle writes `orders_1m` /
-`orders_10m` into the `TEST` schema; MongoDB recreates the `rgbench` collections.
+The MySQL/PostgreSQL scripts recreate the `dbbench` database. Oracle writes `orders_1m` /
+`orders_10m` into the `TEST` schema; MongoDB recreates the `dbbench` collections.
 
 ## Running
 
 ```bash
-cp tools/rgbench/config.example.json tools/rgbench/config.local.json
+cp tools/dbbench/config.example.json tools/dbbench/config.local.json
 # fill in the passwords (config.local.json is gitignored)
 
-cargo build --profile harness -p rgbench
-target/harness/rgbench --config tools/rgbench/config.local.json --out site/.vuepress/data/bench.json
+cargo build --profile harness -p dbbench
+target/harness/dbbench --config tools/dbbench/config.local.json --out site/.vuepress/data/bench.json
 ```
 
 `--only mysql,postgresql` narrows the run. The `harness` profile is an optimized release build

@@ -21,7 +21,7 @@ features:
   - title: SQL editor
     details: Highlighting, completion, Format SQL, Explain, saved and group queries.
   - title: Backup & sync
-    details: Single-file .rgbak backups and a table-level diff you can preview before writing.
+    details: Single-file .dbbak backups and a table-level diff you can preview before writing.
   - title: Made to extend
     details: Drivers, connection pages and table designers are declarative specs, not UI forks.
 footer: Apache-2.0 · Copyright © 2026 yisier

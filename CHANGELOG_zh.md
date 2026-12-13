@@ -345,7 +345,7 @@
 
 ### 修复
 
-- macOS 上的打开文件对话框不再把 `.db`、`.sqlite`、`.sql`、`.rgc`、`.ncx` 等文件置灰。
+- macOS 上的打开文件对话框不再把 `.db`、`.sqlite`、`.sql`、`.dbconn`、`.ncx` 等文件置灰。
 
 ## [0.1.6] - 2026-11-03
 
@@ -728,7 +728,7 @@
   可调列宽，以及选中数值单元格求和。
 - SQL 编辑器：语法高亮、关键字 / 表名补全、美化 SQL、解释、保存命名查询、多结果标签页，
   以及 Extract SQL 窗口。
-- 备份 / 还原（DBear 自有 `.rgbak` 容器），以及导入 / 导出向导
+- 备份 / 还原（DBear 自有 `.dbbak` 容器），以及导入 / 导出向导
   （Excel / CSV / TXT / `.xlsx` / `.sql`）。
 - 用户与权限管理、存储例程与视图设计器，以及所有列表页共用的资源管理器式列表交互。
 - 驱动：MySQL / MariaDB、SQLite、SQL Server、PostgreSQL、Oracle，以及运行时加载的通用

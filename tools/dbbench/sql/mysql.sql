@@ -3,8 +3,8 @@
 --   id (PK), user_id, status, amount(12,2), created_at, note
 -- 1,000,000 and 10,000,000 rows, one index on (status, created_at).
 
-CREATE DATABASE IF NOT EXISTS rgbench CHARACTER SET utf8mb4;
-USE rgbench;
+CREATE DATABASE IF NOT EXISTS dbbench CHARACTER SET utf8mb4;
+USE dbbench;
 
 DROP TABLE IF EXISTS orders_1m;
 CREATE TABLE orders_1m (

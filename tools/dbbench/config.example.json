@@ -4,21 +4,21 @@
     "port": 3306,
     "username": "root",
     "password": "CHANGE_ME",
-    "database": "rgbench"
+    "database": "dbbench"
   },
   "postgresql": {
     "host": "127.0.0.1",
     "port": 5432,
     "username": "postgres",
     "password": "CHANGE_ME",
-    "database": "rgbench"
+    "database": "dbbench"
   },
   "mongodb": {
     "host": "127.0.0.1",
     "port": 27017,
     "username": "root",
     "password": "CHANGE_ME",
-    "database": "rgbench"
+    "database": "dbbench"
   },
   "oracle": {
     "host": "127.0.0.1",
@@ -29,6 +29,6 @@
     "options": { "oracle.connect_type": "service_name" }
   },
   "sqlite": {
-    "path": "target/rgbench/rgbench.db"
+    "path": "target/dbbench/dbbench.db"
   }
 }

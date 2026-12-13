@@ -2,10 +2,10 @@
 //!
 //! Runs the operations the grid actually performs (first page, deep page, count, filtered page and
 //! primary-key lookups) through DBear's own driver crates, against the 1M / 10M row data sets
-//! created by `tools/rgbench/sql/*`.
+//! created by `tools/dbbench/sql/*`.
 //!
 //! ```text
-//! rgbench --config tools/rgbench/config.local.json --out docs/site/.data/bench.json
+//! dbbench --config tools/dbbench/config.local.json --out docs/site/.data/bench.json
 //! ```
 //!
 //! Every operation runs once as a warm-up and then three times; the median is reported. Point
@@ -58,8 +58,8 @@ fn main() {
 
 fn parse_args() -> Args {
     let mut args = Args {
-        config: "tools/rgbench/config.local.json".to_string(),
-        out: "tools/rgbench/bench.json".to_string(),
+        config: "tools/dbbench/config.local.json".to_string(),
+        out: "tools/dbbench/bench.json".to_string(),
         only: Vec::new(),
     };
     let mut iter = std::env::args().skip(1);
@@ -78,7 +78,7 @@ fn parse_args() -> Args {
                     .collect()
             }
             "--help" | "-h" => {
-                println!("rgbench --config <file> --out <file> [--only mysql,postgresql]");
+                println!("dbbench --config <file> --out <file> [--only mysql,postgresql]");
                 std::process::exit(0);
             }
             other => panic!("unknown argument: {other}"),

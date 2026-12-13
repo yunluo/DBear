@@ -3,7 +3,7 @@
 //! Three file shapes are supported, all engine-agnostic (a connection is a driver id plus plain
 //! fields, exactly like [`ConnectionProfile`]):
 //!
-//! * **DBear** (`*.rgc`) — this app's own bundle: pretty-printed JSON with a `format`/`version`
+//! * **DBear** (`*.dbconn`) — this app's own bundle: pretty-printed JSON with a `format`/`version`
 //!   header. Passwords may be omitted (the export dialog's 导出密码 check box).
 //! * **Navicat** (`*.ncx`) — Navicat's XML export. A connection is one `<Connection …/>` element
 //!   whose attributes carry the fields; the password is hex-encoded AES-128-CBC (the
@@ -36,12 +36,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::GroupEntry;
 
-/// The `format` marker written into a DBear `.rgc` bundle.
+/// The `format` marker written into a DBear `.dbconn` bundle.
 pub const DBEAR_FORMAT: &str = "dbear-connections";
 /// The DBear bundle schema version.
 pub const DBEAR_VERSION: u32 = 1;
 /// The default file name offered by the export dialog.
-pub const DBEAR_FILE_NAME: &str = "dbear-connections.rgc";
+pub const DBEAR_FILE_NAME: &str = "dbear-connections.dbconn";
 
 /// Navicat 12+'s password key/IV (AES-128-CBC), the scheme DBX and other importers use.
 const NAVICAT_KEY: &[u8; 16] = b"libcckeylibcckey";
@@ -54,7 +54,7 @@ const NAVICAT_V1_KEY_SEED: &[u8] = b"3DC5CA39";
 /// [`ConnectionProfile`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransferConnection {
-    /// The source profile id. Only a DBear `.rgc` carries it; it lets the importer rebuild the
+    /// The source profile id. Only a DBear `.dbconn` carries it; it lets the importer rebuild the
     /// connection tree's groups and ordering. Absent for Navicat/DBX.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -96,7 +96,7 @@ pub enum PasswordProtection {
     Builtin,
 }
 
-/// A DBear `.rgc` bundle.
+/// A DBear `.dbconn` bundle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionsFile {
     pub format: String,
@@ -199,7 +199,7 @@ pub fn to_profile(connection: &TransferConnection, id: String, name: String) -> 
 }
 
 // ---------------------------------------------------------------------------------------------
-// DBear `.rgc`
+// DBear `.dbconn`
 // ---------------------------------------------------------------------------------------------
 
 fn parse_dbear(content: &str) -> Result<ParsedConnections, TransferError> {
@@ -593,11 +593,11 @@ fn plausible_password(password: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Password protection for the exported `.rgc` file
+// Password protection for the exported `.dbconn` file
 // ---------------------------------------------------------------------------------------------
 
 /// A fixed key for the exported file's passwords. This is deliberately **not** a secret: it only
-/// keeps passwords out of plain sight when a `.rgc` file is shared, the same idea as Navicat and
+/// keeps passwords out of plain sight when a `.dbconn` file is shared, the same idea as Navicat and
 /// DBX encrypting the password field of their exports. It is not a substitute for a passphrase.
 const PASSWORD_KEY: [u8; 32] = [
     0x72, 0x75, 0x73, 0x74, 0x67, 0x72, 0x69, 0x64, 0x2d, 0x63, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74,

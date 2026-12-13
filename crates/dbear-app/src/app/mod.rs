@@ -3475,18 +3475,6 @@ fn load_user_themes(config: &ConfigStore) -> Vec<UserTheme> {
     crate::theme::load_user_themes(&config.themes_dir()).0
 }
 
-/// Map an early scheme id (`"green"`, `"contrast"`, …) onto the current theme ids, which carry
-/// the appearance (`"green-light"`, `"green-dark"`). Anything else is returned unchanged and is
-/// resolved (or falls back) as usual.
-fn migrate_theme_id(id: &str, dark: bool) -> String {
-    let suffix = if dark { "dark" } else { "light" };
-    match id {
-        "default" => format!("dbeaver-{suffix}"),
-        "blue" | "green" | "warm" | "contrast" => format!("{id}-{suffix}"),
-        other => other.to_string(),
-    }
-}
-
 impl AppView {
     pub fn new(
         registry: Arc<DriverRegistry>,
@@ -3528,26 +3516,18 @@ impl AppView {
             BTreeMap::new()
         };
         let theme_setting = settings.theme;
-        let theme_scheme_light = settings
-            .theme_light
-            .as_deref()
-            .map(|id| migrate_theme_id(id, false))
-            .unwrap_or_else(|| {
-                crate::theme::catalog::light_themes()
-                    .next()
-                    .map(|entry| entry.id.to_string())
-                    .unwrap_or_default()
-            });
-        let theme_scheme_dark = settings
-            .theme_dark
-            .as_deref()
-            .map(|id| migrate_theme_id(id, true))
-            .unwrap_or_else(|| {
-                crate::theme::catalog::dark_themes()
-                    .next()
-                    .map(|entry| entry.id.to_string())
-                    .unwrap_or_default()
-            });
+        let theme_scheme_light = settings.theme_light.clone().unwrap_or_else(|| {
+            crate::theme::catalog::light_themes()
+                .next()
+                .map(|entry| entry.id.to_string())
+                .unwrap_or_default()
+        });
+        let theme_scheme_dark = settings.theme_dark.clone().unwrap_or_else(|| {
+            crate::theme::catalog::dark_themes()
+                .next()
+                .map(|entry| entry.id.to_string())
+                .unwrap_or_default()
+        });
         // The user themes are read before `config` moves into the view.
         let user_themes = load_user_themes(&config);
         let language = settings.language;
@@ -5010,7 +4990,7 @@ impl AppView {
         driver.supports_table_designer(&node.profile)
     }
 
-    /// Whether the connection may use DBear's `.rgbak` backup/restore.
+    /// Whether the connection may use DBear's `.dbbak` backup/restore.
     fn driver_supports_backup(&self, connection_index: usize) -> bool {
         let Some(node) = self.connections.get(connection_index) else {
             return true;

@@ -16,7 +16,7 @@ members = [
     "crates/dbear-odbc",
     "crates/dbear-config",
     "crates/dbear-app",
-    "tools/rgbench",
+    "tools/dbbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
 exclude = ["vendor/sqlx-mysql", "vendor/libsqlite3-sys", "vendor/mongodb"]
@@ -111,7 +111,7 @@ calamine = { version = "0.40", default-features = false, features = ["dates"] }
 encoding_rs = "0.8"
 dtparse = "2"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-# Connection import/export. DBear's own `.rgc` and DBX's plain export are JSON (serde_json);
+# Connection import/export. DBear's own `.dbconn` and DBX's plain export are JSON (serde_json);
 # Navicat's `.ncx` is XML with the password stored as AES-128-CBC (the same scheme DBX reads).
 # `aes`/`cbc`/`hex`/`quick-xml` were already in the lock file as transitive dependencies, so this
 # adds no new crates to the tree.
@@ -164,7 +164,7 @@ libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 debug = "line-tables-only"
 
 [profile.harness]
-# Used by tools/rgbench: optimized like a release build, but without LTO so the harness rebuilds fast.
+# Used by tools/dbbench: optimized like a release build, but without LTO so the harness rebuilds fast.
 inherits = "release"
 lto = false
 codegen-units = 16

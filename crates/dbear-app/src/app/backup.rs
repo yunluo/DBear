@@ -1,4 +1,4 @@
-//! The Backup main tab: DBear `.rgbak` backups.
+//! The Backup main tab: DBear `.dbbak` backups.
 //!
 //! `AppView` owns the state (the backup list, the "New Backup" and "Restore Backup" dialogs);
 //! this module renders it and drives the work through [`dbear_backup`] and the
@@ -25,7 +25,7 @@ const BACKUP_CLOCK_TICK_MS: u64 = 1000;
 impl AppView {
     // ----- List state -------------------------------------------------------------------------
 
-    /// Rescan the backup directory tree for `.rgbak` files. Synchronous: listing involves reading
+    /// Rescan the backup directory tree for `.dbbak` files. Synchronous: listing involves reading
     /// each file's manifest, which is acceptable for a user-driven refresh.
     pub(super) fn refresh_backups(&mut self, _cx: &mut Context<'_, Self>) {
         let root = self.config.backups_dir();
@@ -5417,8 +5417,8 @@ fn order_restore_objects(
 }
 
 /// A path for a backup named `name` under `dir` that does not collide with an existing file.
-/// Mirrors Explorer's "keep both" behaviour: `<name>.rgbak`, `<name> - 副本.rgbak`,
-/// `<name> - 副本 (2).rgbak`, ... (`suffix` is the localized "Copy" word).
+/// Mirrors Explorer's "keep both" behaviour: `<name>.dbbak`, `<name> - 副本.dbbak`,
+/// `<name> - 副本 (2).dbbak`, ... (`suffix` is the localized "Copy" word).
 fn unique_backup_path(dir: &std::path::Path, name: &str, suffix: &str) -> PathBuf {
     let extension = dbear_backup::FILE_EXTENSION;
     let first = dir.join(format!("{name}.{extension}"));

@@ -1,10 +1,10 @@
-//! DBear's own backup container, `.rgbak`.
+//! DBear's own backup container, `.dbbak`.
 //!
 //! The format is deliberately simple, documented and versioned so it does not depend on any
 //! vendor's private layout. A file is:
 //!
 //! ```text
-//! [0..8)   magic           b"RGBACKUP"
+//! [0..8)   magic           b"DBBACKUP"
 //! [8..12)  format_version  u32 LE
 //! [12..20) manifest_offset u64 LE   // absolute offset of the manifest
 //!          ... chunk blocks ...      // raw zstd frames, addressed by the manifest
@@ -31,14 +31,14 @@ use dbear_core::{BackupObjectKind, DriverDialect, ObjectDump};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
-/// File magic (`RGBACKUP`).
-pub const MAGIC: &[u8; 8] = b"RGBACKUP";
+/// File magic (`DBBACKUP`).
+pub const MAGIC: &[u8; 8] = b"DBBACKUP";
 /// The only format version this crate reads or writes.
 pub const FORMAT_VERSION: u32 = 1;
 /// The user-visible backup version shown in the details pane.
 pub const BACKUP_VERSION: &str = "1.0.0";
 /// File extension (without the dot) of a backup file.
-pub const FILE_EXTENSION: &str = "rgbak";
+pub const FILE_EXTENSION: &str = "dbbak";
 /// Bytes in the fixed file header (`magic` + `format_version` + `manifest_offset`).
 const HEADER_LEN: usize = 20;
 /// Uncompressed bytes accumulated per data chunk before a new one starts.
@@ -60,7 +60,7 @@ pub enum BackupError {
 
 pub type Result<T> = std::result::Result<T, BackupError>;
 
-/// The root manifest of an `.rgbak` archive.
+/// The root manifest of an `.dbbak` archive.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupManifest {
     pub format_version: u32,
@@ -169,7 +169,7 @@ impl BackupArchive {
     }
 }
 
-/// A random-access reader over one `.rgbak` file. Opening reads only the manifest; each object's
+/// A random-access reader over one `.dbbak` file. Opening reads only the manifest; each object's
 /// chunks are read and decompressed on demand, so a restore can process one object at a time
 /// (bounded memory) and skip the rest entirely.
 pub struct BackupReader {
@@ -217,7 +217,7 @@ impl BackupReader {
     }
 }
 
-/// An incremental `.rgbak` writer.
+/// An incremental `.dbbak` writer.
 ///
 /// Objects are added one at a time: [`BackupWriter::begin_object`] records the metadata,
 /// [`BackupWriter::write_row`] streams value tuples (flushing a compressed chunk whenever the
@@ -391,7 +391,7 @@ fn no_object_error() -> BackupError {
     BackupError::Format("no object in progress".to_string())
 }
 
-/// Write an `.rgbak` archive for one schema from fully-materialised objects. Streaming callers
+/// Write an `.dbbak` archive for one schema from fully-materialised objects. Streaming callers
 /// should drive [`BackupWriter`] directly instead.
 pub fn write_backup(
     path: &Path,
@@ -718,7 +718,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("dbear-rgbak-{unique}"));
+        let dir = std::env::temp_dir().join(format!("dbear-dbbak-{unique}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(format!("test.{FILE_EXTENSION}"))
     }

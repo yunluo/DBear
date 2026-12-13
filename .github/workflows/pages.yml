@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
-      - 'tools/rgbench/**'
+      - 'tools/dbbench/**'
       - 'docs/img/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:

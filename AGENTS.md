@@ -11,7 +11,7 @@ not a later refactor.
 - `crates/dbear-core` — engine-agnostic domain: `Driver`/`Connection` traits, models
   (`CellValue`, `ConnectionProfile`, `TablePage`, ...), `Error`, `DriverRegistry`.
   **No sqlx / GPUI / OS dependencies here.**
-- `crates/dbear-backup` — DBear's own `.rgbak` backup container (zstd chunks + JSON
+- `crates/dbear-backup` — DBear's own `.dbbak` backup container (zstd chunks + JSON
   manifest), used by the Backup main tab.
 - `crates/dbear-export` — table-data export writers: `.xlsx` (rust_xlsxwriter), `.csv`, `.sql`
   and `.txt`. Engine-agnostic formatting fed by decoded `CellValue` rows.
@@ -95,7 +95,7 @@ not a later refactor.
   filter translation with casts, text decoding, literal rendering); `schema.rs` assembles
   `CREATE/ALTER TABLE` from `pg_catalog` (there is no `SHOW CREATE`); `routine.rs` encodes a routine's
   schema and identity arguments into its name (`public.get_user(integer)`); `view.rs`, `user.rs` and
-  `backup.rs` cover views, roles/ACLs and `.rgbak`. Multi-statement scripts run on **one pinned
+  `backup.rs` cover views, roles/ACLs and `.dbbak`. Multi-statement scripts run on **one pinned
   connection** through `raw_sql(...).fetch_many`, letting the server split dollar-quoted function
   bodies. See `docs/postgresql-driver.md`.
 - `crates/dbear-oracle` — the **Oracle** driver, built on Oracle's official pure-Rust thin driver
@@ -111,7 +111,7 @@ not a later refactor.
   `schema.rs` assembles `CREATE/ALTER TABLE` (Oracle has no `SHOW CREATE`; the designer reads
   `ALL_TAB_COLUMNS`/`ALL_CONSTRAINTS`), `routine.rs` reads functions/procedures/packages/triggers
   from `ALL_OBJECTS` and `DBMS_METADATA.GET_DDL`, and `view.rs`/`user.rs`/`backup.rs` cover views,
-  users/roles and `.rgbak`. A TNS alias is resolved by the driver itself (`tns.rs`, from
+  users/roles and `.dbbak`. A TNS alias is resolved by the driver itself (`tns.rs`, from
   `oracle.config_dir`, else `TNS_ADMIN`, else `ORACLE_HOME/network/admin`) before asking
   `oracledb`: its 26.0.0-beta.4 reader drops the first character of an alias right after a comment
   and the last line of an entry without a trailing newline (issue #65); when the resolver cannot
@@ -151,7 +151,7 @@ not a later refactor.
   the auth database come from the standard connection form. The UI names its objects **集合** and
   replaces the SQL table designer with a collection dialog (name + validator + validation
   level/action) wired to `collection_definition`/`create_collection`/`alter_collection`; there is
-  no `.rgbak` backup, users/roles, routines or Views category. See `docs/mongodb-driver.md`.
+  no `.dbbak` backup, users/roles, routines or Views category. See `docs/mongodb-driver.md`.
 - `crates/dbear-tunnel` — the shared **SSH / SOCKS5 / HTTP** tunnel (local port forwarding) used
   by the network drivers (`dbear-mysql`, `dbear-postgresql`, `dbear-oracle`,
   `dbear-sqlserver`, `dbear-redis` in standalone mode,
@@ -187,7 +187,7 @@ not a later refactor.
   `latin1` and the server returns `?` for non-Latin text.
 - `crates/dbear-config` — versioned settings/profiles plus encrypted secret storage in the
   OS config dir (`connections.json`, `settings.json`, `secrets.json`). Its `transfer` module owns
-  connection import/export: the DBear `.rgc` bundle, the Navicat `.ncx` reader (XML plus the
+  connection import/export: the DBear `.dbconn` bundle, the Navicat `.ncx` reader (XML plus the
   `libcckeylibcckey` AES-128-CBC password scheme DBX also reads) and the DBX plain-JSON reader,
   all mapped onto a common `TransferConnection`. `ConfigStore::new` honours
   `DBEAR_CONFIG_DIR` (tests/portable installs) and `with_root` builds one at an
@@ -1050,17 +1050,17 @@ shadcn chrome described above. Implemented today:
 15. Connection import/export (`config::transfer` + `app/transfer.rs`): the New Connection dropdown
     and the connection tree's blank-area menu end with a separator, then 导入连接 (a submenu with
     导入DBear 连接 / 导入Navicat 连接 / 导入DBX 连接) and 导出连接. Each import entry opens a
-    native picker pre-filtered by its extension (`.rgc` / `.ncx` / `.json`|`.dbx`), parses on
+    native picker pre-filtered by its extension (`.dbconn` / `.ncx` / `.json`|`.dbx`), parses on
     tokio's blocking pool, and adds the connections straight to the tree (deduplicated names,
     passwords written to the encrypted store, unsupported engines and undecryptable passwords
-    counted and reported) — there is no preview step. A `.rgc` also carries the connection tree's
+    counted and reported) — there is no preview step. A `.dbconn` also carries the connection tree's
     `groups` (plus each connection's profile id) so an import restores the groups and the order;
     other formats import flat. Navicat passwords are decrypted with the right scheme for the file:
     v2 (AES-128-CBC, `libcckeylibcckey` / `libcciv libcciv `, Navicat 12+) when the hex decodes to
     whole 16-byte blocks, else v1 (Blowfish, Navicat 11). 导出连接 opens a separate OS window (like
     the export/import wizards, since the save picker must not run on gpui's event thread): a
     checkable connection list with 全选/取消全选 and 导出密码. 确定 opens the native save dialog
-    (defaulting to `dbear-connections.rgc` on the desktop), and the window closes once the file
+    (defaulting to `dbear-connections.dbconn` on the desktop), and the window closes once the file
     is written. When 导出密码 is ticked the passwords are written **encrypted** (XChaCha20-Poly1305
     under a fixed built-in key, `password_protection: "builtin"`) rather than as plaintext; unchecked
     the file carries no password but still imports. All six engines are read (MySQL/MariaDB,

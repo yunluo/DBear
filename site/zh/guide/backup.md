@@ -1,6 +1,6 @@
 # 备份与还原
 
-DBear 自己的备份格式是 `.rgbak`：一个文件同时包含结构和数据，以压缩块加 JSON 清单的形式保存，不依赖服务器的 dump 工具，可以还原到另一台机器。
+DBear 自己的备份格式是 `.dbbak`：一个文件同时包含结构和数据，以压缩块加 JSON 清单的形式保存，不依赖服务器的 dump 工具，可以还原到另一台机器。
 
 ![新建备份：目标、对象选择和配置名称](./assets/zh/backup.png)
 
@@ -27,7 +27,7 @@ DBear 自己的备份格式是 `.rgbak`：一个文件同时包含结构和数�
 
 ## 支持范围
 
-备份和还原覆盖 MySQL/MariaDB、PostgreSQL、SQL Server、Oracle 和 SQLite。Redis 和 MongoDB 在当前版本不提供 `.rgbak` 备份。
+备份和还原覆盖 MySQL/MariaDB、PostgreSQL、SQL Server、Oracle 和 SQLite。Redis 和 MongoDB 在当前版本不提供 `.dbbak` 备份。
 
 在执行 [同步](./sync.html)、大批量导入或破坏性表结构修改之前，先做一次备份。文件同时包含结构和数据，因此可以给新库做种子，也可以在不同环境之间搬结构。
 

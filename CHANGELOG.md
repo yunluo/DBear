@@ -410,7 +410,7 @@ Russian ones.
 
 ### Fixed
 
-- On macOS, open dialogs no longer grey out files such as `.db`, `.sqlite`, `.sql`, `.rgc` and
+- On macOS, open dialogs no longer grey out files such as `.db`, `.sqlite`, `.sql`, `.dbconn` and
   `.ncx`.
 
 ## [0.1.6] - 2026-11-03
@@ -832,7 +832,7 @@ First release.
   sorting, a filter builder, resizable columns and a sum of the selected numeric cells.
 - SQL editor with syntax highlighting, keyword/table completion, Beautify SQL, Explain, saved named
   queries, multi-result tabs, and an Extract SQL window.
-- Backup / restore with DBear's own `.rgbak` container, and the import / export wizards
+- Backup / restore with DBear's own `.dbbak` container, and the import / export wizards
   (Excel / CSV / TXT / `.xlsx` / `.sql`).
 - User and privilege management, stored-routine and view designers, and a unified Explorer-style
   list interaction shared by every list page.

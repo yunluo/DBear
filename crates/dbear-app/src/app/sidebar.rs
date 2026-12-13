@@ -25,7 +25,7 @@ struct TreeConnection {
     /// Whether the engine has schemas; when false the flat category tree is used and the
     /// schema create/drop actions are not offered.
     supports_schemas: bool,
-    /// Whether the connection supports `.rgbak` backup/restore; when false the Backups category is
+    /// Whether the connection supports `.dbbak` backup/restore; when false the Backups category is
     /// hidden (the MySQL driver's StarRocks compatibility mode turns this off).
     supports_backups: bool,
     /// Whether the engine is a key-value store (Redis): objects are keys with namespaces, so the
@@ -387,7 +387,7 @@ struct TreeBackup {
     database: String,
     /// The entry's display name.
     name: String,
-    /// Whether it is a `.rgbak` file or a saved configuration.
+    /// Whether it is a `.dbbak` file or a saved configuration.
     kind: TreeBackupKind,
     /// The index into `AppView::backup_files` / `AppView::backup_configs`.
     index: usize,
@@ -2530,7 +2530,7 @@ impl TreePane {
                         let element =
                             self.render_tree_backup(connection_index, database_index, backup, cx);
                         // Enter opens it exactly as a double-click in the Backup list does: a
-                        // `.rgbak` file opens Restore, a saved configuration opens its dialog.
+                        // `.dbbak` file opens Restore, a saved configuration opens its dialog.
                         let open_app = self.app.clone();
                         let index = backup.index;
                         let kind = backup.kind;

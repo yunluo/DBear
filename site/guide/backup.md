@@ -1,6 +1,6 @@
 # Backup & restore
 
-DBear's own backup format is `.rgbak`: one file holding the schema and the rows, written as compressed chunks with a JSON manifest. It is independent of the server's dump tools and restores on another machine.
+DBear's own backup format is `.dbbak`: one file holding the schema and the rows, written as compressed chunks with a JSON manifest. It is independent of the server's dump tools and restores on another machine.
 
 ![New Backup: target, object selection and profile name](./assets/en/backup.png)
 
@@ -27,7 +27,7 @@ The **Info Log** tab shows object and record counts, live messages, elapsed time
 
 ## Scope
 
-Backup and restore cover MySQL/MariaDB, PostgreSQL, SQL Server, Oracle and SQLite. Redis and MongoDB do not offer `.rgbak` backup in this version.
+Backup and restore cover MySQL/MariaDB, PostgreSQL, SQL Server, Oracle and SQLite. Redis and MongoDB do not offer `.dbbak` backup in this version.
 
 Take a backup before [Sync](./sync.html), a large import or a destructive table change. Because the file contains both structure and data, it can seed a fresh database or move a schema between environments.
 

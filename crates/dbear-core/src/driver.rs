@@ -90,7 +90,7 @@ pub trait Driver: Send + Sync {
         true
     }
 
-    /// Whether this connection may use DBear's `.rgbak` backup/restore. A server that cannot
+    /// Whether this connection may use DBear's `.dbbak` backup/restore. A server that cannot
     /// replay the engine's table DDL (MySQL's StarRocks mode) returns `false`, so the Backup tab
     /// and the tree's 备份 category stay unavailable.
     fn supports_backup(&self, _profile: &ConnectionProfile) -> bool {

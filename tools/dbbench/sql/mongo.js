@@ -1,7 +1,7 @@
 // DBear docs benchmark data set: MongoDB.
 // Run with:
 //   docker exec -i db-mongodb mongosh -u root -p 'Root123!' --authenticationDatabase admin --quiet < mongo.js
-const db = db.getSiblingDB("rgbench");
+const db = db.getSiblingDB("dbbench");
 const statuses = ["paid", "pending", "shipped", "refunded", "cancelled"];
 const base = new Date("2025-01-01T00:00:00Z").getTime();
 

@@ -33,7 +33,7 @@ use their own screenshot set, so a UI label in a figure always matches the page 
 
 ## Refreshing the benchmark
 
-Data sets and the harness live in `tools/rgbench`; see its README. After a run, copy the
+Data sets and the harness live in `tools/dbbench`; see its README. After a run, copy the
 generated JSON over `site/.vuepress/data/bench.json` and rebuild.
 
 ## Deploying

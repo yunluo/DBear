@@ -92,7 +92,7 @@ Click a screenshot to view it full size.
 - **Sync** — compare a source and a target database, across engines too, and apply structure, data,
   both or a full table copy, with per-table status, row-level diffs, a SQL preview, a run log and
   saved configurations.
-- **Backup & restore** — DBear's own `.rgbak` container (zstd-compressed), with object
+- **Backup & restore** — DBear's own `.dbbak` container (zstd-compressed), with object
   selection, saved configurations, restore and Extract SQL.
 - **Import & export wizards** — Excel workbooks, CSV and TXT import with column mapping and
   automatic table creation; `.xlsx` / `.csv` / `.sql` / `.txt` export for a whole table or just the
@@ -153,7 +153,7 @@ cargo run -p dbear-app
   commands in the query tab); see `docs/mongodb-driver.md`.
 - `crates/dbear-tunnel` — shared SSH / SOCKS5 / HTTP tunnel used by the network drivers.
 - `crates/dbear-odbc` — generic ODBC driver (DB2, Dameng, ...).
-- `crates/dbear-backup` — the `.rgbak` backup container.
+- `crates/dbear-backup` — the `.dbbak` backup container.
 - `crates/dbear-export` — table-data exporters (`.xlsx` / `.csv` / `.sql` / `.txt`).
 - `crates/dbear-import` — Excel / CSV / TXT source readers.
 - `crates/dbear-config` — versioned settings/profiles and encrypted secret storage.

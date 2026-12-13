@@ -8,7 +8,7 @@ DBear ships native drivers plus one generic ODBC driver, all behind the same UI.
 
 | Connection | Server versions | What you get |
 | --- | --- | --- |
-| **MySQL / MariaDB** | MySQL 5.1+ / MariaDB 10.0+ | Tables, views, stored functions and procedures, accounts and privileges, table designer and `.rgbak` backup. |
+| **MySQL / MariaDB** | MySQL 5.1+ / MariaDB 10.0+ | Tables, views, stored functions and procedures, accounts and privileges, table designer and `.dbbak` backup. |
 | **PostgreSQL** | 9.3+ | Schemas, tables, views, functions / procedures, roles and ACLs, table designer and backup. Object names are schema-qualified. |
 | **SQL Server** | 2016+ | Schemas, tables, views, procedures / functions, logins and roles, table designer and backup. Windows authentication is available in Windows builds. |
 | **Oracle** | 19c+ (19c / 21c / 26ai tested) | Schemas, tables, views, functions / procedures / packages / triggers, users and roles, designer and backup. Connect with a service name, SID or TNS alias. |

@@ -1,8 +1,8 @@
 -- DBear docs benchmark data set: PostgreSQL.
 \set ON_ERROR_STOP on
-DROP DATABASE IF EXISTS rgbench;
-CREATE DATABASE rgbench;
-\connect rgbench
+DROP DATABASE IF EXISTS dbbench;
+CREATE DATABASE dbbench;
+\connect dbbench
 
 DROP TABLE IF EXISTS orders_1m;
 CREATE TABLE orders_1m (

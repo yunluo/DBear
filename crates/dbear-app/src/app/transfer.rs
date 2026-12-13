@@ -42,7 +42,7 @@ impl ConnectionImportKind {
     /// The picker's filter name and the extensions it shows.
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            ConnectionImportKind::DBear => ("DBear", &["rgc"]),
+            ConnectionImportKind::DBear => ("DBear", &["dbconn"]),
             ConnectionImportKind::Navicat => ("Navicat", &["ncx"]),
             ConnectionImportKind::Dbx => ("DBX", &["json", "dbx"]),
             ConnectionImportKind::DBeaver => ("DBeaver", &["json"]),
@@ -401,7 +401,7 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             let mut dialog = rfd::AsyncFileDialog::new()
                 .set_title(title)
-                .add_filter("DBear", &["rgc"]);
+                .add_filter("DBear", &["dbconn"]);
             if !directory.is_empty() {
                 dialog = dialog.set_directory(&directory);
             }

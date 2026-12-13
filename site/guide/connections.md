@@ -46,8 +46,8 @@ The **Advanced** page holds the standard knobs every network engine honours:
 
 ## Import and export
 
-- **Import Connections** accepts a DBear `.rgc` bundle, a Navicat `.ncx` file or DBX JSON. A `.rgc` also restores groups and their order; other formats import flat. Passwords are written to the encrypted store.
-- **Export Connections** opens a small window: tick connections, choose whether to include passwords, then save one `.rgc`. Exported passwords are encrypted, never plaintext.
+- **Import Connections** accepts a DBear `.dbconn` bundle, a Navicat `.ncx` file or DBX JSON. A `.dbconn` also restores groups and their order; other formats import flat. Passwords are written to the encrypted store.
+- **Export Connections** opens a small window: tick connections, choose whether to include passwords, then save one `.dbconn`. Exported passwords are encrypted, never plaintext.
 
 ## Disconnect and delete
 

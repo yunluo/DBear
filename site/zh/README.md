@@ -21,7 +21,7 @@ features:
   - title: SQL 编辑器
     details: 语法高亮、补全、美化、解释，支持保存查询与组查询。
   - title: 备份与同步
-    details: 单文件 .rgbak 备份，以及写入前可预览的表级差异。
+    details: 单文件 .dbbak 备份，以及写入前可预览的表级差异。
   - title: 为扩展而生
     details: 驱动、连接页和表设计器都是声明式规格，新增引擎不改 UI。
 footer: Apache-2.0 · 版权所有 © 2026 yisier

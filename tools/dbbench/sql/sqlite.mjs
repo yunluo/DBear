@@ -1,10 +1,10 @@
 // DBear docs benchmark data set: SQLite (1M / 10M rows).
-// Run with: node tools/rgbench/sql/sqlite.mjs
+// Run with: node tools/dbbench/sql/sqlite.mjs
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-const file = resolve("target/rgbench/rgbench.db");
+const file = resolve("target/dbbench/dbbench.db");
 mkdirSync(dirname(file), { recursive: true });
 rmSync(file, { force: true });
 

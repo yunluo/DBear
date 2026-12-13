@@ -625,37 +625,6 @@ pub struct PendingDataDir {
     manifest: BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
 }
 
-/// The configuration directory this app used before it was renamed. Only read to move an existing
-/// installation's data to the current directory (see [`adopt_home`]); a fresh install has none.
-fn legacy_config_dir() -> Option<PathBuf> {
-    ProjectDirs::from("", "", "rustgrid").map(|dirs| dirs.config_dir().to_path_buf())
-}
-
-/// Use `home` when it already exists, otherwise move `legacy` there. If the move cannot be done,
-/// the legacy directory is returned instead, so the user's data is never left behind.
-fn adopt_home(home: PathBuf, legacy: PathBuf) -> PathBuf {
-    if home.exists() || !legacy.exists() {
-        return home;
-    }
-    // `fs::rename` cannot create the destination's parent, and the application folder above
-    // `config` does not exist yet on a fresh `dbear` install.
-    if let Some(parent) = home.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return legacy;
-        }
-    }
-    if fs::rename(&legacy, &home).is_ok() {
-        // `ProjectDirs` puts the data in a `config` subdirectory; remove the now-empty old
-        // application folder too. A non-empty folder (something the user put there) stays.
-        if let Some(parent) = legacy.parent() {
-            let _ = fs::remove_dir(parent);
-        }
-        home
-    } else {
-        legacy
-    }
-}
-
 impl ConfigStore {
     /// The normal per-user configuration directory.
     ///
@@ -669,13 +638,6 @@ impl ConfigStore {
                 let dirs = ProjectDirs::from("", "", "dbear").ok_or(ConfigError::NoConfigDir)?;
                 dirs.config_dir().to_path_buf()
             }
-        };
-        let home = match legacy_config_dir() {
-            // One-time move from the pre-rename directory, so existing connections, saved
-            // queries and backups survive the rebrand. If the move fails (a file is locked),
-            // keep using the old directory instead of starting with an empty one.
-            Some(legacy) => adopt_home(home, legacy),
-            None => home,
         };
         let root = load_data_dir(&home).unwrap_or_else(|| home.clone());
         Ok(Self { home, root })
@@ -1557,24 +1519,6 @@ mod tests {
             serde_json::from_str(r#"{ "version": 16, "single_click_open": true }"#)
                 .expect("parse v16");
         assert!(chosen.single_click_open);
-    }
-
-    #[test]
-    fn an_existing_legacy_config_directory_is_adopted_once() {
-        let dir = temp_dir("adopt-home");
-        let legacy = dir.join("legacy");
-        let home = dir.join("dbear");
-        fs::create_dir_all(&legacy).expect("legacy dir");
-        fs::write(legacy.join("connections.json"), "[]").expect("profile");
-
-        assert_eq!(adopt_home(home.clone(), legacy.clone()), home);
-        assert!(home.join("connections.json").exists());
-        assert!(!legacy.exists());
-
-        // A stale legacy directory never displaces the current one.
-        fs::create_dir_all(&legacy).expect("stale legacy dir");
-        assert_eq!(adopt_home(home.clone(), legacy.clone()), home);
-        assert!(legacy.exists());
     }
 
     fn temp_dir(name: &str) -> PathBuf {

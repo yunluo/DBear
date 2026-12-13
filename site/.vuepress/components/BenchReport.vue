@@ -277,7 +277,7 @@ const totalRows = computed(() => {
           </div>
         </div>
       </div>
-      <p v-else class="footnote">{{ t('Run tools/rgbench to fill this report.', '运行 tools/rgbench 生成数据。') }}</p>
+      <p v-else class="footnote">{{ t('Run tools/dbbench to fill this report.', '运行 tools/dbbench 生成数据。') }}</p>
 
       <details class="all-ops">
         <summary>{{ t('All operations', '完整数据') }}</summary>
@@ -309,7 +309,7 @@ const totalRows = computed(() => {
         <div class="env-item"><b>{{ t('Table', '表结构') }}</b> id, user_id, status, amount, created_at, note</div>
         <div class="env-item"><b>{{ t('Data', '数据') }}</b> 1,000,000 / 10,000,000 rows · index (status, created_at)</div>
         <div class="env-item"><b>{{ t('Engines', '数据库') }}</b> {{ engines.map((e) => e.label).join(' · ') }}</div>
-        <div class="env-item"><b>{{ t('Method', '方法') }}</b> 1 warm-up + 3 runs, median · <code>tools/rgbench</code></div>
+        <div class="env-item"><b>{{ t('Method', '方法') }}</b> 1 warm-up + 3 runs, median · <code>tools/dbbench</code></div>
       </div>
       <p class="footnote">
         {{ t(
