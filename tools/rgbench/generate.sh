@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Generates the RustGrid docs benchmark data set (1M / 10M rows) in the local Docker databases.
-# Usage: generate.sh mysql|postgres|clickhouse|oracle|mongo
+# Usage: generate.sh mysql|postgres|oracle|mongo
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-engine="${1:?usage: generate.sh mysql|postgres|clickhouse|oracle|mongo}"
+engine="${1:?usage: generate.sh mysql|postgres|oracle|mongo}"
 started=$(date +%s)
 
 case "$engine" in
@@ -12,9 +12,6 @@ case "$engine" in
     ;;
   postgres)
     docker exec -i db-postgres psql -U postgres -v ON_ERROR_STOP=1 < "$ROOT/sql/postgres.sql"
-    ;;
-  clickhouse)
-    docker exec -i db-clickhouse clickhouse-client --multiquery < "$ROOT/sql/clickhouse.sql"
     ;;
   oracle)
     docker exec -i db-oracle bash -lc "sqlplus -S TEST/Root123!@//localhost:1521/FREEPDB1" < "$ROOT/sql/oracle.sql"

@@ -151,13 +151,14 @@ impl AppView {
         let Some(database) = databases.get_mut(database_index) else {
             return;
         };
-        let details = database
-            .table_details
-            .entry(table_name.clone())
-            .or_insert(TableTreeDetails {
-                expanded: false,
-                columns: None,
-            });
+        let details =
+            database
+                .table_details
+                .entry(table_name.clone())
+                .or_insert(TableTreeDetails {
+                    expanded: false,
+                    columns: None,
+                });
         details.expanded = !details.expanded;
         if !details.expanded {
             self.redraw_tree(cx);
@@ -208,13 +209,14 @@ impl AppView {
                 let Some(database) = databases.get_mut(database_index) else {
                     return;
                 };
-                let details = database
-                    .table_details
-                    .entry(table_name)
-                    .or_insert(TableTreeDetails {
-                        expanded: true,
-                        columns: None,
-                    });
+                let details =
+                    database
+                        .table_details
+                        .entry(table_name)
+                        .or_insert(TableTreeDetails {
+                            expanded: true,
+                            columns: None,
+                        });
                 details.columns = Some(match result {
                     Ok(columns) => Loadable::Loaded(columns),
                     Err(error) => Loadable::Failed(error.to_string()),
@@ -1355,14 +1357,14 @@ impl AppView {
 
         // DBeaver-style: 表/视图/函数 are pure tree branches — their objects live in the tree, so
         // expanding one never touches the content pane. 查询 keeps its saved-query page.
-            if category == Category::Queries {
-                self.show_object_category(connection_index, database_index, schema, category, cx);
-                self.clear_object_search_unless_kept(cx);
-                self.active_grid = None;
-                self.active_query = None;
-                self.active_design = None;
-                self.main_tab = MainTab::Queries;
-            }
+        if category == Category::Queries {
+            self.show_object_category(connection_index, database_index, schema, category, cx);
+            self.clear_object_search_unless_kept(cx);
+            self.active_grid = None;
+            self.active_query = None;
+            self.active_design = None;
+            self.main_tab = MainTab::Queries;
+        }
         self.redraw_tree(cx);
         cx.notify();
     }
@@ -2190,9 +2192,6 @@ impl AppView {
             .and_then(|status| status.engine.as_deref())
             .is_some_and(|kind| matches!(kind, "stream" | "json"));
         let documents = self.driver_supports(connection_index, DriverCapability::Documents);
-        // A read-only engine (ClickHouse) cannot identify a single row to edit, so its table pages
-        // never enter edit mode.
-        let read_only_grid = self.driver_supports(connection_index, DriverCapability::ReadOnlyGrid);
         let id = self.next_grid_id;
         self.next_grid_id += 1;
         // For a key grid whose overview was not loaded yet (e.g. a restored session), fetch it
@@ -2243,7 +2242,7 @@ impl AppView {
             sql: None,
             show_toolbar: true,
             show_footer: true,
-            editable: !key_read_only && !read_only_grid,
+            editable: !key_read_only,
             sort_rules: Vec::new(),
             sort_open: false,
             sort_draft: Vec::new(),

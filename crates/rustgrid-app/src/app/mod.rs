@@ -14,8 +14,8 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta,
     ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription,
     Svg, TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba,
-    size, svg, uniform_list,
+    WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size,
+    svg, uniform_list,
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
@@ -53,11 +53,11 @@ use crate::theme::{ConnectionColor, Theme};
 // The in-place date/time picker is built from gpui-kit: the calendar supplies the date half
 // (day/month/year views, navigation, selection and localization) and the `TimeField` the time
 // half (segmented hours/minutes/seconds with keyboard editing).
+use gpui_kit::component::GlobalState;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::calendar::CalendarState;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{AppMenuBar, PopupMenu, PopupMenuItem};
-use gpui_kit::component::GlobalState;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
@@ -167,7 +167,16 @@ gpui::actions!(
 // Top menu-bar commands (the DBeaver-style menu under the titlebar). They dispatch at app level
 // like the workspace commands, so they fire wherever the focus is; the menu bar itself only
 // displays them. FormatSql is dispatched at view level instead — its handler needs the window.
-gpui::actions!(menubar, [NewConnection, DisconnectAll, OpenSettings, OpenAbout, FormatSql]);
+gpui::actions!(
+    menubar,
+    [
+        NewConnection,
+        DisconnectAll,
+        OpenSettings,
+        OpenAbout,
+        FormatSql
+    ]
+);
 
 /// The table editor's sub-tabs under a table grid's tab (DBeaver's 属性/数据/图 layout, with DDL
 /// in place of the diagram for now). Only table grids carry them — query-result grids don't.
@@ -5332,7 +5341,8 @@ impl AppView {
         None
     }
 
-    fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {        let theme = self.theme;
+    fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
         let center: AnyElement = if self.main_tab == MainTab::Backups {
             let count = self.visible_backup_files(cx).len() + self.visible_backup_configs(cx).len();
             div()
@@ -6196,8 +6206,8 @@ fn tree_message(text: String, indent: f32, color: u32) -> impl IntoElement {
 }
 
 /// The base name of a temporal column's engine type: the part before its precision/scale or its
-/// `WITH TIME ZONE` words. SQL Server reports `datetime2(0)`/`datetimeoffset(7)`, PostgreSQL
-/// `timestamp without time zone` and ClickHouse `DateTime64(3, 'UTC')`.
+/// `WITH TIME ZONE` words. SQL Server reports `datetime2(0)`/`datetimeoffset(7)` and PostgreSQL
+/// `timestamp without time zone`.
 fn temporal_base_type(data_type: &str) -> String {
     data_type
         .trim()

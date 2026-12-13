@@ -1572,9 +1572,9 @@ impl GridView {
         let selection_info = self.selection_info_text();
         let sum = self.selection_sum();
 
-        // A read-only grid (a query result with no single table, a ClickHouse table, a permissive
-        // key page) has no row actions at all: showing them disabled made them look like broken
-        // buttons. The footer keeps 刷新 and says 只读 instead.
+        // A read-only grid (a query result with no single table, a permissive key page) has no row
+        // actions at all: showing them disabled made them look like broken buttons. The footer
+        // keeps 刷新 and says 只读 instead.
         let busy = self.busy.is_some();
         let mut actions = div().flex().flex_row().items_center().gap_1();
         if self.state.editable {

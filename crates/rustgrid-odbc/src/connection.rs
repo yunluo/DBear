@@ -186,7 +186,7 @@ impl OdbcConnection {
             Some(format!("DROP {verb} {qualified}"))
         } else if matches!(
             lower.as_str(),
-            "mysql" | "mariadb" | "postgresql" | "postgres" | "sqlserver" | "sqlite" | "clickhouse"
+            "mysql" | "mariadb" | "postgresql" | "postgres" | "sqlserver" | "sqlite"
         ) {
             Some(format!("DROP {verb} IF EXISTS {qualified}"))
         } else {

@@ -25,6 +25,6 @@ Stored routines are listed per database and edited in the same SQL editor used b
 ## Notes
 
 - The tab title keeps the routine's database and connection, so several routines can stay open side by side.
-- Routines are available on MySQL/MariaDB, PostgreSQL, SQL Server and Oracle. SQLite, ClickHouse, Redis and MongoDB have no stored routines, so the category is hidden for them.
+- Routines are available on MySQL/MariaDB, PostgreSQL, SQL Server and Oracle. SQLite, Redis and MongoDB have no stored routines, so the category is hidden for them.
 - A routine that references a dropped object still opens; the error appears when it runs or when the server revalidates it.
 - Unlike a query tab, saving a routine changes the server immediately. Take a [backup](./backup.html) before editing a routine in production.

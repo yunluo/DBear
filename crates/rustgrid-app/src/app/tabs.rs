@@ -182,7 +182,8 @@ impl AppView {
                     grid.state.sql.is_none() && !grid.state.table.is_empty()
                 };
                 if is_table_grid {
-                    self.render_table_editor(grid.clone(), cx).into_any_element()
+                    self.render_table_editor(grid.clone(), cx)
+                        .into_any_element()
                 } else {
                     grid.clone()
                         .cached(cached_style(|d| {
@@ -583,13 +584,20 @@ impl AppView {
         if self.grid_columns.contains_key(&grid_id) {
             return;
         }
-        let Some(grid) = self.grids.iter().find(|grid| grid.read(cx).state.id == grid_id)
+        let Some(grid) = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
         else {
             return;
         };
         let (connection, database, table) = {
             let state = &grid.read(cx).state;
-            (state.connection.clone(), state.database.clone(), state.table.clone())
+            (
+                state.connection.clone(),
+                state.database.clone(),
+                state.table.clone(),
+            )
         };
         self.grid_columns.insert(grid_id, Loadable::Loading);
         let runtime = self.runtime.clone();
@@ -621,13 +629,20 @@ impl AppView {
         if self.grid_ddl.contains_key(&grid_id) {
             return;
         }
-        let Some(grid) = self.grids.iter().find(|grid| grid.read(cx).state.id == grid_id)
+        let Some(grid) = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
         else {
             return;
         };
         let (connection, database, table) = {
             let state = &grid.read(cx).state;
-            (state.connection.clone(), state.database.clone(), state.table.clone())
+            (
+                state.connection.clone(),
+                state.database.clone(),
+                state.table.clone(),
+            )
         };
         self.grid_ddl.insert(grid_id, Loadable::Loading);
         let runtime = self.runtime.clone();
@@ -644,7 +659,9 @@ impl AppView {
                 })
                 .await
             {
-                Ok(inner) => inner.map(|meta| meta.ddl).map_err(|error| error.to_string()),
+                Ok(inner) => inner
+                    .map(|meta| meta.ddl)
+                    .map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
             let _ = this.update(cx, |this, cx| {

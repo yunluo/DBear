@@ -13,7 +13,6 @@ RustGrid ships native drivers plus one generic ODBC driver, all behind the same 
 | **SQL Server** | 2016+ | Schemas, tables, views, procedures / functions, logins and roles, table designer and backup. Windows authentication is available in Windows builds. |
 | **Oracle** | 19c+ (19c / 21c / 26ai tested) | Schemas, tables, views, functions / procedures / packages / triggers, users and roles, designer and backup. Connect with a service name, SID or TNS alias. |
 | **SQLite** | SQLite 3.x; SQLCipher 3–4 | A single database file, including SQLCipher 4 and SQLCipher 3 encryption. No server accounts, routines or events. |
-| **ClickHouse** | 23.9+ | Databases, tables and views over the HTTP interface. The grid is read-only; the designer edits fields, defaults and comments. |
 | **Redis** | 2.8+ (streams 5.0+, ACL 6.0+) | Numbered databases, key namespaces, strings, hashes, lists, sets, sorted sets and streams. Every key opens its own page with TTL and memory. |
 | **MongoDB** | 3.6+ | Databases, collections and documents. One document is one grid row, `_id` is the key, and the row form has a JSON view. |
 | **ODBC** | Depends on the installed driver | Any installed ODBC driver; the table designer is disabled because a generic driver cannot reproduce indexes and options faithfully. |
@@ -23,7 +22,6 @@ Version notes:
 - **SQL Server** 2012/2014 can connect (Tiberius speaks their TDS versions), but object drops and
   backup/restore use `DROP … IF EXISTS`, which SQL Server 2016 introduced. 2016+ is the supported
   minimum; 2012/2014 can browse, query and edit.
-- **ClickHouse** 23.9 is the minimum for the designer's table-comment edit
   (`ALTER TABLE … MODIFY COMMENT`). Older servers can still be browsed, queried and exported.
 - **Redis** works over RESP2 from 2.8, so that is the floor; streams need 5.0 and ACLs need 6.0.
 - **MongoDB** 3.6 is the first release with `OP_MSG` and sessions, which the driver uses.
@@ -43,12 +41,11 @@ The generic ODBC driver is a fallback for engines without a native Rust driver �
 
 The Users, Functions, Backup and designer tabs only appear when the connected driver supports them. The same rule hides edit actions on a read-only grid:
 
-- ClickHouse has no unique row key, so update / delete are refused and the edit actions are hidden. Import still works.
 - A query result that maps to one table is editable; one that joins several tables is read-only and opens a cell viewer on double-click.
 - Redis key pages have their own editors instead of the SQL grid; streams and ReJSON keys are read-only.
 
 ## Connection fields
 
-Each driver declares its own connection form. The General page carries the standard host / port / user / password fields, and the engine adds what it needs: Oracle's service name, SID or TNS alias; SQL Server authentication and application name; SQLite's file path and encryption mode; Redis's key limit; MongoDB's auth database; ClickHouse's HTTP / HTTPS port.
+Each driver declares its own connection form. The General page carries the standard host / port / user / password fields, and the engine adds what it needs: Oracle's service name, SID or TNS alias; SQL Server authentication and application name; SQLite's file path and encryption mode; Redis's key limit; MongoDB's auth database.
 
 See [Connections](./connections.html) for the form, TLS and tunnel pages, and [Table designer](./table-designer.html) for the per-engine designer tabs.

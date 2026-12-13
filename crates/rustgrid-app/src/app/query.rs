@@ -876,11 +876,6 @@ impl AppView {
         let supports_schemas = tab
             .connection_index
             .is_some_and(|index| self.driver_supports(index, DriverCapability::Schemas));
-        // A read-only-grid engine's query results keep their grid read-only even when a single
-        // table can be inferred from the statement.
-        let read_only_grid = tab
-            .connection_index
-            .is_some_and(|index| self.driver_supports(index, DriverCapability::ReadOnlyGrid));
         let connection_name = tab
             .connection_index
             .and_then(|connection_index| self.connections.get(connection_index))
@@ -1102,7 +1097,7 @@ impl AppView {
                                     }
                                 }
                             }
-                            editable = !read_only_grid;
+                            editable = true;
                             grid_database = target_database;
                             grid_table = target_table;
                         }

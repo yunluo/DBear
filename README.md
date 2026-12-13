@@ -63,7 +63,6 @@ Click a screenshot to view it full size.
 | SQL Server             | 2016+                            | Supported                                   |
 | PostgreSQL             | 9.3+                             | Supported                                   |
 | Oracle                 | 19c+                             | Supported (19c / 21c / 26ai tested)         |
-| ClickHouse             | 23.9+                            | Supported (HTTP; read-only grid)            |
 | Redis                  | 2.8+                             | Supported (standalone / Sentinel / Cluster) |
 | MongoDB                | 3.6+                             | Supported (collections, documents, JSON commands) |
 | StarRocks              | 2.x+                             | via MySQL compatibility mode                |
@@ -103,7 +102,6 @@ Click a screenshot to view it full size.
 - **Redis** — browse standalone, Sentinel and Cluster servers by namespace; every key opens on its
   own page (RAW / JSON for strings, editable tables for collections), the key list offers New Key,
   Set TTL, Rename and Delete, and the query editor completes Redis commands and keys.
-- **ClickHouse** — connect over HTTP (with TLS and tunnels), browse databases and MergeTree
   tables/views, page / filter / sort / export a read-only grid (no unique row key), run SQL over a
   pinned session, import rows into an existing table, and create/redesign a table's fields,
   defaults and comments.
@@ -145,8 +143,6 @@ cargo run -p rustgrid-app
 - `crates/rustgrid-postgresql` — PostgreSQL driver.
 - `crates/rustgrid-oracle` — Oracle driver (Oracle's pure-Rust `oracledb` thin driver, no Instant
   Client).
-- `crates/rustgrid-clickhouse` — ClickHouse driver (HTTP interface, read-only data grid, SQL
-  editor); see `docs/clickhouse-driver.md`.
 - `crates/rustgrid-redis` — Redis driver (standalone / Sentinel / Cluster); see
   `docs/redis-driver.md`.
 - `crates/rustgrid-mongodb` — MongoDB driver (collections as tables, documents as rows, JSON

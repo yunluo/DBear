@@ -1771,9 +1771,6 @@ sync.error.no_shared_columns: "源表與目標表沒有同名欄位，無法寫�
 sync.error.missing_key: "目標表缺少用於比較的鍵欄位：%{columns}。請先同步表結構。"
 sync.sql.missing_target: "-- 目標資料庫中尚無此表；「僅資料」不會建立表，請改用「全部」或「完整同步」"
 
-# ClickHouse
-clickhouse.database: "預設資料庫"
-clickhouse.database.hint: "連線樹和查詢頁預設使用的資料庫；留空表示 default。"
 # Redis
 mongodb.database: "預設資料庫"
 mongodb.database.hint: "查詢頁預設使用的資料庫；JSON 命令仍可訪問任意資料庫。"

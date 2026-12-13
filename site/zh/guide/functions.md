@@ -25,6 +25,6 @@
 ## 说明
 
 - 标签标题保留例程的数据库和连接，因此可以并排打开多个例程。
-- 例程支持 MySQL/MariaDB、PostgreSQL、SQL Server 和 Oracle。SQLite、ClickHouse、Redis 和 MongoDB 没有存储例程，分类会自动隐藏。
+- 例程支持 MySQL/MariaDB、PostgreSQL、SQL Server 和 Oracle。SQLite、Redis 和 MongoDB 没有存储例程，分类会自动隐藏。
 - 引用了已删除对象的例程仍可打开；错误会在运行或服务器重新校验时出现。
 - 和查询标签不同，保存例程会立即修改服务器。生产环境修改前请先做 [备份](./backup.html)。

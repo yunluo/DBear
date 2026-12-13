@@ -1771,9 +1771,6 @@ sync.error.no_shared_columns: "ソースとターゲットのテーブルに共�
 sync.error.missing_key: "ターゲットテーブルに比較キーの列が存在しません: %{columns}。まず構造を同期してください。"
 sync.sql.missing_target: "-- ターゲットテーブルは存在しません。「データのみ」ではテーブルを作成しません。「すべて」または「フル同期」を使用してください。"
 
-# ClickHouse
-clickhouse.database: "デフォルトデータベース"
-clickhouse.database.hint: "ツリーやクエリタブが開始するデータベース。`default`にする場合は空欄にしてください。"
 # Redis
 mongodb.database: "デフォルトデータベース"
 mongodb.database.hint: "クエリタブが開くデータベース。JSON コマンドは他のデータベースも操作できます。"

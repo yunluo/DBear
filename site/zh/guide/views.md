@@ -25,6 +25,6 @@
 
 ## 说明
 
-- 视图支持 MySQL/MariaDB、PostgreSQL、SQL Server、Oracle、SQLite 和 ClickHouse。Redis 和 MongoDB 没有 SQL 视图。
+- 视图支持 MySQL/MariaDB、PostgreSQL、SQL Server、Oracle 和 SQLite。Redis 和 MongoDB 没有 SQL 视图。
 - 修改视图定义不会改变数据；保存后在对象列表里点 **刷新**。
 - 视图引用的表被删除后，打开视图会失败。错误显示在网格的状态区，不会关闭标签页。

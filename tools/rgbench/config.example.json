@@ -13,13 +13,6 @@
     "password": "CHANGE_ME",
     "database": "rgbench"
   },
-  "clickhouse": {
-    "host": "127.0.0.1",
-    "port": 8123,
-    "username": "default",
-    "password": "",
-    "database": "rgbench"
-  },
   "mongodb": {
     "host": "127.0.0.1",
     "port": 27017,

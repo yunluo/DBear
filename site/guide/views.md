@@ -25,6 +25,6 @@ Views are listed per database and open in the same paged grid as tables. The **V
 
 ## Notes
 
-- Views are available on MySQL/MariaDB, PostgreSQL, SQL Server, Oracle, SQLite and ClickHouse. Redis and MongoDB have no SQL views.
+- Views are available on MySQL/MariaDB, PostgreSQL, SQL Server, Oracle and SQLite. Redis and MongoDB have no SQL views.
 - Changes to a view's definition do not change its data; use **Refresh** in the object list after saving.
 - A view that reads a dropped table fails on open. The error appears in the grid's status area rather than closing the tab.

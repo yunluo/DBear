@@ -1265,15 +1265,12 @@ fn quote_literal(value: &str) -> String {
 /// The unquoted relation a table page addresses, in `dialect`'s own naming.
 ///
 /// A schema-qualified engine's table name already carries its schema (`public.users`); MySQL,
-/// SQL Server, ClickHouse and the generic dialect prefix the database, while PostgreSQL/Oracle
-/// keep it out (their connection is already scoped to the database) and SQLite's "database" is a
-/// file path that is never part of a statement.
+/// SQL Server and the generic dialect prefix the database, while PostgreSQL/Oracle keep it out
+/// (their connection is already scoped to the database) and SQLite's "database" is a file path
+/// that is never part of a statement.
 pub(crate) fn display_table_path(dialect: DriverDialect, database: &str, table: &str) -> String {
     match dialect {
-        DriverDialect::Mysql
-        | DriverDialect::ClickHouse
-        | DriverDialect::SqlServer
-        | DriverDialect::Generic => {
+        DriverDialect::Mysql | DriverDialect::SqlServer | DriverDialect::Generic => {
             if database.is_empty() {
                 table.to_string()
             } else {
@@ -1289,9 +1286,9 @@ pub(crate) fn display_table_path(dialect: DriverDialect, database: &str, table: 
 /// The relation a table page's statement shows, quoted `dialect`'s way.
 fn display_table_reference(dialect: DriverDialect, database: &str, table: &str) -> String {
     match dialect {
-        // MySQL and ClickHouse address a table as `database`.`table`; their table part is one
-        // identifier and is never split on a dot.
-        DriverDialect::Mysql | DriverDialect::ClickHouse => {
+        // MySQL addresses a table as `database`.`table`; its table part is one identifier and is
+        // never split on a dot.
+        DriverDialect::Mysql => {
             if database.is_empty() {
                 dialect.quote_identifier(table)
             } else {
@@ -1368,8 +1365,8 @@ pub(crate) fn page_display_sql(
         .collect::<Vec<_>>();
     // With no sort of the user's, the driver pages by the primary key: MySQL has no guaranteed
     // row order without `ORDER BY`, and `OFFSET … FETCH NEXT` is not even legal before one. SQLite
-    // and ClickHouse keep their natural order. A paged engine without a primary key gets a
-    // constant/positional order that its syntax accepts.
+    // keeps its natural order. A paged engine without a primary key gets a constant/positional
+    // order that its syntax accepts.
     if order.is_empty() && (dialect.paging_needs_order() || dialect == DriverDialect::Mysql) {
         order = columns
             .iter()
@@ -1982,7 +1979,7 @@ mod tests {
         );
         assert_eq!(mysql, "SELECT * FROM `test`.`gen_table` LIMIT 0,1000");
         // MySQL now pages by the primary key, so the statement on the status line says so too;
-        // SQLite and ClickHouse keep their natural order.
+        // SQLite keeps its natural order.
         let mut keyed = columns(&["id", "name"]);
         keyed[0].primary_key = true;
         let keyed_mysql = page_display_sql(

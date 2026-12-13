@@ -27,7 +27,7 @@ RustGrid 自己的备份格式是 `.rgbak`：一个文件同时包含结构和�
 
 ## 支持范围
 
-备份和还原覆盖 MySQL/MariaDB、PostgreSQL、SQL Server、Oracle 和 SQLite。ClickHouse、Redis 和 MongoDB 在当前版本不提供 `.rgbak` 备份。
+备份和还原覆盖 MySQL/MariaDB、PostgreSQL、SQL Server、Oracle 和 SQLite。Redis 和 MongoDB 在当前版本不提供 `.rgbak` 备份。
 
 在执行 [同步](./sync.html)、大批量导入或破坏性表结构修改之前，先做一次备份。文件同时包含结构和数据，因此可以给新库做种子，也可以在不同环境之间搬结构。
 

@@ -20,7 +20,6 @@ use rustgrid_core::{
 };
 use serde_json::{Map, Value, json};
 
-use rustgrid_clickhouse::ClickHouseDriver;
 use rustgrid_mongodb::MongoDriver;
 use rustgrid_mysql::MysqlDriver;
 use rustgrid_oracle::OracleDriver;
@@ -113,7 +112,6 @@ async fn run(args: Args) -> i32 {
             "mysql" => Box::new(MysqlDriver::new()),
             "postgresql" => Box::new(PostgresDriver::new()),
             "sqlite" => Box::new(SqliteDriver::new()),
-            "clickhouse" => Box::new(ClickHouseDriver::new()),
             "oracle" => Box::new(OracleDriver::new()),
             "mongodb" => Box::new(MongoDriver::new()),
             other => {

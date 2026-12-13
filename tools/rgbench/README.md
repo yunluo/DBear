@@ -28,7 +28,6 @@ Generators:
 | --- | --- |
 | MySQL / MariaDB | `sql/mysql.sql` |
 | PostgreSQL | `sql/postgres.sql` |
-| ClickHouse | `sql/clickhouse.sql` |
 | Oracle | `sql/oracle.sql` |
 | MongoDB | `sql/mongo.js` |
 | SQLite | `sql/sqlite.mjs` |
@@ -37,7 +36,7 @@ Run one against the local Docker lab:
 
 ```bash
 # WSL / Linux shell
-tools/rgbench/generate.sh mysql      # postgres | clickhouse | oracle | mongo
+tools/rgbench/generate.sh mysql      # postgres | oracle | mongo
 node tools/rgbench/sql/sqlite.mjs    # writes target/rgbench/rgbench.db
 ```
 

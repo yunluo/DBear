@@ -17,7 +17,7 @@ features:
   - title: Familiar by design
     details: Connection tree, data grid, row form and dialogs follow Navicat.
   - title: Nine engines + ODBC
-    details: MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, SQLite, ClickHouse, Redis, MongoDB and ODBC.
+    details: MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, SQLite, Redis, MongoDB and ODBC.
   - title: SQL editor
     details: Highlighting, completion, Format SQL, Explain, saved and group queries.
   - title: Backup & sync

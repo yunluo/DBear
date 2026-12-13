@@ -2925,12 +2925,7 @@ impl TreePane {
                                     theme.icon_group
                                 },
                             ))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
-                                    .child(name),
-                            )
+                            .child(div().flex_none().whitespace_nowrap().child(name))
                             .child(
                                 div()
                                     .flex_none()
@@ -4259,7 +4254,8 @@ mod nav_tests {
     }
 
     #[test]
-    fn a_schema_less_database_match_lists_its_tables() {        let database = database(
+    fn a_schema_less_database_match_lists_its_tables() {
+        let database = database(
             "shop",
             vec![
                 table("users", rustgrid_core::ObjectKind::Table),

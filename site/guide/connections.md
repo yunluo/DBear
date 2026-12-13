@@ -20,7 +20,7 @@ The connection tree on the left is where everything starts. Connect, group and c
 
 Both are **switches** on the General page; their pages only appear when switched on.
 
-- **Use TLS/SSL** opens the TLS page: TLS mode (prefer / require / verify), CA file, client certificate, client key and MySQL's cleartext-password option. The page exists on MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, ClickHouse and MongoDB.
+- **Use TLS/SSL** opens the TLS page: TLS mode (prefer / require / verify), CA file, client certificate, client key and MySQL's cleartext-password option. The page exists on MySQL, MariaDB, PostgreSQL, SQL Server, Oracle and MongoDB.
 - **Use an SSH/HTTP/SOCKS tunnel** opens the tunnel page. The driver connects to a local forwarded port, so the server host is resolved from the tunnel's point of view. Passwords and keys are part of the connection profile and are never shown in the tree.
 
 ![TLS settings](./assets/en/new-connection-tls.png)
