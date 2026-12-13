@@ -1080,6 +1080,14 @@ impl Connection for PostgresConnection {
         crate::schema::table_schema(self, database, table).await
     }
 
+    async fn table_properties(
+        &self,
+        database: &str,
+        table: &str,
+    ) -> Result<dbear_core::TableProperties> {
+        crate::properties::table_properties(self, database, table).await
+    }
+
     fn table_schema_sql(
         &self,
         database: &str,

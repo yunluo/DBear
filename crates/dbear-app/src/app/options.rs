@@ -238,7 +238,7 @@ fn panel_size_combo(
     })
 }
 
-fn resolve_editor_font(family: &str) -> String {
+pub(super) fn resolve_editor_font(family: &str) -> String {
     if family.is_empty() {
         super::default_editor_font().to_string()
     } else {

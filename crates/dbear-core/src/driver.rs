@@ -11,6 +11,7 @@ use crate::model::{
     DatabaseInfo, DatabaseOptions, DriverId, FilterNode, ObjectCreate, ObjectDump, ObjectNamespace,
     PageRequest, QueryResult, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema, TableStatus,
 };
+use crate::properties::TableProperties;
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
 use crate::user::{
     AccountKind, ObjectPrivilegeRow, PrivilegeCatalog, ServerSecurableGrant, UserAccount,
@@ -730,6 +731,19 @@ pub trait Connection: Send + Sync {
 
     /// Introspect the full definition of an existing table (or view).
     async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema>;
+
+    /// Everything the 属性 editor shows for a table, in DBeaver's page order: the header form,
+    /// columns, constraints, foreign keys, indexes, dependencies, references, partitions, triggers,
+    /// rules, row-level-security policies, statistics and grants.
+    ///
+    /// Drivers that cannot read a page leave its vector empty; the app still shows the page (as
+    /// DBeaver does) with no rows. A driver that supports properties should override this instead
+    /// of making the UI query engine catalogs itself.
+    async fn table_properties(&self, database: &str, table: &str) -> Result<TableProperties> {
+        let schema = self.table_schema(database, table).await?;
+        let status = self.table_status(database, table).await.ok();
+        Ok(TableProperties::from_schema(table, schema, status))
+    }
 
     /// Build the DDL script that turns `original` into `modified`. When `original` is `None`
     /// the script creates the table; when it is `Some` it alters the table to match `modified`.

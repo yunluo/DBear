@@ -184,20 +184,28 @@ gpui::actions!(
 /// in place of the diagram for now). Only table grids carry them — query-result grids don't.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GridSubTab {
+    Properties,
     Data,
-    Columns,
-    Ddl,
 }
 
-/// A page inside the 属性 editor (DBeaver's left-hand page list: 列/约束/外键/索引/触发器/分区).
+/// A page inside the 属性 editor, in DBeaver's order: 列/约束/外键/索引/依赖关系/参考/分区/触发器/
+/// 规则/Policies/Statistics/权限/DDL/虚拟.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GridPropsPage {
     Columns,
     Constraints,
     ForeignKeys,
     Indexes,
-    Triggers,
+    Dependencies,
+    References,
     Partitions,
+    Triggers,
+    Rules,
+    Policies,
+    Statistics,
+    Privileges,
+    Ddl,
+    Virtual,
 }
 
 /// The keymap's marker for a workspace-wide command: bound with no key context, so it fires
@@ -2586,12 +2594,10 @@ pub struct AppView {
     /// Each table grid's sub-tab (数据/属性/DDL) and the lazily-loaded pages behind 属性 and DDL,
     /// keyed by grid id. DBeaver's table-editor layout without touching the grid itself.
     grid_sub_tabs: std::collections::HashMap<u64, GridSubTab>,
-    grid_columns: std::collections::HashMap<u64, Loadable<Vec<dbear_core::ColumnInfo>>>,
     grid_ddl: std::collections::HashMap<u64, Loadable<String>>,
-    /// The 属性 editor's active page and the lazily-loaded `table_schema` behind the metadata
-    /// pages (约束/外键/索引/触发器/分区), keyed by grid id.
+    /// The 属性 editor's active page and the lazily-loaded table properties behind it.
     grid_props_pages: std::collections::HashMap<u64, GridPropsPage>,
-    grid_table_schema: std::collections::HashMap<u64, Loadable<dbear_core::TableSchema>>,
+    grid_table_properties: std::collections::HashMap<u64, Loadable<dbear_core::TableProperties>>,
     connections: Vec<ConnectionNode>,
     grids: Vec<Entity<GridView>>,
     designs: Vec<Entity<design::TableDesignView>>,
@@ -3698,10 +3704,9 @@ impl AppView {
             runtime,
             menu_bar,
             grid_sub_tabs: std::collections::HashMap::new(),
-            grid_columns: std::collections::HashMap::new(),
             grid_ddl: std::collections::HashMap::new(),
             grid_props_pages: std::collections::HashMap::new(),
-            grid_table_schema: std::collections::HashMap::new(),
+            grid_table_properties: std::collections::HashMap::new(),
             connections,
             grids: Vec::new(),
             designs: Vec::new(),

@@ -6,6 +6,7 @@ pub mod error;
 pub mod model;
 pub mod options;
 pub mod portable;
+pub mod properties;
 pub mod registry;
 pub mod routine;
 pub mod split;
@@ -40,6 +41,11 @@ pub use model::{
 };
 pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};
 pub use portable::{LogicalType, map_schema, map_table_name};
+pub use properties::{
+    PropertyColumn, PropertyConstraint, PropertyDependency, PropertyForeignKey, PropertyIndex,
+    PropertyIndexColumn, PropertyPartition, PropertyPolicy, PropertyRule, PropertyTrigger,
+    TablePrivilege, TableProperties, TableStatistics,
+};
 pub use registry::{BuiltinDriverSource, DriverRegistry, DriverSource};
 pub use routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
 pub use sync::{

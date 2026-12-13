@@ -2,6 +2,7 @@ mod backup;
 mod connection;
 mod driver;
 mod helpers;
+mod properties;
 mod routine;
 mod schema;
 mod user;
