@@ -229,6 +229,17 @@ impl AppView {
                 this.activate_query(index, cx);
                 this.run_query(RunScope::SelectionOrStatement, cx);
             }))
+            .on_action(cx.listener(move |this, _: &RunScript, _window, cx| {
+                // DBeaver's 执行 SQL 脚本 (Alt+X): the whole editor, selection or not.
+                this.activate_query(index, cx);
+                this.run_query(RunScope::All, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &ExplainQuery, _window, cx| {
+                // DBeaver's 解释执行计划 (Ctrl+Shift+E): the statement at the caret (or the
+                // selection) is run through `EXPLAIN`.
+                this.activate_query(index, cx);
+                this.explain_query(cx);
+            }))
             .on_action(cx.listener(move |this, _: &AcceptCompletion, window, cx| {
                 // Tab confirms the completion popup exactly like Enter. The kit has no Tab
                 // handling of its own, so when no popup is open the keystroke is left to

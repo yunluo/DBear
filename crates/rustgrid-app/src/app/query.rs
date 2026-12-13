@@ -960,6 +960,22 @@ impl AppView {
     /// connection, so each statement reports its own result set, error and time, and session state
     /// (`USE`, `SET`, a transaction) carries from one to the next.
     pub(super) fn run_query(&mut self, scope: RunScope, cx: &mut Context<'_, Self>) {
+        self.run_query_inner(scope, false, cx);
+    }
+
+    /// DBeaver's 解释执行计划 (Ctrl+Shift+E): the statement at the caret (or the selection) is
+    /// wrapped in `EXPLAIN` and run like any other query; its result set lands in a tab titled
+    /// 执行计划 instead of 结果.
+    pub(super) fn explain_query(&mut self, cx: &mut Context<'_, Self>) {
+        self.run_query_inner(RunScope::SelectionOrStatement, true, cx);
+    }
+
+    fn run_query_inner(
+        &mut self,
+        scope: RunScope,
+        plan: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(index) = self.active_query else {
             return;
         };
@@ -1014,6 +1030,13 @@ impl AppView {
         if original.is_empty() {
             return;
         }
+        // 解释执行计划: the statement is wrapped in `EXPLAIN`, so the plan comes back as a normal
+        // result set (the drivers already treat `EXPLAIN` as one).
+        let original = if plan {
+            format!("EXPLAIN {original}")
+        } else {
+            original
+        };
         let database = tab.database.clone();
         let tab_schema = tab.schema.clone();
         let supports_schemas = tab
@@ -1265,6 +1288,7 @@ impl AppView {
                     connection_name,
                     executable,
                     elapsed,
+                    plan,
                     Ok(entries),
                     cx,
                 );
@@ -2081,6 +2105,7 @@ impl AppView {
         connection_name: String,
         sql: String,
         elapsed: std::time::Duration,
+        is_plan: bool,
         result: Result<Vec<RunEntry>, Error>,
         cx: &mut Context<'_, Self>,
     ) {
@@ -2140,6 +2165,7 @@ impl AppView {
                                 has_result_set: false,
                                 row_count: 0,
                                 rows_affected: 0,
+                                plan: is_plan,
                             });
                             result_grids.push(None);
                             continue;
@@ -2151,6 +2177,23 @@ impl AppView {
                         database,
                         table,
                     } = plan;
+                    // PostgreSQL prints its plan as indented text; DBeaver shows it as a tree
+                    // table (节点类型 / 实体 / 成本 / 行 / 时间 / 条件), so the raw result set is
+                    // parsed into that shape before it reaches the grid.
+                    let result = if is_plan && dialect == DriverDialect::Postgres {
+                        let nodes = super::plan::parse_postgres_plan(&result.rows);
+                        if nodes.is_empty() {
+                            result
+                        } else {
+                            rustgrid_core::QueryResult {
+                                columns: super::plan::plan_columns(),
+                                rows: super::plan::plan_rows(&nodes),
+                                ..result
+                            }
+                        }
+                    } else {
+                        result
+                    };
                     let summary = QueryResultSummary {
                         statement,
                         elapsed,
@@ -2158,6 +2201,7 @@ impl AppView {
                         has_result_set: result.has_result_set,
                         row_count: result.rows.len(),
                         rows_affected: result.rows_affected,
+                        plan: is_plan,
                     };
                     if result.has_result_set {
                         let id = self.next_grid_id;

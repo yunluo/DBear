@@ -138,6 +138,8 @@ gpui::actions!(
     [
         RunQuery,
         RunSelectedQuery,
+        RunScript,
+        ExplainQuery,
         SaveQuery,
         AcceptCompletion,
         SelectAllOccurrences,
@@ -3306,6 +3308,7 @@ pub(crate) mod line_edit;
 mod list_ops;
 mod objects;
 mod options;
+mod plan;
 mod privilege_manager;
 mod query;
 mod query_editor;
@@ -5593,6 +5596,8 @@ fn app_menus() -> Vec<Menu> {
         Menu::new(t!("menu.query")).items([
             MenuItem::action(t!("main.new_query"), NewQueryTab),
             MenuItem::action(t!("query.run"), RunQuery),
+            MenuItem::action(t!("query.run_script"), RunScript),
+            MenuItem::action(t!("query.explain"), ExplainQuery),
             MenuItem::action(t!("query.save"), SaveQuery),
         ]),
         Menu::new(t!("menu.window")).items([

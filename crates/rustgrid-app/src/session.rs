@@ -841,6 +841,8 @@ pub struct QueryResultSummary {
     pub has_result_set: bool,
     pub row_count: usize,
     pub rows_affected: u64,
+    /// The entry came from an `EXPLAIN` run, so its result tab is titled 执行计划 instead of 结果.
+    pub plan: bool,
 }
 
 /// One entry of a query run, built on the async side: a statement's result set (or its

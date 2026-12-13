@@ -143,18 +143,32 @@ impl AppView {
             )
         };
         let run_enabled = has_connection && !running;
-        // One run button: it runs the selection when there is one, otherwise the whole editor.
+        // DBeaver's toolbar: ▶ 执行语句 runs the selection when there is one, else the statement
+        // at the caret (Ctrl+Enter); 执行脚本 runs the whole editor (Alt+X).
         let run_label = if has_selection {
             t!("query.run_selected").to_string()
         } else {
-            t!("query.run").to_string()
+            t!("query.run_statement").to_string()
         };
-        // The shortcut it fires is shown on hover — the configured one, since the Options window's
-        // 快捷键 page can change (or clear) it.
-        let run_tooltip = match self.command_shortcut_label("query.run", cx.platform_info().os) {
-            Some(shortcut) => format!("{} ({shortcut})", t!("query.run")),
-            None => t!("query.run").to_string(),
-        };
+        // The shortcut each button fires is shown on hover — the configured one, since the
+        // Options window's 快捷键 page can change (or clear) it.
+        let run_tooltip =
+            match self.command_shortcut_label("query.run_selected", cx.platform_info().os) {
+                Some(shortcut) => format!("{} ({shortcut})", run_label),
+                None => run_label.clone(),
+            };
+        let script_label = t!("query.run_script").to_string();
+        let script_tooltip =
+            match self.command_shortcut_label("query.run_script", cx.platform_info().os) {
+                Some(shortcut) => format!("{} ({shortcut})", script_label),
+                None => script_label.clone(),
+            };
+        let explain_label = t!("query.explain").to_string();
+        let explain_tooltip =
+            match self.command_shortcut_label("query.explain", cx.platform_info().os) {
+                Some(shortcut) => format!("{} ({shortcut})", explain_label),
+                None => explain_label.clone(),
+            };
 
         let controls = if is_batch {
             div()
@@ -200,12 +214,39 @@ impl AppView {
                     theme.icon_connection,
                     run_enabled,
                     // The wrapped editor owns the real selection, so `run_query` re-reads it live
-                    // and runs the selection when there is one, otherwise the whole editor.
+                    // and runs the selection when there is one, otherwise the statement at the
+                    // caret — DBeaver's 执行 SQL 语句.
                     cx.listener(move |this, _event, _window, cx| {
-                        this.run_query(RunScope::SelectionOrAll, cx)
+                        this.run_query(RunScope::SelectionOrStatement, cx)
                     }),
                 )
                 .tooltip(ui::text_tooltip(run_tooltip)),
+            )
+            .child(
+                self.query_tool_button(
+                    "query-run-script",
+                    "icons/code.svg",
+                    script_label,
+                    theme.text,
+                    theme.icon_connection,
+                    run_enabled,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.run_query(RunScope::All, cx)
+                    }),
+                )
+                .tooltip(ui::text_tooltip(script_tooltip)),
+            )
+            .child(
+                self.query_tool_button(
+                    "query-explain",
+                    "icons/explain.svg",
+                    explain_label,
+                    theme.text,
+                    theme.icon_connection,
+                    run_enabled,
+                    cx.listener(move |this, _event, _window, cx| this.explain_query(cx)),
+                )
+                .tooltip(ui::text_tooltip(explain_tooltip)),
             )
             .child(self.query_tool_button(
                 "query-stop",
@@ -383,14 +424,20 @@ impl AppView {
             }
         } else {
             let mut result_number = 0usize;
-            for (index, _) in query.results.iter().enumerate() {
+            for (index, result) in query.results.iter().enumerate() {
                 if query.result_grids.get(index).copied().flatten().is_none() {
                     continue;
                 }
                 result_number += 1;
+                // An `EXPLAIN` run reports its plan in a 执行计划 tab (DBeaver's naming).
+                let title = if result.plan {
+                    t!("query.plan_tab", n = result_number).to_string()
+                } else {
+                    t!("query.result_tab", n = result_number).to_string()
+                };
                 strip = strip.child(self.query_result_tab(
                     SharedString::from(format!("query-result-{index}")),
-                    t!("query.result_tab", n = result_number).to_string(),
+                    title,
                     result_number,
                     query.active_result == result_number,
                     cx,
