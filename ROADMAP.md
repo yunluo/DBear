@@ -11,7 +11,7 @@
 |------|------|------|------|
 | P1 | 图标体系 DBeaver 化 | 树 / 对象列表换 DBeaver 经典款图标(安装版 jar 提取,橙色文件夹 + 白色镂空字形)、列节点类型标记(123 / A-Z / 时钟 / 勾选) | ✅ `3c78ac0` + `04f28bd` |
 | P2a | 表节点分类文件夹 | 展开表 → 列 / 约束(主键+唯一+check+exclude)/ 外键 / 索引 / 触发器,分区表专有"分区"文件夹;元数据源 `Connection::table_schema` 一次 fetch 共享 | ✅ `c7cf90b` |
-| P2b | 属性 Tab 补齐 | **全面对齐 DBeaver 表属性**:顶部属性表单(表名/表空间/所有者/描述/RLS/分区/分区依据/对象 ID/额外选项)+ 左侧 14 页(列/约束/外键/索引/依赖关系/参考/分区/触发器/规则/Policies/Statistics/权限/DDL/虚拟);PG 完整实现,其余引擎用通用 schema/status 映射,DDL 语法高亮 | ✅ `1c79dc6` + 本次 |
+| P2b | 属性 Tab 补齐 | **全面对齐 DBeaver 表属性**:顶部属性表单(表名/表空间/所有者/描述/RLS/分区/分区依据/对象 ID/额外选项)+ 左侧 14 页(列/约束/外键/索引/依赖关系/参考/分区/触发器/规则/Policies/Statistics/权限/DDL/虚拟);PG 完整实现,其余引擎用通用 schema/status 映射,DDL 语法高亮;PG 头部表单可编辑(保存生成 COMMENT/ALTER,重命名联动 Tab/树/数据页),权限页 DBeaver 双面板(角色列表加粗标记 + 逐项勾选授权 + 全部授权/全部撤销即时执行) | ✅ `1c79dc6` + 本次 |
 | P2c | Generate SQL 右键 | 树上右键生成 SELECT / INSERT / UPDATE / DELETE / DDL(视图无写类)→ 新查询 Tab | ✅ `54fca03` |
 | P2d | 各引擎元数据补齐 | 按用户优先级 PG > SQLite > Oracle:PG 分区子句;SQLite 唯一键 / CHECK 解析 / 生成列;Oracle 分区子句 + 触发器 timing/event;SQL Server 列注释 | ✅ `ebdac35` + `0c161c8` |
 | P3 | SQL 编辑器对齐 | Ctrl+Enter 当前语句 / Alt+X 整脚本 / 选中片段执行、多语句 → 多结果 Tab、EXPLAIN 树形执行计划、执行历史面板 | ✅ `6f06196` + `b3e7091` |

@@ -3,6 +3,7 @@ use gpui::HitboxBehavior;
 use gpui::StyleRefinement;
 use gpui_kit::component::spinner::Spinner;
 use std::cell::Cell;
+use std::rc::Rc;
 
 /// A table/design tab row: `(index, id, title, is_view, is_key, environment colour)`.
 type ObjectTabRow = (usize, u64, String, bool, bool, Option<ConnectionColor>);
@@ -563,7 +564,9 @@ impl AppView {
                     GridPropsPage::Rules => self.render_props_rules_page(properties),
                     GridPropsPage::Policies => self.render_props_policies_page(properties),
                     GridPropsPage::Statistics => self.render_props_statistics_page(properties),
-                    GridPropsPage::Privileges => self.render_props_privileges_page(properties),
+                    GridPropsPage::Privileges => {
+                        self.render_props_privileges_page(grid_id, properties, cx)
+                    }
                     GridPropsPage::Ddl => self.render_grid_ddl_page(grid_id, cx),
                     GridPropsPage::Virtual => self.render_props_virtual_page(properties),
                 };
@@ -574,7 +577,7 @@ impl AppView {
                     .min_w(px(0.0))
                     .min_h(px(0.0))
                     .overflow_hidden()
-                    .child(Self::props_header_form(theme, properties))
+                    .child(self.props_header_form(grid_id, properties, cx))
                     .child(
                         div()
                             .flex()
@@ -1064,42 +1067,353 @@ impl AppView {
         )
     }
 
-    /// The 权限 page: grants grouped by grantee, with DBeaver's grant columns.
-    fn render_props_privileges_page(&self, properties: &dbear_core::TableProperties) -> AnyElement {
+    /// The 权限 page. PostgreSQL renders DBeaver's split layout: a role list on the left (every
+    /// server role plus PUBLIC, bold when it holds grants) and, for the selected role, a
+    /// privilege checklist with 全部授权/全部撤销 — clicking a checkbox or button grants/revokes
+    /// at once. Other engines keep the read-only grant grid.
+    fn render_props_privileges_page(
+        &self,
+        grid_id: u64,
+        properties: &dbear_core::TableProperties,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
-        let rows = properties
+        let Some(Loadable::Loaded(roles)) = self.grid_props_roles.get(&grid_id) else {
+            return Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_grantee").to_string(), 150.0),
+                    (t!("grid.props.col_permission").to_string(), 120.0),
+                    (t!("grid.props.col_with_grant").to_string(), 80.0),
+                    (t!("grid.props.col_with_hierarchy").to_string(), 0.0),
+                ],
+                properties
+                    .privileges
+                    .iter()
+                    .map(|privilege| {
+                        (
+                            "icons/dbeaver/user.svg",
+                            vec![
+                                privilege.grantee.clone(),
+                                privilege.privilege.clone(),
+                                if privilege.grantable {
+                                    "✓".to_string()
+                                } else {
+                                    "—".to_string()
+                                },
+                                if privilege.hierarchy {
+                                    "✓".to_string()
+                                } else {
+                                    "—".to_string()
+                                },
+                            ],
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        };
+
+        let selected: Option<String> = self
+            .grid_props_role
+            .get(&grid_id)
+            .cloned()
+            .flatten();
+        // The grantees the table carries grants for (the bold roles of DBeaver's list).
+        let grantees: std::collections::HashSet<&str> = properties
             .privileges
             .iter()
-            .map(|privilege| {
-                (
-                    "icons/dbeaver/user.svg",
-                    vec![
-                        privilege.grantee.clone(),
-                        privilege.privilege.clone(),
-                        if privilege.grantable {
-                            "✓".to_string()
-                        } else {
-                            "—".to_string()
-                        },
-                        if privilege.hierarchy {
-                            "✓".to_string()
-                        } else {
-                            "—".to_string()
-                        },
-                    ],
-                )
+            .map(|privilege| privilege.grantee.as_str())
+            .collect();
+        let granted = |privilege: &str| {
+            properties.privileges.iter().any(|entry| {
+                Some(entry.grantee.as_str()) == selected.as_deref()
+                    && entry.privilege == privilege
             })
-            .collect::<Vec<_>>();
-        Self::props_grid(
-            theme,
-            &[
-                (t!("grid.props.col_grantee").to_string(), 150.0),
-                (t!("grid.props.col_permission").to_string(), 120.0),
-                (t!("grid.props.col_with_grant").to_string(), 80.0),
-                (t!("grid.props.col_with_hierarchy").to_string(), 0.0),
-            ],
-            rows,
-        )
+        };
+        let grantable = |privilege: &str| {
+            properties.privileges.iter().any(|entry| {
+                Some(entry.grantee.as_str()) == selected.as_deref()
+                    && entry.privilege == privilege
+                    && entry.grantable
+            })
+        };
+
+        // The left role list: one row per role, selectable like DBeaver's filtered navigator tree.
+        let mut list = div()
+            .id(SharedString::from(format!("props-roles-{grid_id}")))
+            .flex_none()
+            .w(px(180.0))
+            .flex()
+            .flex_col()
+            .py_1()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(rgb(theme.border))
+            .text_size(px(12.0));
+        if roles.is_empty() {
+            list = list.child(
+                div()
+                    .p_2()
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.props.roles_empty").to_string()),
+            );
+        }
+        for role in roles {
+            let selected_role = selected.as_deref() == Some(role.as_str());
+            let has_grants = grantees.contains(role.as_str());
+            let click_app = cx.weak_entity();
+            let row_role = role.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("props-role-{grid_id}-{}", row_role)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .h(px(26.0))
+                    .mx_1()
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .when(selected_role, move |style| {
+                        style
+                            .bg(rgb(theme.tree_active_bg))
+                            .text_color(rgb(theme.tree_active_text))
+                    })
+                    .when(!selected_role, move |style| {
+                        style
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .text_color(rgb(theme.text))
+                    })
+                    .child(tree_img("icons/dbeaver/user.svg"))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .when(has_grants, |style| style.font_weight(FontWeight::BOLD))
+                            .child(role.clone()),
+                    )
+                    .on_click(move |_event, _window, cx| {
+                        let _ = click_app.update(cx, |app, cx| {
+                            app.grid_props_role
+                                .insert(grid_id, Some(row_role.clone()));
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+
+        // The right panel: the selected role's checklist, the two batch buttons and the object
+        // name — DBeaver's permission table, buttons and read-only text.
+        let privileges = match selected.clone() {
+            None => div()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(theme.text_muted))
+                .child(t!("grid.props.select_role").to_string()),
+            Some(grantee) => {
+                let mut panel = div().flex().flex_col().flex_1().min_w(px(0.0)).min_h(px(0.0));
+                let mut table = div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .child(Self::props_header_row(
+                        theme,
+                        &[
+                            (t!("grid.props.col_permission").to_string(), 150.0),
+                            (t!("grid.props.col_with_grant").to_string(), 90.0),
+                            (t!("grid.props.col_with_hierarchy").to_string(), 0.0),
+                        ],
+                    ));
+                for privilege in properties.privilege_types.iter() {
+                    let checked = granted(privilege);
+                    let click_app = cx.weak_entity();
+                    let action = if checked {
+                        dbear_core::PrivilegeAction::Revoke
+                    } else {
+                        dbear_core::PrivilegeAction::Grant
+                    };
+                    let row_privilege = privilege.clone();
+                    let row_grantee = grantee.clone();
+                    table = table.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "props-privilege-{grid_id}-{row_privilege}"
+                            )))
+                            .flex()
+                            .flex_row()
+                            .flex_none()
+                            .h(px(24.0))
+                            .items_center()
+                            .border_b_1()
+                            .border_color(rgb(theme.grid_line))
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .cursor_pointer()
+                            .on_click(move |_event, _window, cx| {
+                                let _ = click_app.update(cx, |app, cx| {
+                                    app.apply_props_privilege(
+                                        grid_id,
+                                        &row_grantee,
+                                        &[(action, row_privilege.clone())],
+                                        cx,
+                                    );
+                                });
+                            })
+                            .child(Self::props_check_cell(theme, checked, 26.0))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(124.0))
+                                    .px_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(privilege.clone()),
+                            )
+                            .child(Self::props_cell(
+                                theme,
+                                if grantable(privilege) {
+                                    "X".to_string()
+                                } else {
+                                    String::new()
+                                },
+                                90.0,
+                                true,
+                            ))
+                            .child(Self::props_cell(theme, String::new(), 0.0, true)),
+                    );
+                }
+                panel = panel.child(table);
+
+                // 全部授权 / 全部撤销: one batched GRANT / REVOKE per press.
+                let grant_app = cx.weak_entity();
+                let revoke_app = cx.weak_entity();
+                let types = properties.privilege_types.clone();
+                let revoke_types = properties.privilege_types.clone();
+                let grantee_for_grant = grantee.clone();
+                let grantee_for_revoke = grantee.clone();
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .py_2()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "props-grant-all-{grid_id}"
+                                )))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .h(px(22.0))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.text))
+                                .border_1()
+                                .border_color(rgb(theme.button_border))
+                                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                .on_click(move |_event, _window, cx| {
+                                    let actions = types
+                                        .iter()
+                                        .map(|privilege| {
+                                            (
+                                                dbear_core::PrivilegeAction::Grant,
+                                                privilege.clone(),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>();
+                                    let _ = grant_app.update(cx, |app, cx| {
+                                        app.apply_props_privilege(
+                                            grid_id,
+                                            &grantee_for_grant,
+                                            &actions,
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .child(t!("grid.props.grant_all").to_string()),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "props-revoke-all-{grid_id}"
+                                )))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .h(px(22.0))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.text))
+                                .border_1()
+                                .border_color(rgb(theme.button_border))
+                                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                .on_click(move |_event, _window, cx| {
+                                    let actions = revoke_types
+                                        .iter()
+                                        .map(|privilege| {
+                                            (
+                                                dbear_core::PrivilegeAction::Revoke,
+                                                privilege.clone(),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>();
+                                    let _ = revoke_app.update(cx, |app, cx| {
+                                        app.apply_props_privilege(
+                                            grid_id,
+                                            &grantee_for_revoke,
+                                            &actions,
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .child(t!("grid.props.revoke_all").to_string()),
+                        ),
+                );
+
+                // The selected object's name, filling the rest like DBeaver's read-only text.
+                let object = if properties.schema.is_empty() {
+                    properties.name.clone()
+                } else {
+                    format!("{}.{}", properties.schema, properties.name)
+                };
+                panel = panel.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .mt_1()
+                        .p_2()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(theme.border))
+                        .bg(rgb(theme.input_bg))
+                        .text_color(rgb(theme.text))
+                        .child(object),
+                );
+                panel
+            }
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(list)
+            .child(privileges.flex_1().min_w(px(0.0)))
+            .into_any_element()
     }
 
     /// The 虚拟 page. Virtual structures are client-side and this build does not define them yet;
@@ -1183,13 +1497,115 @@ impl AppView {
     }
 
     /// DBeaver's table header form: name/schema/owner/description/RLS/partition/object id.
-    fn props_header_form(theme: Theme, properties: &dbear_core::TableProperties) -> Div {
+    /// PostgreSQL renders it editable — the four fields and the RLS switch stage into a draft
+    /// (see [`Self::save_props_header`]), and 保存/重置 appear while the draft differs from the
+    /// server. Other engines keep the read-only form.
+    fn props_header_form(
+        &self,
+        grid_id: u64,
+        properties: &dbear_core::TableProperties,
+        cx: &Context<'_, Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let form = self.grid_props_header.get(&grid_id);
+        let dirty = form.is_some_and(|form| form.is_dirty(cx));
         let column = |children: Vec<Div>| {
             let mut column = div().flex().flex_col().gap_2().flex_1().min_w(px(0.0));
             for child in children {
                 column = column.child(child);
             }
             column
+        };
+        // One editable field: the label plus the draft's input. The input fills the field box the
+        // read-only variant draws, so switching an engine between the two keeps the geometry.
+        let input_field = |label: String, input: &Entity<TextInput>| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_none()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(70.0))
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.text_muted))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(24.0))
+                        .min_h(px(24.0))
+                        .overflow_hidden()
+                        .child(input.clone()),
+                )
+        };
+        // One checkbox + label of the RLS switch; the draft's copy is clickable.
+        let rls_content = |checked: bool| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(Self::props_checkbox(theme, checked))
+                .child(t!("grid.props.rls").to_string())
+        };
+        let rls_check: AnyElement = match form {
+            Some(form) => {
+                let app = cx.weak_entity();
+                rls_content(form.row_level_security)
+                    .id(SharedString::from(format!("props-rls-{grid_id}")))
+                    .cursor_pointer()
+                    .on_click(move |_event, _window, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            if let Some(form) = app.grid_props_header.get_mut(&grid_id) {
+                                form.row_level_security = !form.row_level_security;
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+            }
+            None => rls_content(properties.row_level_security).into_any_element(),
+        };
+        let name_field = match form {
+            Some(form) => input_field(t!("grid.props.table_name").to_string(), &form.name),
+            None => Self::props_form_field(
+                theme,
+                t!("grid.props.table_name").to_string(),
+                properties.name.clone(),
+                24.0,
+            ),
+        };
+        let description_field = match form {
+            Some(form) => input_field(t!("grid.props.description").to_string(), &form.description),
+            None => Self::props_form_field(
+                theme,
+                t!("grid.props.description").to_string(),
+                properties.description.clone(),
+                52.0,
+            ),
+        };
+        let tablespace_field = match form {
+            Some(form) => input_field(t!("grid.props.tablespace").to_string(), &form.tablespace),
+            None => Self::props_form_field(
+                theme,
+                t!("grid.props.tablespace").to_string(),
+                properties.tablespace.clone(),
+                24.0,
+            ),
+        };
+        let owner_field = match form {
+            Some(form) => input_field(t!("grid.props.owner").to_string(), &form.owner),
+            None => Self::props_form_field(
+                theme,
+                t!("grid.props.owner").to_string(),
+                properties.owner.clone(),
+                24.0,
+            ),
         };
         div()
             .flex()
@@ -1202,38 +1618,72 @@ impl AppView {
             .border_b_1()
             .border_color(rgb(theme.border))
             .text_size(px(12.0))
+            .when(dirty, |style| {
+                let app = cx.weak_entity();
+                let reset_app = cx.weak_entity();
+                style.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("props-save-{grid_id}")))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .h(px(20.0))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.brand))
+                                .border_1()
+                                .border_color(rgb(theme.brand))
+                                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                .on_click(move |_event, _window, cx| {
+                                    let _ = app.update(cx, |app, cx| {
+                                        app.save_props_header(grid_id, cx)
+                                    });
+                                })
+                                .child(t!("common.save").to_string()),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("props-reset-{grid_id}")))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .h(px(20.0))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.text_muted))
+                                .border_1()
+                                .border_color(rgb(theme.border))
+                                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                .on_click(move |_event, _window, cx| {
+                                    let _ = reset_app.update(cx, |app, cx| {
+                                        app.reset_props_header(grid_id, cx)
+                                    });
+                                })
+                                .child(t!("form.reset").to_string()),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .gap_3()
+                    .child(column(vec![name_field, description_field]))
                     .child(column(vec![
-                        Self::props_form_field(
-                            theme,
-                            t!("grid.props.table_name").to_string(),
-                            properties.name.clone(),
-                            24.0,
-                        ),
-                        Self::props_form_field(
-                            theme,
-                            t!("grid.props.description").to_string(),
-                            properties.description.clone(),
-                            52.0,
-                        ),
-                    ]))
-                    .child(column(vec![
-                        Self::props_form_field(
-                            theme,
-                            t!("grid.props.tablespace").to_string(),
-                            properties.tablespace.clone(),
-                            24.0,
-                        ),
-                        Self::props_form_field(
-                            theme,
-                            t!("grid.props.owner").to_string(),
-                            properties.owner.clone(),
-                            24.0,
-                        ),
+                        tablespace_field,
+                        owner_field,
                         Self::props_form_field(
                             theme,
                             t!("grid.props.partition_key").to_string(),
@@ -1247,11 +1697,7 @@ impl AppView {
                             .flex_row()
                             .items_center()
                             .gap_3()
-                            .child(Self::props_form_check(
-                                theme,
-                                t!("grid.props.rls").to_string(),
-                                properties.row_level_security,
-                            ))
+                            .child(rls_check)
                             .child(Self::props_form_check(
                                 theme,
                                 t!("grid.props.partitioned").to_string(),
@@ -1608,6 +2054,10 @@ impl AppView {
                 state.table.clone(),
             )
         };
+        // The editable header form and the 权限 role list are PostgreSQL's alone; every other
+        // engine keeps the read-only form and grant grid.
+        let editable = connection.driver_id().as_str() == "postgresql";
+        let roles_connection = connection.clone();
         self.grid_table_properties
             .insert(grid_id, Loadable::Loading);
         let runtime = self.runtime.clone();
@@ -1620,18 +2070,362 @@ impl AppView {
                 Err(error) => Err(error.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
-                this.grid_table_properties.insert(
-                    grid_id,
-                    match result {
-                        Ok(properties) => Loadable::Loaded(properties),
-                        Err(error) => Loadable::Failed(error),
-                    },
-                );
+                match &result {
+                    Ok(properties) => {
+                        this.grid_table_properties
+                            .insert(grid_id, Loadable::Loaded(properties.clone()));
+                        this.sync_props_header(grid_id, editable, properties, cx);
+                        if editable {
+                            this.ensure_props_roles(grid_id, &roles_connection, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.grid_table_properties
+                            .insert(grid_id, Loadable::Failed(error.clone()));
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Sync the header form's draft with a freshly loaded document. A clean draft (nothing the
+    /// user touched) is rewritten to the server's values; a dirty one keeps the user's edits —
+    /// e.g. when a grant refresh reloaded the document under them.
+    fn sync_props_header(
+        &mut self,
+        grid_id: u64,
+        editable: bool,
+        properties: &dbear_core::TableProperties,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !editable {
+            self.grid_props_header.remove(&grid_id);
+            return;
+        }
+        let baseline = super::PropsHeaderBaseline {
+            name: properties.name.clone(),
+            description: properties.description.clone(),
+            tablespace: properties.tablespace.clone(),
+            owner: properties.owner.clone(),
+            row_level_security: properties.row_level_security,
+        };
+        match self.grid_props_header.get_mut(&grid_id) {
+            Some(form) => {
+                if !form.is_dirty(cx) {
+                    form.baseline = baseline.clone();
+                    form.row_level_security = baseline.row_level_security;
+                    form.name
+                        .update(cx, |input, cx| input.set_text(baseline.name.clone(), cx));
+                    form.description.update(cx, |input, cx| {
+                        input.set_text(baseline.description.clone(), cx)
+                    });
+                    form.tablespace.update(cx, |input, cx| {
+                        input.set_text(baseline.tablespace.clone(), cx)
+                    });
+                    form.owner
+                        .update(cx, |input, cx| input.set_text(baseline.owner.clone(), cx));
+                }
+            }
+            None => {
+                let theme = self.theme;
+                let make_input = |text: String, cx: &mut Context<'_, Self>| {
+                    let app = cx.weak_entity();
+                    cx.new(|cx| {
+                        TextInput::new(theme, text, TextInputOptions::default(), cx).on_change(
+                            Rc::new(move |_text, _window, cx| {
+                                // Typing only re-renders the 保存/重置 buttons; the draft itself
+                                // lives in the input.
+                                let _ = app.update(cx, |_, cx| cx.notify());
+                            }),
+                        )
+                    })
+                };
+                self.grid_props_header.insert(
+                    grid_id,
+                    super::PropsHeaderForm {
+                        name: make_input(baseline.name.clone(), cx),
+                        description: make_input(baseline.description.clone(), cx),
+                        tablespace: make_input(baseline.tablespace.clone(), cx),
+                        owner: make_input(baseline.owner.clone(), cx),
+                        row_level_security: baseline.row_level_security,
+                        saving: false,
+                        baseline,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Fetch the 权限 page's role list once: every server role plus PUBLIC, sorted.
+    fn ensure_props_roles(
+        &mut self,
+        grid_id: u64,
+        connection: &std::sync::Arc<dyn dbear_core::Connection>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.grid_props_roles.contains_key(&grid_id) {
+            return;
+        }
+        self.grid_props_roles.insert(grid_id, Loadable::Loading);
+        let connection = connection.clone();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let mut roles = match runtime
+                .spawn(async move { connection.database_owners().await })
+                .await
+            {
+                Ok(Ok(roles)) => roles,
+                Ok(Err(_)) | Err(_) => Vec::new(),
+            };
+            if !roles.iter().any(|role| role == "PUBLIC") {
+                roles.push("PUBLIC".to_string());
+            }
+            roles.sort_by_key(|role| role.to_lowercase());
+            let _ = this.update(cx, |this, cx| {
+                this.grid_props_roles
+                    .insert(grid_id, Loadable::Loaded(roles));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Save the header form's draft: diff it against the server's values and let the driver
+    /// apply the changes (COMMENT/ALTER for PostgreSQL). The form is dropped afterwards and
+    /// rebuilt from the reload, so its baseline always matches the server.
+    fn save_props_header(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+        let Some(grid) = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+        else {
+            return;
+        };
+        let (connection, database) = {
+            let state = &grid.read(cx).state;
+            (state.connection.clone(), state.database.clone())
+        };
+        let Some(Loadable::Loaded(properties)) = self.grid_table_properties.get(&grid_id) else {
+            return;
+        };
+        let (schema, table) = (properties.schema.clone(), properties.name.clone());
+        let Some(form) = self.grid_props_header.get_mut(&grid_id) else {
+            return;
+        };
+        if form.saving {
+            return;
+        }
+        let staged = form.staged(cx);
+        let baseline = form.baseline.clone();
+        let mut changes = dbear_core::TablePropertyChanges::default();
+        let new_name = staged.name.trim().to_string();
+        if !new_name.is_empty() && new_name != baseline.name {
+            changes.name = Some(new_name.clone());
+        }
+        if staged.description != baseline.description {
+            changes.description = Some(staged.description.clone());
+        }
+        if staged.tablespace != baseline.tablespace {
+            changes.tablespace = Some(staged.tablespace.trim().to_string());
+        }
+        let new_owner = staged.owner.trim().to_string();
+        if !new_owner.is_empty() && new_owner != baseline.owner {
+            changes.owner = Some(new_owner);
+        }
+        if staged.row_level_security != baseline.row_level_security {
+            changes.row_level_security = Some(staged.row_level_security);
+        }
+        if changes == dbear_core::TablePropertyChanges::default() {
+            return;
+        }
+        let renamed = changes.name.clone();
+        form.saving = true;
+        self.begin_busy(t!("grid.props.saving_props").to_string(), cx);
+
+        let runtime = self.runtime.clone();
+        let old_table = table.clone();
+        let schema_for_title = schema.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn({
+                    let connection = connection.clone();
+                    let database = database.clone();
+                    async move {
+                        connection
+                            .save_table_properties(&database, &schema, &table, &changes)
+                            .await
+                    }
+                })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(dbear_core::Error::other(error)),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.end_busy(cx);
+                match result {
+                    Ok(()) => {
+                        // The form's draft is now the server's state: drop it and let the reload
+                        // rebuild it (clearing the caches makes the next render re-fetch).
+                        this.grid_props_header.remove(&grid_id);
+                        this.grid_table_properties.remove(&grid_id);
+                        this.grid_ddl.remove(&grid_id);
+                        let was_renamed = renamed.is_some();
+                        let final_table = renamed.unwrap_or_else(|| old_table.clone());
+                        if was_renamed {
+                            // The grid (and its tab title) follows the rename. `state.table` may
+                            // be the bare name or the schema-qualified one (however it was
+                            // opened), so both sides compare on the bare name and the replacement
+                            // keeps the original shape.
+                            let old_bare = old_table
+                                .rsplit('.')
+                                .next()
+                                .unwrap_or(&old_table)
+                                .to_string();
+                            for grid in &this.grids {
+                                let (matches, qualified) = {
+                                    let state = &grid.read(cx).state;
+                                    let bare = state
+                                        .table
+                                        .rsplit('.')
+                                        .next()
+                                        .unwrap_or(&state.table);
+                                    (
+                                        state.sql.is_none()
+                                            && state.database == database
+                                            && bare == old_bare
+                                            && std::sync::Arc::ptr_eq(
+                                                &state.connection,
+                                                &connection,
+                                            ),
+                                        state.table.contains('.'),
+                                    )
+                                };
+                                if matches {
+                                    let new_name = if qualified {
+                                        format!("{schema_for_title}.{final_table}")
+                                    } else {
+                                        final_table.clone()
+                                    };
+                                    grid.update(cx, |grid, cx| {
+                                        grid.state.table = new_name;
+                                        grid.load_page(cx);
+                                    });
+                                }
+                            }
+                            // And the tree's table list follows too.
+                            if let Some((ci, di)) =
+                                this.tree_location_of(&connection, &database)
+                            {
+                                this.reload_tables(ci, di, cx);
+                            }
+                        }
+                        this.refresh_table_grids(&connection, &database, &final_table, cx);
+                        this.toast(
+                            ToastKind::Success,
+                            t!("grid.props.saved_props").to_string(),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        this.error_dialog = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Drop the header form's draft, restoring the server's values in every field.
+    fn reset_props_header(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+        let Some(form) = self.grid_props_header.get_mut(&grid_id) else {
+            return;
+        };
+        let baseline = form.baseline.clone();
+        form.row_level_security = baseline.row_level_security;
+        form.name
+            .update(cx, |input, cx| input.set_text(baseline.name.clone(), cx));
+        form.description
+            .update(cx, |input, cx| input.set_text(baseline.description.clone(), cx));
+        form.tablespace
+            .update(cx, |input, cx| input.set_text(baseline.tablespace.clone(), cx));
+        form.owner
+            .update(cx, |input, cx| input.set_text(baseline.owner.clone(), cx));
+        cx.notify();
+    }
+
+    /// Apply one 权限-page gesture: grant or revoke the given privileges for `grantee`, then
+    /// reload the document so the checklist reflects the server.
+    fn apply_props_privilege(
+        &mut self,
+        grid_id: u64,
+        grantee: &str,
+        actions: &[(dbear_core::PrivilegeAction, String)],
+        cx: &mut Context<'_, Self>,
+    ) {
+        if actions.is_empty() {
+            return;
+        }
+        let Some(grid) = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+        else {
+            return;
+        };
+        let connection = grid.read(cx).state.connection.clone();
+        let database = grid.read(cx).state.database.clone();
+        let Some(Loadable::Loaded(properties)) = self.grid_table_properties.get(&grid_id) else {
+            return;
+        };
+        let (schema, table) = (properties.schema.clone(), properties.name.clone());
+        self.begin_busy(t!("grid.props.applying_privileges").to_string(), cx);
+        let grantee = grantee.to_string();
+        let actions = actions.to_vec();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn({
+                    let connection = connection.clone();
+                    let database = database.clone();
+                    let grantee = grantee.clone();
+                    async move {
+                        // The engine-facing slice borrows the owned actions, so the borrow lives
+                        // inside this future only.
+                        let actions: Vec<(dbear_core::PrivilegeAction, &str)> = actions
+                            .iter()
+                            .map(|(action, privilege)| (*action, privilege.as_str()))
+                            .collect();
+                        connection
+                            .apply_table_privileges(&database, &schema, &table, &grantee, &actions)
+                            .await
+                    }
+                })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(dbear_core::Error::other(error)),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.end_busy(cx);
+                match result {
+                    Ok(()) => {
+                        // Reload the document so every page (and the bold role markers) refresh.
+                        this.grid_table_properties.remove(&grid_id);
+                        this.grid_ddl.remove(&grid_id);
+                    }
+                    Err(error) => {
+                        this.error_dialog = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Fetch the table's `CREATE` statement once for the DDL page.

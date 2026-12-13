@@ -42,9 +42,9 @@ pub use model::{
 pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};
 pub use portable::{LogicalType, map_schema, map_table_name};
 pub use properties::{
-    PropertyColumn, PropertyConstraint, PropertyDependency, PropertyForeignKey, PropertyIndex,
-    PropertyIndexColumn, PropertyPartition, PropertyPolicy, PropertyRule, PropertyTrigger,
-    TablePrivilege, TableProperties, TableStatistics,
+    PrivilegeAction, PropertyColumn, PropertyConstraint, PropertyDependency, PropertyForeignKey,
+    PropertyIndex, PropertyIndexColumn, PropertyPartition, PropertyPolicy, PropertyRule,
+    PropertyTrigger, TablePrivilege, TableProperties, TablePropertyChanges, TableStatistics,
 };
 pub use registry::{BuiltinDriverSource, DriverRegistry, DriverSource};
 pub use routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};

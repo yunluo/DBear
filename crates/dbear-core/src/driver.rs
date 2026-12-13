@@ -11,7 +11,7 @@ use crate::model::{
     DatabaseInfo, DatabaseOptions, DriverId, FilterNode, ObjectCreate, ObjectDump, ObjectNamespace,
     PageRequest, QueryResult, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema, TableStatus,
 };
-use crate::properties::TableProperties;
+use crate::properties::{PrivilegeAction, TableProperties, TablePropertyChanges};
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
 use crate::user::{
     AccountKind, ObjectPrivilegeRow, PrivilegeCatalog, ServerSecurableGrant, UserAccount,
@@ -743,6 +743,37 @@ pub trait Connection: Send + Sync {
         let schema = self.table_schema(database, table).await?;
         let status = self.table_status(database, table).await.ok();
         Ok(TableProperties::from_schema(table, schema, status))
+    }
+
+    /// Apply the 属性 header form's edits (rename, comment, tablespace, owner, row-level
+    /// security). `changes` holds only the fields the user touched. Engines whose tables cannot
+    /// be altered this way keep this default; the app then renders the form read-only.
+    async fn save_table_properties(
+        &self,
+        _database: &str,
+        _schema: &str,
+        _table: &str,
+        _changes: &TablePropertyChanges,
+    ) -> Result<()> {
+        Err(Error::Query(
+            "This engine cannot edit table properties from the 属性 editor.".into(),
+        ))
+    }
+
+    /// Grant or revoke privileges on a table (the 权限 page's checkboxes and 全部授权/全部撤销).
+    /// Each entry is one `(action, privilege)` pair for `grantee`; the engine turns them into its
+    /// own `GRANT`/`REVOKE` statements. Engines without a grant model keep this default.
+    async fn apply_table_privileges(
+        &self,
+        _database: &str,
+        _schema: &str,
+        _table: &str,
+        _grantee: &str,
+        _actions: &[(PrivilegeAction, &str)],
+    ) -> Result<()> {
+        Err(Error::Query(
+            "This engine cannot grant or revoke privileges from the 权限 page.".into(),
+        ))
     }
 
     /// Build the DDL script that turns `original` into `modified`. When `original` is `None`

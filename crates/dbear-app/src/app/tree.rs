@@ -46,6 +46,23 @@ impl AppView {
         })
     }
 
+    /// The `(connection, database)` tree indexes of an active pair, matched by identity and name.
+    /// Lets the 属性 editor (which holds only the shared handles) refresh the tree's table list
+    /// after it renamed a table.
+    pub(super) fn tree_location_of(
+        &self,
+        connection: &Arc<dyn Connection>,
+        database: &str,
+    ) -> Option<(usize, usize)> {
+        let connection_index = self.connection_index_of(connection)?;
+        let databases = match &self.connections.get(connection_index)?.databases {
+            Loadable::Loaded(databases) => databases,
+            _ => return None,
+        };
+        let database_index = databases.iter().position(|db| db.name == database)?;
+        Some((connection_index, database_index))
+    }
+
     /// Set the connection tree's search text. The tree filters what is already loaded — its
     /// connections, databases, schemas and tables (a table matches its bare name,
     /// `schema.table` and `database.schema.table`) — and never issues a catalog query of its own:

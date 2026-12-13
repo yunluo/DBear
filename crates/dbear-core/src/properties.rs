@@ -172,6 +172,27 @@ pub struct TablePrivilege {
     pub hierarchy: bool,
 }
 
+/// One 权限-page action: grant or revoke one privilege type for one grantee.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivilegeAction {
+    Grant,
+    Revoke,
+}
+
+/// The 属性 header form's editable fields, staged by the editor and applied with
+/// [`Connection::save_table_properties`](crate::Connection::save_table_properties). `None`
+/// fields are unchanged; `Some("")` resets description/tablespace to the server's default
+/// (no comment / the database's default tablespace).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TablePropertyChanges {
+    /// A rename target (the table's bare name, without its schema).
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub tablespace: Option<String>,
+    pub owner: Option<String>,
+    pub row_level_security: Option<bool>,
+}
+
 /// Every table property page's data, in DBeaver's page order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableProperties {
@@ -185,6 +206,10 @@ pub struct TableProperties {
     pub partition_key: String,
     pub object_id: String,
     pub extra_options: String,
+    /// The privilege types the engine can grant on this object; the 权限 page lists one
+    /// checkbox row per entry. Empty when the engine has no grant model (the page then falls
+    /// back to a read-only grant list).
+    pub privilege_types: Vec<String>,
     pub columns: Vec<PropertyColumn>,
     pub constraints: Vec<PropertyConstraint>,
     pub foreign_keys: Vec<PropertyForeignKey>,
@@ -391,6 +416,7 @@ impl TableProperties {
             partition_key: schema.partitioning.clone(),
             object_id: String::new(),
             extra_options: extra_options.join(", "),
+            privilege_types: Vec::new(),
             columns,
             constraints,
             foreign_keys,

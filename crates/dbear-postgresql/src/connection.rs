@@ -1088,6 +1088,28 @@ impl Connection for PostgresConnection {
         crate::properties::table_properties(self, database, table).await
     }
 
+    async fn save_table_properties(
+        &self,
+        database: &str,
+        schema: &str,
+        table: &str,
+        changes: &dbear_core::TablePropertyChanges,
+    ) -> Result<()> {
+        crate::properties::save_table_properties(self, database, schema, table, changes).await
+    }
+
+    async fn apply_table_privileges(
+        &self,
+        database: &str,
+        schema: &str,
+        table: &str,
+        grantee: &str,
+        actions: &[(dbear_core::PrivilegeAction, &str)],
+    ) -> Result<()> {
+        crate::properties::apply_table_privileges(self, database, schema, table, grantee, actions)
+            .await
+    }
+
     fn table_schema_sql(
         &self,
         database: &str,

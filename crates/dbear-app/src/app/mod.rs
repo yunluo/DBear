@@ -208,6 +208,65 @@ pub(super) enum GridPropsPage {
     Virtual,
 }
 
+/// The 属性 header form's editable draft (PostgreSQL, like DBeaver's top form): the four text
+/// inputs, the staged row-level-security switch and the server values they diff against.
+/// Recreated (or re-synced) whenever the property document reloads.
+pub(super) struct PropsHeaderForm {
+    pub(super) name: Entity<TextInput>,
+    pub(super) description: Entity<TextInput>,
+    pub(super) tablespace: Entity<TextInput>,
+    pub(super) owner: Entity<TextInput>,
+    pub(super) row_level_security: bool,
+    /// The server's current values — the draft's dirty baseline and the 重置 target.
+    pub(super) baseline: PropsHeaderBaseline,
+    /// Set while a save is in flight, so a double click cannot start a second one.
+    pub(super) saving: bool,
+}
+
+/// The server's current header values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PropsHeaderBaseline {
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) tablespace: String,
+    pub(super) owner: String,
+    pub(super) row_level_security: bool,
+}
+
+impl PropsHeaderForm {
+    /// The field's current text. `None` until the input's inner state first renders (the frame the
+    /// form is created reads it before that), where the server's value is the honest answer — an
+    /// unseen field cannot be dirty.
+    fn field_text(input: &Entity<TextInput>, fallback: &str, cx: &App) -> String {
+        input
+            .read(cx)
+            .current_text(cx)
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Whether any staged field differs from the server (the 保存/重置 buttons show on dirty).
+    pub(super) fn is_dirty(&self, cx: &App) -> bool {
+        Self::field_text(&self.name, &self.baseline.name, cx) != self.baseline.name
+            || Self::field_text(&self.description, &self.baseline.description, cx)
+                != self.baseline.description
+            || Self::field_text(&self.tablespace, &self.baseline.tablespace, cx)
+                != self.baseline.tablespace
+            || Self::field_text(&self.owner, &self.baseline.owner, cx) != self.baseline.owner
+            || self.row_level_security != self.baseline.row_level_security
+    }
+
+    /// The staged values, falling back to the server's for fields the user has not touched.
+    pub(super) fn staged(&self, cx: &App) -> PropsHeaderBaseline {
+        PropsHeaderBaseline {
+            name: Self::field_text(&self.name, &self.baseline.name, cx),
+            description: Self::field_text(&self.description, &self.baseline.description, cx),
+            tablespace: Self::field_text(&self.tablespace, &self.baseline.tablespace, cx),
+            owner: Self::field_text(&self.owner, &self.baseline.owner, cx),
+            row_level_security: self.row_level_security,
+        }
+    }
+}
+
 /// The keymap's marker for a workspace-wide command: bound with no key context, so it fires
 /// whatever has focus (or nothing), and handled at app level (`AppView::new`).
 const WORKSPACE_CONTEXT: &str = "Workspace";
@@ -2598,6 +2657,12 @@ pub struct AppView {
     /// The 属性 editor's active page and the lazily-loaded table properties behind it.
     grid_props_pages: std::collections::HashMap<u64, GridPropsPage>,
     grid_table_properties: std::collections::HashMap<u64, Loadable<dbear_core::TableProperties>>,
+    /// The 属性 header form's editable drafts (PostgreSQL only), keyed by grid id.
+    grid_props_header: std::collections::HashMap<u64, PropsHeaderForm>,
+    /// The 权限 page's role list (PostgreSQL only): every server role plus PUBLIC.
+    grid_props_roles: std::collections::HashMap<u64, Loadable<Vec<String>>>,
+    /// The 权限 page's selected role, per grid; `None` until the user picks one.
+    grid_props_role: std::collections::HashMap<u64, Option<String>>,
     connections: Vec<ConnectionNode>,
     grids: Vec<Entity<GridView>>,
     designs: Vec<Entity<design::TableDesignView>>,
@@ -3707,6 +3772,9 @@ impl AppView {
             grid_ddl: std::collections::HashMap::new(),
             grid_props_pages: std::collections::HashMap::new(),
             grid_table_properties: std::collections::HashMap::new(),
+            grid_props_header: std::collections::HashMap::new(),
+            grid_props_roles: std::collections::HashMap::new(),
+            grid_props_role: std::collections::HashMap::new(),
             connections,
             grids: Vec::new(),
             designs: Vec::new(),
@@ -5316,6 +5384,16 @@ impl AppView {
         let theme = self.theme;
         if let Some(inputs) = self.form_inputs.as_ref() {
             for input in &inputs.fields {
+                input.update(cx, |input, cx| input.set_theme(theme, cx));
+            }
+        }
+        for form in self.grid_props_header.values() {
+            for input in [
+                &form.name,
+                &form.description,
+                &form.tablespace,
+                &form.owner,
+            ] {
                 input.update(cx, |input, cx| input.set_theme(theme, cx));
             }
         }

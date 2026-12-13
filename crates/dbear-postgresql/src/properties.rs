@@ -3,9 +3,9 @@
 //! triggers, rules, row-level-security policies, statistics and grants.
 
 use dbear_core::properties::{
-    PropertyColumn, PropertyConstraint, PropertyDependency, PropertyForeignKey, PropertyIndex,
-    PropertyIndexColumn, PropertyPartition, PropertyPolicy, PropertyRule, PropertyTrigger,
-    TablePrivilege, TableProperties, TableStatistics,
+    PrivilegeAction, PropertyColumn, PropertyConstraint, PropertyDependency, PropertyForeignKey,
+    PropertyIndex, PropertyIndexColumn, PropertyPartition, PropertyPolicy, PropertyRule,
+    PropertyTrigger, TablePrivilege, TableProperties, TablePropertyChanges, TableStatistics,
 };
 use dbear_core::{Error, Result};
 use sqlx::{AssertSqlSafe, Row};
@@ -98,6 +98,7 @@ pub(crate) async fn table_properties(
         partition_key: header.partition_key,
         object_id: header.oid.to_string(),
         extra_options: header.extra_options,
+        privilege_types: TABLE_PRIVILEGE_TYPES.iter().map(|name| (*name).to_string()).collect(),
         columns,
         constraints,
         foreign_keys,
@@ -652,6 +653,163 @@ async fn load_privileges(
         .collect())
 }
 
+/// The privilege types PostgreSQL can grant on a table (the `GRANT` set for relations), in the
+/// order DBeaver lists them.
+pub(crate) const TABLE_PRIVILEGE_TYPES: [&str; 7] = [
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+    "REFERENCES",
+    "TRIGGER",
+];
+
+/// The statements the header form's save runs, in execution order: comment, owner, tablespace and
+/// row-level security first (they address the table's current name), a rename last. An empty
+/// description becomes `IS NULL`; an empty tablespace resets to `pg_default`.
+fn table_property_statements(
+    schema: &str,
+    table: &str,
+    changes: &TablePropertyChanges,
+) -> Vec<String> {
+    let qualified = crate::helpers::qualify(schema, table);
+    let mut statements = Vec::new();
+    if let Some(description) = &changes.description {
+        let literal = if description.is_empty() {
+            "NULL".to_string()
+        } else {
+            crate::helpers::quote_literal(description)
+        };
+        statements.push(format!("COMMENT ON TABLE {qualified} IS {literal}"));
+    }
+    if let Some(owner) = changes.owner.as_deref().filter(|owner| !owner.is_empty()) {
+        statements.push(format!(
+            "ALTER TABLE {qualified} OWNER TO {}",
+            crate::helpers::quote_identifier(owner)
+        ));
+    }
+    if let Some(tablespace) = &changes.tablespace {
+        let target = if tablespace.is_empty() {
+            "pg_default"
+        } else {
+            tablespace.as_str()
+        };
+        statements.push(format!(
+            "ALTER TABLE {qualified} SET TABLESPACE {}",
+            crate::helpers::quote_identifier(target)
+        ));
+    }
+    if let Some(row_level_security) = changes.row_level_security {
+        statements.push(format!(
+            "ALTER TABLE {qualified} {} ROW LEVEL SECURITY",
+            if row_level_security {
+                "ENABLE"
+            } else {
+                "DISABLE"
+            }
+        ));
+    }
+    if let Some(name) = changes
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty() && *name != table)
+    {
+        statements.push(format!(
+            "ALTER TABLE {qualified} RENAME TO {}",
+            crate::helpers::quote_identifier(name)
+        ));
+    }
+    statements
+}
+
+/// The `GRANT`/`REVOKE` statements one 权限-page gesture runs: one batched statement per action
+/// kind, like DBeaver's save. Revoking a privilege also drops its `GRANT OPTION`, which is the
+/// statement's own semantics.
+fn privilege_statements(
+    schema: &str,
+    table: &str,
+    grantee: &str,
+    actions: &[(PrivilegeAction, &str)],
+) -> Vec<String> {
+    if actions.is_empty() {
+        return Vec::new();
+    }
+    let qualified = crate::helpers::qualify(schema, table);
+    let target = crate::helpers::quote_identifier(grantee);
+    let mut granted = Vec::new();
+    let mut revoked = Vec::new();
+    for (action, privilege) in actions {
+        match action {
+            PrivilegeAction::Grant => granted.push(*privilege),
+            PrivilegeAction::Revoke => revoked.push(*privilege),
+        }
+    }
+    let mut statements = Vec::new();
+    if !granted.is_empty() {
+        statements.push(format!(
+            "GRANT {} ON TABLE {qualified} TO {target}",
+            granted.join(", ")
+        ));
+    }
+    if !revoked.is_empty() {
+        statements.push(format!(
+            "REVOKE {} ON TABLE {qualified} FROM {target}",
+            revoked.join(", ")
+        ));
+    }
+    statements
+}
+
+/// Apply the 属性 header form's edits. Statements run one by one and the first failure surfaces
+/// (earlier statements stay applied — the same semantics as DBeaver's save).
+pub(crate) async fn save_table_properties(
+    connection: &PostgresConnection,
+    database: &str,
+    schema: &str,
+    table: &str,
+    changes: &TablePropertyChanges,
+) -> Result<()> {
+    let statements = table_property_statements(schema, table, changes);
+    if statements.is_empty() {
+        return Ok(());
+    }
+    run_statements(connection, database, &statements).await
+}
+
+/// Grant/revoke the 权限 page's checked privileges for one role.
+pub(crate) async fn apply_table_privileges(
+    connection: &PostgresConnection,
+    database: &str,
+    schema: &str,
+    table: &str,
+    grantee: &str,
+    actions: &[(PrivilegeAction, &str)],
+) -> Result<()> {
+    let statements = privilege_statements(schema, table, grantee, actions);
+    if statements.is_empty() {
+        return Ok(());
+    }
+    run_statements(connection, database, &statements).await
+}
+
+/// Run the statements one by one over the database's pool, via the text protocol (DDL and
+/// `GRANT` need no server-side preparation).
+async fn run_statements(
+    connection: &PostgresConnection,
+    database: &str,
+    statements: &[String],
+) -> Result<()> {
+    let pool = connection.pool_for(database).await?;
+    for statement in statements {
+        sqlx::raw_sql(AssertSqlSafe(statement.clone()))
+            .execute(&pool)
+            .await
+            .map_err(map_query_error)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,5 +830,54 @@ mod tests {
             ),
             ""
         );
+    }
+
+    #[test]
+    fn header_edits_run_before_the_rename_and_quote_their_targets() {
+        let changes = TablePropertyChanges {
+            name: Some("orders2".into()),
+            description: Some("客户订单".into()),
+            tablespace: Some(String::new()),
+            owner: Some("app_role".into()),
+            row_level_security: Some(true),
+        };
+        assert_eq!(
+            table_property_statements("public", "orders", &changes),
+            vec![
+                "COMMENT ON TABLE \"public\".\"orders\" IS '客户订单'",
+                "ALTER TABLE \"public\".\"orders\" OWNER TO \"app_role\"",
+                "ALTER TABLE \"public\".\"orders\" SET TABLESPACE \"pg_default\"",
+                "ALTER TABLE \"public\".\"orders\" ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE \"public\".\"orders\" RENAME TO \"orders2\"",
+            ]
+        );
+        // An empty description clears the comment; a same-name or empty rename is skipped.
+        let changes = TablePropertyChanges {
+            description: Some(String::new()),
+            name: Some("orders".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            table_property_statements("public", "orders", &changes),
+            vec!["COMMENT ON TABLE \"public\".\"orders\" IS NULL"]
+        );
+        assert!(table_property_statements("public", "orders", &Default::default()).is_empty());
+    }
+
+    #[test]
+    fn privilege_edits_batch_into_one_statement_per_action() {
+        let actions = [
+            (PrivilegeAction::Grant, "SELECT"),
+            (PrivilegeAction::Grant, "INSERT"),
+            (PrivilegeAction::Revoke, "DELETE"),
+        ];
+        assert_eq!(
+            privilege_statements("public", "orders", "app_role", &actions),
+            vec![
+                "GRANT SELECT, INSERT ON TABLE \"public\".\"orders\" TO \"app_role\"",
+                "REVOKE DELETE ON TABLE \"public\".\"orders\" FROM \"app_role\"",
+            ]
+        );
+        assert!(privilege_statements("public", "orders", "app_role", &[]).is_empty());
     }
 }
