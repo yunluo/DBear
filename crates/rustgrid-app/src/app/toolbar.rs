@@ -440,20 +440,17 @@ impl AppView {
             theme.text_muted
         };
 
+        // DBeaver-style toolbar button: a slim horizontal icon+label strip, not Navicat's tall
+        // icon-over-text tile.
         div()
             .id(id.into())
             .flex()
-            .flex_col()
+            .flex_row()
             .items_center()
-            .justify_center()
             .gap_1()
-            // A minimum width keeps the short (mostly 2-character) labels on a common grid, but the
-            // button grows past it for longer localized labels (e.g. "New Connection") so the text
-            // never wraps onto a second line.
-            .min_w(px(62.0))
-            .px_2()
+            .px_1p5()
             .flex_none()
-            .h(px(52.0))
+            .h(px(26.0))
             .rounded_sm()
             .when(enabled, |style| style.cursor_pointer())
             .text_color(rgb(text_color))
@@ -463,31 +460,24 @@ impl AppView {
             })
             .when(enabled, |this| this.on_click(on_click))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_0p5()
-                    .child(
-                        svg()
-                            .path(icon)
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .flex_none()
-                            .text_color(rgb(text_color)),
-                    )
-                    .when(caret, move |row| {
-                        row.child(
-                            svg()
-                                .path("icons/chevron-down.svg")
-                                .w(px(11.0))
-                                .h(px(11.0))
-                                .flex_none()
-                                .text_color(rgb(text_color)),
-                        )
-                    }),
+                svg()
+                    .path(icon)
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_none()
+                    .text_color(rgb(text_color)),
             )
-            .child(div().text_size(px(11.0)).whitespace_nowrap().child(label))
+            .child(div().text_size(px(12.0)).whitespace_nowrap().child(label))
+            .when(caret, move |row| {
+                row.child(
+                    svg()
+                        .path("icons/chevron-down.svg")
+                        .w(px(11.0))
+                        .h(px(11.0))
+                        .flex_none()
+                        .text_color(rgb(text_color)),
+                )
+            })
     }
 
     /// The `(connection_index, database_index)` implied by the connection tree's current
