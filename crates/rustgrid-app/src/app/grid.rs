@@ -1319,31 +1319,37 @@ impl GridView {
         }
     }
 
-    /// The grid header's sort badge. Header sorting is single-column: clicking a column toggles
-    /// its direction and drops every other criterion (the panel keeps just this one).
+    /// The grid header's sort badge, following DBeaver's `toggleSortOrder`: a column not in the
+    /// `ORDER BY` is appended as the last ascending key, an ascending rule flips to descending,
+    /// and a descending rule is dropped — so the third click on one column clears it again.
+    /// Other columns keep their positions, which is what makes the header and the sort panel's
+    /// multi-key list agree.
     pub(super) fn toggle_column_sort(&mut self, column: String, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some() {
             return;
         }
-        let descending = self
-            .state
-            .sort_rules
+        let mut rules = self.state.sort_rules.clone();
+        match rules
             .iter()
-            .find(|rule| rule.column == column)
-            .map(|rule| !rule.descending)
-            .unwrap_or(false);
-        let mut rule = SortRule::new(column);
-        rule.descending = descending;
-        if self.guard_pending(
-            GridNav::HeaderSort {
-                column: rule.column.clone(),
-                descending,
-            },
-            cx,
-        ) {
+            .position(|rule| rule.enabled && rule.column == column)
+        {
+            None => {
+                let mut rule = SortRule::new(column);
+                rule.descending = false;
+                rules.push(rule);
+            }
+            Some(index) => {
+                if !rules[index].descending {
+                    rules[index].descending = true;
+                } else {
+                    rules.remove(index);
+                }
+            }
+        }
+        if self.guard_pending(GridNav::HeaderSort(rules.clone()), cx) {
             return;
         }
-        self.state.sort_rules = vec![rule];
+        self.state.sort_rules = rules;
         if self.state.sort_open {
             self.state.sort_draft = self.state.sort_rules.clone();
         }
@@ -2492,7 +2498,7 @@ impl GridView {
 
     /// If there are pending edits, ask the app to confirm before `nav` discards them. Returns
     /// `true` when the action was deferred (and must not run now).
-    fn guard_pending(&mut self, nav: GridNav, cx: &mut Context<'_, Self>) -> bool {
+    pub(super) fn guard_pending(&mut self, nav: GridNav, cx: &mut Context<'_, Self>) -> bool {
         if !self.has_pending_edits() {
             return false;
         }
@@ -2519,13 +2525,17 @@ impl GridView {
                 self.load_page(cx);
             }
             GridNav::Sort => self.sort_apply_now(cx),
-            GridNav::HeaderSort { column, descending } => {
-                let mut rule = SortRule::new(column);
-                rule.descending = descending;
-                self.state.sort_rules = vec![rule];
+            GridNav::HeaderSort(rules) => {
+                self.state.sort_rules = rules;
                 if self.state.sort_open {
                     self.state.sort_draft = self.state.sort_rules.clone();
                 }
+                self.state.page_index = 0;
+                self.sync_page_input(cx);
+                self.load_page(cx);
+            }
+            GridNav::ValueFilter(nodes) => {
+                self.state.filters = nodes;
                 self.state.page_index = 0;
                 self.sync_page_input(cx);
                 self.load_page(cx);

@@ -2068,6 +2068,20 @@ struct GridView {
     field_filter_drag: Option<FieldFilterDrag>,
     /// Where the 字段筛选 trigger sits (window space), so its popup can be anchored under it.
     field_filter_anchor: Rc<RefCell<Point<Pixels>>>,
+
+    /// The header funnel's 值清单 popup: open, its column (name plus display index for the
+    /// re-click close), the distinct values it lists (first-seen order; a checkbox change rewrites
+    /// the column's `IN` condition right away) and the search text over that list.
+    value_filter_open: bool,
+    value_filter_column: String,
+    value_filter_column_index: Option<usize>,
+    value_list_all: Vec<String>,
+    /// The checked draft of the popup (`确定` installs it as the column's `IN` list).
+    value_filter_checked: std::collections::BTreeSet<String>,
+    value_filter_search: String,
+    value_filter_search_input: Entity<TextInput>,
+    /// Focus the popup's search field on the next frame, once it is on screen.
+    value_filter_focus_pending: bool,
     /// The grid pane's own window-space bounds, so the popup can be clamped inside it.
     grid_pane_bounds: Rc<RefCell<Bounds<Pixels>>>,
 
@@ -2387,11 +2401,12 @@ enum GridNav {
     Last,
     Page(u64),
     Sort,
-    /// A header-column sort toggle (not expressed through the sort draft).
-    HeaderSort {
-        column: String,
-        descending: bool,
-    },
+    /// A header-column sort toggle (not expressed through the sort draft): the full new rule
+    /// set — an appended key, a flipped direction, or one rule fewer.
+    HeaderSort(Vec<SortRule>),
+    /// The full filter tree the header funnel's 值清单 popup installs once pending edits are
+    /// discarded.
+    ValueFilter(Vec<FilterNode>),
     Filter,
     Refresh,
     /// The page size to apply once the user confirms discarding pending edits.
@@ -2535,6 +2550,19 @@ const FIELD_FILTER_LIST_MAX_HEIGHT: f32 = 620.0;
 /// out of the pane height when sizing the field list. The footer may wrap onto several lines in a
 /// long locale (Russian), so the reserve covers a two-line footer plus a separate 取消/确定 row.
 const FIELD_FILTER_CHROME_HEIGHT: f32 = 156.0;
+/// The deferred paint priority of the 值清单 popup and its click-away backdrop (the header
+/// funnel's filter panel). It sits with the other popups above the grid body.
+const VALUE_FILTER_BACKDROP_PRIORITY: usize = 98;
+const VALUE_FILTER_POPUP_PRIORITY: usize = 99;
+/// The width of the 值清单 popup panel.
+const VALUE_FILTER_POPUP_WIDTH: f32 = 252.0;
+/// The height of one row of the 值清单 popup's value list.
+const VALUE_FILTER_ROW_HEIGHT: f32 = 24.0;
+/// The tallest the 值清单 popup's value list grows before it scrolls.
+const VALUE_FILTER_LIST_MAX_HEIGHT: f32 = 420.0;
+/// The popup's fixed chrome (header, search box, footer and the borders between them), reserved
+/// out of the pane height when sizing the value list.
+const VALUE_FILTER_CHROME_HEIGHT: f32 = 140.0;
 
 pub struct AppView {
     registry: Arc<DriverRegistry>,
@@ -3305,6 +3333,7 @@ mod grid_menu;
 mod grid_scroll;
 mod grid_toolbar;
 mod grid_value;
+mod grid_value_filter;
 mod grid_view;
 mod groups;
 mod history;

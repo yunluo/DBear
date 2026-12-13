@@ -812,6 +812,88 @@ impl GridView {
         cx.notify();
     }
 
+    /// Whether the cell holds a boolean value a single click can toggle (the header funnel and
+    /// the checkbox render only apply to `Bool` cells the engine handed over).
+    pub(super) fn is_bool_cell(&self, row: usize, col: usize) -> bool {
+        if !self.state.editable || col >= self.state.visible_columns {
+            return false;
+        }
+        let Some(GridRow::Data(data)) = self.row_at(row) else {
+            return false;
+        };
+        self.state
+            .rows
+            .get(data)
+            .and_then(|values| values.get(self.state.source_col(col)))
+            .is_some_and(|cell| matches!(cell, CellValue::Bool(_)))
+    }
+
+    /// Click a boolean cell: cycle its value true → false → NULL (when the column is nullable)
+    /// → true, like DBeaver's checkbox toggle. The change stages like an edit (undoable, saved by
+    /// leaving the row or with 保存), and auto-save writes it right away when enabled.
+    pub(super) fn toggle_bool_cell(&mut self, cell: (usize, usize), cx: &mut Context<'_, Self>) {
+        let (row, col) = cell;
+        if !self.state.editable || col >= self.state.visible_columns {
+            return;
+        }
+        let Some(GridRow::Data(data)) = self.row_at(row) else {
+            return;
+        };
+        let source = self.state.source_col(col);
+        let Some(cell_value) = self
+            .state
+            .rows
+            .get(data)
+            .and_then(|values| values.get(source))
+        else {
+            return;
+        };
+        let data_type = self
+            .state
+            .columns
+            .get(col)
+            .map(|column| column.data_type.to_lowercase())
+            .unwrap_or_default();
+        // Booleans bind as true/false (Postgres rejects 1/0 for `boolean`), bit-like columns as
+        // 1/0 (SQL Server's `bit` has no boolean literal in a parameter binding).
+        let on = if data_type.contains("bool") { "true" } else { "1" };
+        let off = if data_type.contains("bool") { "false" } else { "0" };
+        let nullable = self
+            .state
+            .columns
+            .get(col)
+            .map(|column| column.nullable)
+            .unwrap_or(false);
+        let desired = match cell_value {
+            CellValue::Bool(true) => Some(off.to_string()),
+            CellValue::Bool(false) if nullable => None,
+            CellValue::Bool(false) => Some(on.to_string()),
+            // NULL (and anything the engine handed over as text) steps to true first.
+            _ => Some(on.to_string()),
+        };
+        let previous = self.state.edits.get(&(row, col)).cloned();
+        let original = match &previous {
+            Some(value) => value.clone(),
+            None => match cell_value {
+                CellValue::Null => None,
+                cell => Some(cell.as_edit_string()),
+            },
+        };
+        if original == desired {
+            return;
+        }
+        self.state.redo.clear();
+        self.state.undo.push(vec![((row, col), previous)]);
+        if self.state.undo.len() > 256 {
+            self.state.undo.remove(0);
+        }
+        self.state.edits.insert((row, col), desired);
+        // DBeaver's checkbox writes through at once; without auto-save the staged edit follows the
+        // normal row-leave/保存 flow.
+        self.save_row_on_leave(None, cx);
+        cx.notify();
+    }
+
     pub(super) fn begin_edit(
         &mut self,
         cell: (usize, usize),

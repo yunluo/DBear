@@ -1,0 +1,577 @@
+//! The grid's 值清单 filter popup, opened from a header column's funnel button (DBeaver's column
+//! filter menu → distinct values). It lists the distinct values the grid currently holds for the
+//! column — plus whatever values an existing `IN` filter on the same column already keeps, so the
+//! user can un-check them — with a search box over the list. 确定 translates the checked values
+//! into a server-side `column IN (...)` condition (the engine quotes them, exactly like the filter
+//! builder's IN row); 清除过滤 drops that column's list conditions. The popup is transient chrome
+//! like the 字段筛选 panel: the grid keeps no popup state across a close.
+
+use super::*;
+
+/// The popup's search field. Built with the grid, like the 字段筛选 search box.
+pub(super) fn make_value_filter_search_input(
+    theme: Theme,
+    weak: WeakEntity<GridView>,
+    cx: &mut Context<'_, GridView>,
+) -> Entity<TextInput> {
+    let options = TextInputOptions {
+        placeholder: t!("grid.value_filter_search").to_string().into(),
+        icon: Some("icons/search.svg"),
+        clearable: true,
+        text_size: Some(12.0),
+        size: Some(gpui_kit::component::Size::XSmall),
+        ..Default::default()
+    };
+    let change = weak.clone();
+    let cancel = weak;
+    cx.new(move |cx| {
+        TextInput::new(theme, "", options, cx)
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = change.update(cx, |grid, cx| {
+                    grid.value_filter_search = text.to_string();
+                    cx.notify();
+                });
+            }))
+            .on_cancel(Rc::new(move |window, cx| {
+                // Escape closes the popup and hands the keyboard back to the grid.
+                let _ = cancel.update(cx, |grid, cx| {
+                    grid.close_value_filter(cx);
+                    window.focus(&grid.focus, cx);
+                });
+            }))
+    })
+}
+
+impl GridView {
+    /// Whether the column carries a list condition (`IN`/`NOT IN`), which colours its header
+    /// funnel and seeds the popup's checked state.
+    pub(super) fn column_in_list_values(&self, column: &str) -> Option<Vec<String>> {
+        fn walk(nodes: &[FilterNode], column: &str, out: &mut Vec<String>) {
+            for node in nodes {
+                match node {
+                    FilterNode::Condition(condition)
+                        if condition.enabled
+                            && condition.column == column
+                            && matches!(
+                                condition.operator,
+                                FilterOperator::InList | FilterOperator::NotInList
+                            ) =>
+                    {
+                        out.extend(condition.list_values());
+                    }
+                    FilterNode::Group(group) => walk(&group.children, column, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut values = Vec::new();
+        walk(&self.state.filters, column, &mut values);
+        if values.is_empty() {
+            None
+        } else {
+            Some(values)
+        }
+    }
+
+    /// Whether the column carries any list condition at all (the funnel's active colour).
+    pub(super) fn column_has_list_filter(&self, column: &str) -> bool {
+        self.column_in_list_values(column).is_some()
+    }
+
+    /// Open the popup on a column (or close it when the same column's funnel is clicked again).
+    /// The list is rebuilt from the grid's current rows plus the column's existing filter values,
+    /// and the checked draft starts from that filter (so it can be edited, not just re-applied).
+    pub(super) fn toggle_value_filter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if self.value_filter_open && self.value_filter_column_index == Some(index) {
+            self.close_value_filter(cx);
+            return;
+        }
+        let Some(column) = self.state.columns.get(index) else {
+            return;
+        };
+        let name = column.name.clone();
+        let source = self.state.source_col(index);
+        // Distinct display values of the column across the rows the grid holds, in first-seen
+        // order. NULL renders as the same placeholder the cells use, so it filters like a value.
+        let mut seen: Vec<String> = Vec::new();
+        for row in self.state.rows.iter() {
+            if let Some(cell) = row.get(source) {
+                let text = cell.as_display().to_string();
+                if !seen.contains(&text) {
+                    seen.push(text);
+                }
+            }
+        }
+        // Values an existing IN filter keeps but the current page no longer shows: listing them
+        // is how the user can un-check them.
+        let existing = self.column_in_list_values(&name).unwrap_or_default();
+        for value in existing {
+            if !seen.contains(&value) {
+                seen.push(value);
+            }
+        }
+        self.value_list_all = seen;
+        self.value_filter_checked = self
+            .column_in_list_values(&name)
+            .map(|values| values.into_iter().collect())
+            .unwrap_or_default();
+        self.value_filter_column = name;
+        self.value_filter_column_index = Some(index);
+        self.value_filter_search.clear();
+        let input = self.value_filter_search_input.clone();
+        input.update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.value_filter_open = true;
+        self.value_filter_focus_pending = true;
+        cx.notify();
+    }
+
+    /// Dismiss the popup (取消 / Escape / a click outside), discarding the checked draft.
+    pub(super) fn close_value_filter(&mut self, cx: &mut Context<'_, Self>) {
+        self.value_filter_open = false;
+        self.value_filter_focus_pending = false;
+        self.value_filter_column_index = None;
+        self.value_filter_checked.clear();
+        cx.notify();
+    }
+
+    /// The values the list shows with the search text applied.
+    pub(super) fn value_filter_visible(&self) -> Vec<&String> {
+        let needle = self.value_filter_search.trim().to_lowercase();
+        self.value_list_all
+            .iter()
+            .filter(|value| needle.is_empty() || value.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    /// Toggle one value's checkbox (its row was clicked).
+    pub(super) fn value_filter_toggle(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        if !self.value_filter_checked.remove(&value) {
+            self.value_filter_checked.insert(value);
+        }
+        cx.notify();
+    }
+
+    /// Check every value the popup shows.
+    pub(super) fn value_filter_select_visible(&mut self, cx: &mut Context<'_, Self>) {
+        let visible = self
+            .value_filter_visible()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for value in visible {
+            self.value_filter_checked.insert(value);
+        }
+        cx.notify();
+    }
+
+    /// Uncheck every value the popup shows.
+    pub(super) fn value_filter_deselect_visible(&mut self, cx: &mut Context<'_, Self>) {
+        let visible = self
+            .value_filter_visible()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for value in visible {
+            self.value_filter_checked.remove(&value);
+        }
+        cx.notify();
+    }
+
+    /// 确定: install the checked draft as the column's `IN` condition and reload.
+    pub(super) fn value_filter_apply(&mut self, cx: &mut Context<'_, Self>) {
+        let values = self
+            .value_filter_checked
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let column = self.value_filter_column.clone();
+        self.apply_column_list_values(&column, values, cx);
+        self.close_value_filter(cx);
+    }
+
+    /// 清除过滤: drop every list condition on the column and reload.
+    pub(super) fn value_filter_clear(&mut self, cx: &mut Context<'_, Self>) {
+        let column = self.value_filter_column.clone();
+        self.apply_column_list_values(&column, Vec::new(), cx);
+        self.close_value_filter(cx);
+    }
+
+    /// Rewrite the column's `IN` list (the popup's 确定 / 清除过滤) and reload the page. The
+    /// condition joins its siblings with `AND`, like the filter builder's rows do.
+    fn apply_column_list_values(
+        &mut self,
+        column: &str,
+        values: Vec<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut nodes = remove_column_list_conditions(&self.state.filters, column);
+        if !values.is_empty() {
+            let mut condition = FilterCondition::new(column.to_string());
+            condition.operator = FilterOperator::InList;
+            condition.value = values.join(", ");
+            condition.enabled = true;
+            nodes.push(FilterNode::Condition(condition));
+        }
+        if nodes == self.state.filters {
+            return;
+        }
+        if self.guard_pending(GridNav::ValueFilter(nodes.clone()), cx) {
+            return;
+        }
+        self.state.filters = nodes;
+        self.state.page_index = 0;
+        self.sync_page_input(cx);
+        self.load_page(cx);
+    }
+
+    /// The value-list popup itself: an anchored, non-modal panel under the header row.
+    pub(super) fn render_value_filter_backdrop(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        deferred(
+            div()
+                .id("value-filter-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.close_value_filter(cx);
+                    }),
+                ),
+        )
+        .with_priority(VALUE_FILTER_BACKDROP_PRIORITY)
+        .into_any_element()
+    }
+
+    pub(super) fn render_value_filter_popup(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let pane = *self.grid_pane_bounds.borrow();
+        let width = VALUE_FILTER_POPUP_WIDTH;
+        // The popup opens under the header row, from the pane's left edge (the column's own
+        // anchor is not tracked; a stable position keeps the interaction predictable).
+        let left = 8.0;
+        let _ = pane;
+        // Under the header row (whose height varies with the 数据 options), which itself sits
+        // under the toolbar.
+        let top = GRID_TOOLBAR_HEIGHT + self.header_height(cx) + 2.0;
+        let list_max_height = (f32::from(pane.size.height) - top - VALUE_FILTER_CHROME_HEIGHT)
+            .clamp(120.0, VALUE_FILTER_LIST_MAX_HEIGHT);
+
+        let column = self.value_filter_column.clone();
+        let weak = self.self_weak.clone();
+        let checked_draft = self.value_filter_checked.clone();
+        let mut rows = 0usize;
+        let mut list = div()
+            .id("value-filter-list")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .max_h(px(list_max_height))
+            .overflow_y_scroll();
+        for value in self.value_filter_visible() {
+            rows += 1;
+            let checked = checked_draft.contains(value);
+            let row_value = value.clone();
+            let toggle_value = value.clone();
+            let toggle_weak = weak.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "value-filter-row-{row_value}"
+                    )))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .h(px(VALUE_FILTER_ROW_HEIGHT))
+                    .px_2()
+                    .flex_none()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .on_click(move |_event, _window, cx| {
+                        let _ = toggle_weak.update(cx, |grid, cx| {
+                            grid.value_filter_toggle(toggle_value.clone(), cx);
+                        });
+                    })
+                    .child(checkbox_box(checked, theme))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.text))
+                            .child(row_value),
+                    ),
+            );
+        }
+        if rows == 0 {
+            list = list.child(
+                div()
+                    .h(px(VALUE_FILTER_ROW_HEIGHT))
+                    .px_2()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.value_filter_empty").to_string()),
+            );
+        }
+
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .h(px(24.0))
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w(px(0.0))
+                    .child(
+                        svg()
+                            .path("icons/filter.svg")
+                            .w(px(11.0))
+                            .h(px(11.0))
+                            .flex_none()
+                            .text_color(rgb(theme.primary)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.text))
+                            .child(column.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("value-filter-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.close_value_filter(cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/close.svg")
+                            .w(px(10.0))
+                            .h(px(10.0))
+                            .text_color(rgb(theme.text_muted)),
+                    ),
+            );
+
+        let footer = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(self.value_filter_action(
+                        "value-filter-check-all",
+                        t!("grid.value_filter_check_all").to_string(),
+                        cx.listener(|this, _event, _window, cx| {
+                            this.value_filter_select_visible(cx);
+                        }),
+                    ))
+                    .child(self.value_filter_action(
+                        "value-filter-uncheck-all",
+                        t!("grid.value_filter_uncheck_all").to_string(),
+                        cx.listener(|this, _event, _window, cx| {
+                            this.value_filter_deselect_visible(cx);
+                        }),
+                    ))
+                    .child(self.value_filter_action(
+                        "value-filter-clear",
+                        t!("grid.value_filter_clear").to_string(),
+                        cx.listener(|this, _event, _window, cx| {
+                            this.value_filter_clear(cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .items_center()
+                    .justify_end()
+                    .gap_1()
+                    .child(ui::popup_button(
+                        "value-filter-cancel",
+                        t!("form.cancel").to_string(),
+                        false,
+                        theme,
+                        cx.listener(|this, _event, _window, cx| this.close_value_filter(cx)),
+                    ))
+                    .child(ui::popup_button(
+                        "value-filter-ok",
+                        t!("form.ok").to_string(),
+                        true,
+                        theme,
+                        cx.listener(|this, _event, _window, cx| this.value_filter_apply(cx)),
+                    )),
+            );
+
+        let panel = ui::popup_panel(theme)
+            .id("value-filter-popup")
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .flex_none()
+                    .child(self.value_filter_search_input.clone()),
+            )
+            .child(list)
+            .child(footer);
+
+        deferred(panel)
+            .with_priority(VALUE_FILTER_POPUP_PRIORITY)
+            .into_any_element()
+    }
+
+    /// One footer action of the 值清单 popup.
+    fn value_filter_action(
+        &self,
+        id: &'static str,
+        label: String,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(20.0))
+            .px_1()
+            .rounded_sm()
+            .flex_none()
+            .text_size(px(11.0))
+            .text_color(rgb(theme.text))
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            .on_click(on_click)
+            .child(label)
+    }
+}
+
+/// The column's filter tree without its list conditions (`IN`/`NOT IN`); groups that end up empty
+/// disappear, so a tree that held nothing else collapses to `[]`.
+pub(super) fn remove_column_list_conditions(
+    nodes: &[FilterNode],
+    column: &str,
+) -> Vec<FilterNode> {
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            FilterNode::Condition(condition)
+                if condition.column == column
+                    && matches!(
+                        condition.operator,
+                        FilterOperator::InList | FilterOperator::NotInList
+                    ) => {}
+            FilterNode::Condition(_) => out.push(node.clone()),
+            FilterNode::Group(group) => {
+                let children = remove_column_list_conditions(&group.children, column);
+                if children.is_empty() {
+                    // A group whose list conditions were its only content drops out entirely.
+                } else {
+                    let mut kept = group.clone();
+                    kept.children = children;
+                    out.push(FilterNode::Group(kept));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Unit tests for the tree rewrite the popup applies.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn condition(column: &str, operator: FilterOperator, value: &str) -> FilterNode {
+        let mut item = FilterCondition::new(column);
+        item.operator = operator;
+        item.value = value.to_string();
+        FilterNode::Condition(item)
+    }
+
+    #[test]
+    fn removes_only_target_list_conditions() {
+        let nodes = vec![
+            condition("a", FilterOperator::Equal, "1"),
+            condition("a", FilterOperator::InList, "1, 2"),
+            condition("b", FilterOperator::InList, "x"),
+            condition("a", FilterOperator::NotInList, "9"),
+        ];
+        let kept = remove_column_list_conditions(&nodes, "a");
+        assert_eq!(kept.len(), 2);
+        match &kept[0] {
+            FilterNode::Condition(c) => assert_eq!(c.operator, FilterOperator::Equal),
+            other => panic!("{other:?}"),
+        }
+        match &kept[1] {
+            FilterNode::Condition(c) => assert_eq!(c.column, "b"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn drops_groups_left_empty() {
+        let mut group = FilterGroup::new(FilterConjunction::And);
+        group.children = vec![condition("a", FilterOperator::InList, "1, 2")];
+        let group = FilterNode::Group(group);
+        let kept = remove_column_list_conditions(&[group], "a");
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn keeps_other_columns_inside_groups() {
+        let mut group = FilterGroup::new(FilterConjunction::And);
+        group.children = vec![
+            condition("a", FilterOperator::InList, "1"),
+            condition("b", FilterOperator::Equal, "2"),
+        ];
+        let group = FilterNode::Group(group);
+        // Removing a's list condition keeps b's condition (and the group) in place.
+        let kept = remove_column_list_conditions(&[group], "a");
+        match &kept[0] {
+            FilterNode::Group(group) => assert_eq!(group.children.len(), 1),
+            other => panic!("{other:?}"),
+        }
+    }
+}

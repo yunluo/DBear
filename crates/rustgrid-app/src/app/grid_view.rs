@@ -1,5 +1,6 @@
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
+use super::grid_value_filter::make_value_filter_search_input;
 use super::*;
 use gpui::HitboxBehavior;
 use gpui_kit::component::empty::{
@@ -75,6 +76,8 @@ impl GridView {
         let page_input = (state.page_index + 1).to_string();
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
+        let value_filter_search_input =
+            make_value_filter_search_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
         Self {
             state,
@@ -150,6 +153,14 @@ impl GridView {
             field_filter_draft: GridFieldLayout::default(),
             field_filter_drag: None,
             field_filter_anchor: Rc::new(RefCell::new(Point::default())),
+            value_filter_open: false,
+            value_filter_column: String::new(),
+            value_filter_column_index: None,
+            value_list_all: Vec::new(),
+            value_filter_checked: std::collections::BTreeSet::new(),
+            value_filter_search: String::new(),
+            value_filter_search_input,
+            value_filter_focus_pending: false,
             grid_pane_bounds: Rc::new(RefCell::new(Bounds::default())),
             status_sql_focus: cx.focus_handle(),
             status_sql_layout: TextLayout::default(),
@@ -204,6 +215,11 @@ impl GridView {
             self.field_filter_search_input
                 .update(cx, |input, cx| input.focus_state(window, cx));
             self.field_filter_focus_pending = false;
+        }
+        if self.value_filter_focus_pending {
+            self.value_filter_search_input
+                .update(cx, |input, cx| input.focus_state(window, cx));
+            self.value_filter_focus_pending = false;
         }
     }
 
@@ -478,6 +494,52 @@ impl Render for GridView {
                     },
                 )
                 .when(!key_page, |head| head.child(slot))
+                .when(!key_page, |head| {
+                    // The header funnel (DBeaver's column filter): opens the 值清单 popup with the
+                    // column's distinct values. Revealed together with the sort badge; coloured
+                    // while the column carries a list filter. Structurally identical to the sort
+                    // badge (id on the clickable div, revealed on hover).
+                    let has_list_filter = self.column_has_list_filter(&column.name);
+                    let funnel_color = if has_list_filter {
+                        theme.primary
+                    } else {
+                        theme.text_muted
+                    };
+                    let show_funnel =
+                        self.state.sql.is_none() && (revealed || has_list_filter);
+                    let mut funnel = div()
+                        .id(SharedString::from(format!(
+                            "grid-value-filter-{}-{}",
+                            self.state.id, index
+                        )))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(13.0))
+                        .h(px(13.0))
+                        .ml_0p5()
+                        .flex_none();
+                    if show_funnel {
+                        funnel = funnel
+                            .cursor_pointer()
+                            .rounded_sm()
+                            .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_value_filter(index, cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/filter.svg")
+                                    .w(px(11.0))
+                                    .h(px(11.0))
+                                    .flex_none()
+                                    .text_color(rgb(funnel_color))
+                                    .opacity(if has_list_filter { 1.0 } else { 0.5 }),
+                            );
+                    }
+                    head.child(funnel)
+                })
                 .when(!key_page, |head| {
                     head.child(
                         div()
@@ -1071,14 +1133,22 @@ impl Render for GridView {
                             let press = this.cell_press.take();
                             let dragged = this.cell_dragged;
                             this.cell_dragged = false;
-                            // A click selects; a second click on the selected cell, a double-click,
-                            // Enter or typing edits it (Navicat). F2 opens the value editor.
-                            let reselect = std::mem::take(&mut this.cell_press_reselect);
                             if let Some((row, col)) = press
                                 && !dragged
-                                && (event.click_count >= 2 || reselect)
                             {
-                                this.begin_edit((row, col), None, window, cx);
+                                // A boolean cell toggles on the single click (DBeaver's checkbox),
+                                // both on the first click and on the click that would edit.
+                                if this.is_bool_cell(row, col) {
+                                    this.toggle_bool_cell((row, col), cx);
+                                } else {
+                                    // A click selects; a second click on the selected cell, a
+                                    // double-click, Enter or typing edits it (Navicat). F2 opens
+                                    // the value editor.
+                                    let reselect = std::mem::take(&mut this.cell_press_reselect);
+                                    if event.click_count >= 2 || reselect {
+                                        this.begin_edit((row, col), None, window, cx);
+                                    }
+                                }
                             }
                             cx.notify();
                         }),
@@ -1114,6 +1184,11 @@ impl Render for GridView {
         if !key_page && self.state.show_toolbar && self.field_filter_open {
             root = root.child(self.render_field_filter_backdrop(cx));
             root = root.child(self.render_field_filter_popup(cx));
+        }
+        // The header funnel's 值清单 popup: same deferred-over-body layer as the other popups.
+        if !key_page && self.state.show_toolbar && self.value_filter_open {
+            root = root.child(self.render_value_filter_backdrop(cx));
+            root = root.child(self.render_value_filter_popup(cx));
         }
         // The filter builder's temporal value picker is a deferred popup too, so the calendar is
         // never clipped by the filter panel's scroll container.
