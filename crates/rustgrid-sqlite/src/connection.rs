@@ -243,7 +243,9 @@ impl Connection for SqliteConnection {
     }
 
     async fn columns(&self, _database: &str, table: &str) -> Result<Vec<ColumnInfo>> {
-        let sql = format!("PRAGMA table_info({})", quote_identifier(table));
+        // `table_xinfo` instead of `table_info`: plain `table_info` omits generated columns
+        // entirely (`hidden` = 2 virtual / 3 stored), so an `AS (…)` column would vanish.
+        let sql = format!("PRAGMA table_xinfo({})", quote_identifier(table));
         let rows = sqlx::query(AssertSqlSafe(sql))
             .fetch_all(&self.pool)
             .await
@@ -275,6 +277,7 @@ impl Connection for SqliteConnection {
                 .unwrap_or_default();
             let not_null: i64 = row.try_get("notnull").unwrap_or(0);
             let primary_key: i64 = row.try_get("pk").unwrap_or(0);
+            let hidden: i64 = row.try_get("hidden").unwrap_or(0);
             columns.push(ColumnInfo {
                 name,
                 auto_increment: primary_key > 0
@@ -287,12 +290,13 @@ impl Connection for SqliteConnection {
                 // as not-null explicitly.
                 nullable: not_null == 0 && primary_key == 0,
                 primary_key: primary_key > 0,
-                // `PRAGMA table_info` omits generated and hidden columns entirely, so nothing
-                // listed here is computed.
-                generated: false,
+                // `hidden` 2/3 mark a GENERATED ALWAYS (virtual/stored) column; 1 marks a hidden
+                // column of a virtual table, which stays out of the catalog.
+                generated: hidden == 2 || hidden == 3,
                 comment: String::new(),
             });
         }
+        // `table_xinfo` keeps the declared column order, generated columns included.
         Ok(columns)
     }
 
@@ -781,8 +785,10 @@ impl Connection for SqliteConnection {
         let create_sql = self.object_create_sql("table", table).await?;
         let has_autoincrement = create_sql.to_ascii_uppercase().contains("AUTOINCREMENT");
 
+        // `table_xinfo` also returns generated columns (`hidden` 2 virtual / 3 stored), which
+        // plain `table_info` omits.
         let column_rows = sqlx::query(AssertSqlSafe(format!(
-            "PRAGMA table_info({})",
+            "PRAGMA table_xinfo({})",
             quote_identifier(table)
         )))
         .fetch_all(&self.pool)
@@ -796,9 +802,19 @@ impl Connection for SqliteConnection {
             let not_null: i64 = row.try_get("notnull").unwrap_or(0);
             let default = optional_text(row, "dflt_value").unwrap_or_default();
             let primary_key: i64 = row.try_get("pk").unwrap_or(0);
+            let hidden: i64 = row.try_get("hidden").unwrap_or(0);
             let (data_type, length, decimals) = parse_declared_type(&declared);
             let auto_increment =
                 has_autoincrement && primary_key > 0 && data_type.eq_ignore_ascii_case("integer");
+            // The generation expression itself is not exposed by the pragma; the marker word
+            // keeps the designer from writing the column like a plain one.
+            let generated = if hidden == 3 {
+                "STORED".to_string()
+            } else if hidden == 2 {
+                "VIRTUAL".to_string()
+            } else {
+                String::new()
+            };
             columns.push(ColumnDef {
                 name,
                 data_type,
@@ -818,8 +834,8 @@ impl Connection for SqliteConnection {
                 charset: String::new(),
                 collation: String::new(),
                 extra: String::new(),
-                generated: String::new(),
-                stored: false,
+                stored: hidden == 3,
+                generated,
             });
         }
 
