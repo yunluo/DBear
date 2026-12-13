@@ -15,8 +15,9 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
     div, prelude::*, px, rgb,
 };
+use gpui::AnyElement;
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Position};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Position, Textarea, TextareaState};
 use gpui_kit::component::{FocusableExt, Sizable, Size};
 
 use crate::theme::Theme;
@@ -48,6 +49,9 @@ pub(crate) struct TextInputOptions {
     /// Renders the value as a password, with a trailing eye button that toggles the plaintext so a
     /// typed secret can be checked (or copied) without retyping it.
     pub masked: bool,
+    /// A multi-line field: Enter inserts a line break, the text wraps, and the box grows with its
+    /// content up to the host's own height. Used by the 属性 header form's 描述.
+    pub multiline: bool,
     pub placeholder: SharedString,
     /// Rejects characters the input should not accept (e.g. digits-only fields). `None` accepts
     /// everything, including composed CJK input.
@@ -80,9 +84,34 @@ enum Pending {
     SelectAll,
 }
 
+/// The lazily-created inner kit state: a single-line input or a multi-line textarea. Both are
+/// `InputBaseState` skins, so value/caret/focus calls branch only on the variant.
+#[derive(Clone)]
+enum InnerState {
+    Input(Entity<InputState>),
+    Textarea(Entity<TextareaState>),
+}
+
+impl InnerState {
+    fn value(&self, cx: &App) -> String {
+        match self {
+            InnerState::Input(state) => state.read(cx).value().to_string(),
+            InnerState::Textarea(state) => state.read(cx).value().to_string(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        match self {
+            InnerState::Input(state) => state.read(cx).focus_handle(cx),
+            InnerState::Textarea(state) => state.read(cx).focus_handle(cx),
+        }
+    }
+}
+
 pub(crate) struct TextInput {
     theme: Theme,
     masked: bool,
+    multiline: bool,
     placeholder: SharedString,
     accepts: Option<Rc<dyn Fn(char) -> bool + 'static>>,
     icon: Option<&'static str>,
@@ -96,7 +125,7 @@ pub(crate) struct TextInput {
     /// the inner gpui-kit state.
     focus: FocusHandle,
     /// The gpui-kit input state, created on the first render.
-    state: Option<Entity<InputState>>,
+    state: Option<InnerState>,
     subscriptions: Vec<Subscription>,
     pending: Vec<Pending>,
     /// Text handed to the inner input at creation time.
@@ -134,6 +163,7 @@ impl TextInput {
         Self {
             theme,
             masked: options.masked,
+            multiline: options.multiline,
             placeholder: options.placeholder,
             accepts: options.accepts,
             icon: options.icon,
@@ -183,9 +213,7 @@ impl TextInput {
     /// to its host yet. Hosts that read their model in the same gesture as another control (the
     /// grid filter's 应用) use this so the visible text is always what gets applied.
     pub(crate) fn current_text(&self, cx: &App) -> Option<String> {
-        self.state
-            .as_ref()
-            .map(|state| state.read(cx).value().to_string())
+        self.state.as_ref().map(|state| state.value(cx))
     }
 
     /// Replaces the field's placeholder. Applied on the next render, where a `Window` is available.
@@ -228,7 +256,7 @@ impl TextInput {
         let handle = self
             .state
             .as_ref()
-            .map(|state| state.read(cx).focus_handle(cx))
+            .map(|state| state.focus_handle(cx))
             .unwrap_or_else(|| self.focus.clone());
         handle.is_focused(window)
     }
@@ -238,11 +266,15 @@ impl TextInput {
     /// created: focusing the wrapper's own handle is not enough, because the wrapper has no
     /// input handler, so keystrokes would be lost.
     pub(crate) fn focus_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(state) = self.state.clone() {
-            state.update(cx, |state, cx| state.focus(window, cx));
-        } else {
-            self.focus_pending = true;
-            cx.notify();
+        match self.state.clone() {
+            Some(InnerState::Input(state)) => state.update(cx, |state, cx| state.focus(window, cx)),
+            Some(InnerState::Textarea(state)) => {
+                state.update(cx, |state, cx| state.focus(window, cx))
+            }
+            None => {
+                self.focus_pending = true;
+                cx.notify();
+            }
         }
     }
 
@@ -284,55 +316,54 @@ impl TextInput {
             return;
         }
 
-        let placeholder = self.placeholder.clone();
-        let masked = self.masked;
         let initial = self.initial_text.clone();
-        let accepts = self.accepts.clone();
-        let state = cx.new(|cx| {
-            let mut builder = InputState::new(window, cx)
-                .placeholder(placeholder)
-                .masked(masked)
-                .default_value(initial);
-            if let Some(accepts) = accepts {
-                builder = builder.validate(move |text, _cx| text.chars().all(|c| accepts(c)));
-            }
-            builder
-        });
+        let state = if self.multiline {
+            // The kit's textarea state shares the single-line input's value/caret/focus API; the
+            // 描述 field and the like just gain line breaks and wrapping. Enter inserts a line
+            // break, so submit-on-Enter semantics stay single-line-only.
+            InnerState::Textarea(cx.new(|cx| TextareaState::new(window, cx).default_value(initial)))
+        } else {
+            let placeholder = self.placeholder.clone();
+            let masked = self.masked;
+            let accepts = self.accepts.clone();
+            InnerState::Input(cx.new(|cx| {
+                let mut builder = InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .masked(masked)
+                    .default_value(initial);
+                if let Some(accepts) = accepts {
+                    builder = builder.validate(move |text, _cx| text.chars().all(|c| accepts(c)));
+                }
+                builder
+            }))
+        };
 
-        self.subscriptions
-            .push(
-                cx.subscribe(&state, |this, state, event: &InputEvent, cx| match event {
-                    InputEvent::Change => {
-                        let value = state.read(cx).value().to_string();
-                        if this.programmatic_value.as_deref() == Some(value.as_str()) {
-                            // The echo of a programmatic set (the kit usually suppresses it): drop
-                            // it so it is not reported as a user edit.
-                            this.programmatic_value = None;
-                        } else {
-                            // A real edit: report it, and forget the programmatic value so a
-                            // later edit back to that same text is not mistaken for its echo.
-                            this.programmatic_value = None;
-                            this.pending_change = Some(value);
-                        }
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        this.pending_submit = true;
-                        cx.notify();
-                    }
-                    InputEvent::Blur => {
-                        this.pending_blur = true;
-                        cx.notify();
-                    }
-                    _ => {}
-                }),
-            );
+        match &state {
+            InnerState::Input(state) => self
+                .subscriptions
+                .push(cx.subscribe(state, |this, state, event: &InputEvent, cx| {
+                    let value = state.read(cx).value().to_string();
+                    this.record_event(value, event, cx);
+                })),
+            InnerState::Textarea(state) => self
+                .subscriptions
+                .push(cx.subscribe(state, |this, state, event: &InputEvent, cx| {
+                    let value = state.read(cx).value().to_string();
+                    this.record_event(value, event, cx);
+                })),
+        }
 
         // Forward focus from our own handle to the inner state.
         self.subscriptions
             .push(cx.on_focus(&self.focus, window, |this, window, cx| {
-                if let Some(state) = this.state.clone() {
-                    state.update(cx, |state, cx| state.focus(window, cx));
+                match this.state.clone() {
+                    Some(InnerState::Input(state)) => {
+                        state.update(cx, |state, cx| state.focus(window, cx))
+                    }
+                    Some(InnerState::Textarea(state)) => {
+                        state.update(cx, |state, cx| state.focus(window, cx))
+                    }
+                    None => {}
                 }
             }));
 
@@ -348,10 +379,46 @@ impl TextInput {
             self.focus_pending = false;
             let state = self.state.clone().expect("text input state");
             let end = self.initial_text.chars().count() as u32;
-            state.update(cx, |state, cx| {
-                state.focus(window, cx);
-                state.set_cursor_position(Position::new(0, end), window, cx);
-            });
+            match state {
+                InnerState::Input(state) => state.update(cx, |state, cx| {
+                    state.focus(window, cx);
+                    state.set_cursor_position(Position::new(0, end), window, cx);
+                }),
+                InnerState::Textarea(state) => state.update(cx, |state, cx| {
+                    state.focus(window, cx);
+                    state.set_cursor_position(Position::new(0, end), window, cx);
+                }),
+            }
+        }
+    }
+
+    /// Route one inner-state event (a real edit, Enter, blur) into the wrapper's pending
+    /// callbacks. Shared by both inner-state skins, whose subscriptions only differ in the
+    /// concrete state type they read the value from.
+    fn record_event(&mut self, value: String, event: &InputEvent, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Change => {
+                if self.programmatic_value.as_deref() == Some(value.as_str()) {
+                    // The echo of a programmatic set (the kit usually suppresses it): drop
+                    // it so it is not reported as a user edit.
+                    self.programmatic_value = None;
+                } else {
+                    // A real edit: report it, and forget the programmatic value so a
+                    // later edit back to that same text is not mistaken for its echo.
+                    self.programmatic_value = None;
+                    self.pending_change = Some(value);
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                self.pending_submit = true;
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                self.pending_blur = true;
+                cx.notify();
+            }
+            _ => {}
         }
     }
 
@@ -367,18 +434,31 @@ impl TextInput {
                     if suppress {
                         self.programmatic_value = Some(text.clone());
                     }
-                    state.update(cx, |state, cx| {
-                        state.set_value(text.clone(), window, cx);
-                    });
+                    match &state {
+                        InnerState::Input(state) => state.update(cx, |state, cx| {
+                            state.set_value(text.clone(), window, cx);
+                        }),
+                        InnerState::Textarea(state) => state.update(cx, |state, cx| {
+                            state.set_value(text.clone(), window, cx);
+                        }),
+                    }
                 }
-                Pending::SetPlaceholder(placeholder) => {
-                    state.update(cx, |state, cx| {
+                Pending::SetPlaceholder(placeholder) => match &state {
+                    InnerState::Input(state) => state.update(cx, |state, cx| {
                         state.set_placeholder(placeholder.clone(), window, cx);
-                    });
-                }
-                Pending::SelectAll => {
-                    state.update(cx, |state, cx| state.select_all(window, cx));
-                }
+                    }),
+                    InnerState::Textarea(state) => state.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder.clone(), window, cx);
+                    }),
+                },
+                Pending::SelectAll => match &state {
+                    InnerState::Input(state) => {
+                        state.update(cx, |state, cx| state.select_all(window, cx))
+                    }
+                    InnerState::Textarea(state) => {
+                        state.update(cx, |state, cx| state.select_all(window, cx))
+                    }
+                },
             }
         }
 
@@ -454,31 +534,53 @@ impl Render for TextInput {
         let _ = self.theme;
         let state = self.state.clone().expect("text input state");
 
-        let mut input = Input::new(&state)
-            .h_full()
-            .with_size(self.size.unwrap_or(Size::Small))
-            .bordered(!self.bare)
-            .appearance(!self.bare)
-            .focus_ring(false)
-            .cleanable(self.clearable)
-            .readonly(self.readonly)
-            .text_size(px(self.text_size.unwrap_or(DEFAULT_TEXT_SIZE)));
-        if self.masked {
-            // The kit's own eye button flips the input state's masked presentation, so the value is
-            // hidden again as soon as the user toggles it back or the field is reopened.
-            input = input.mask_toggle();
-        }
-        if self.bare {
-            // Blend into the cell: no inset, so the caret and text line up with the cell text.
-            input = input.px(px(0.0)).py(px(0.0));
-        }
-        if let Some(icon) = self.icon {
-            input = input.prefix(
-                Icon::default()
-                    .path(icon)
-                    .text_color(rgb(self.icon_color.unwrap_or(self.theme.text_muted))),
-            );
-        }
+        // The two skins render as separate elements (the kit keeps the textarea in its own
+        // `Textarea` wrapper), so the shared chrome is applied to whichever variant this field is.
+        let input: AnyElement = match &state {
+            InnerState::Input(state) => {
+                let mut input = Input::new(state)
+                    .h_full()
+                    .with_size(self.size.unwrap_or(Size::Small))
+                    .bordered(!self.bare)
+                    .appearance(!self.bare)
+                    .focus_ring(false)
+                    .cleanable(self.clearable)
+                    .readonly(self.readonly)
+                    .text_size(px(self.text_size.unwrap_or(DEFAULT_TEXT_SIZE)));
+                if self.masked {
+                    // The kit's own eye button flips the input state's masked presentation, so the
+                    // value is hidden again as soon as the user toggles it back or the field is
+                    // reopened.
+                    input = input.mask_toggle();
+                }
+                if self.bare {
+                    // Blend into the cell: no inset, so the caret and text line up with the cell
+                    // text.
+                    input = input.px(px(0.0)).py(px(0.0));
+                }
+                if let Some(icon) = self.icon {
+                    input = input.prefix(
+                        Icon::default()
+                            .path(icon)
+                            .text_color(rgb(self.icon_color.unwrap_or(self.theme.text_muted))),
+                    );
+                }
+                input.into_any_element()
+            }
+            InnerState::Textarea(state) => {
+                let mut textarea = Textarea::new(state)
+                    .h_full()
+                    .with_size(self.size.unwrap_or(Size::Small))
+                    .bordered(!self.bare)
+                    .appearance(!self.bare)
+                    .readonly(self.readonly)
+                    .text_size(px(self.text_size.unwrap_or(DEFAULT_TEXT_SIZE)));
+                if self.bare {
+                    textarea = textarea.px(px(0.0)).py(px(0.0));
+                }
+                textarea.into_any_element()
+            }
+        };
 
         div()
             .size_full()
@@ -584,6 +686,68 @@ mod tests {
                 .unwrap_or_default()
         });
         assert_eq!(after_typing, "x");
+    }
+
+    /// A multiline field keeps Enter as a line break (the 描述 header form relies on it), and the
+    /// text — including the break — reaches `current_text` for the host's dirty check.
+    #[gpui_kit::test]
+    fn a_multiline_field_keeps_line_breaks(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let view = cx.update(|cx| {
+            let field = cx.new(|cx| {
+                TextInput::new(
+                    Theme::light(),
+                    "第一行",
+                    TextInputOptions {
+                        multiline: true,
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            cx.new(|_cx| ArrowHarness {
+                field: field.clone(),
+            })
+        });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.update(|window, cx| {
+            let field = view.read(cx).field.clone();
+            field.update(cx, |field, cx| field.focus_state(window, cx));
+            let _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("end");
+        // Enter inserts the break; the wrapper has no submit callback, so nothing else happens.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("第二");
+        let after_typing = cx.update(|_window, cx| {
+            view.read(cx)
+                .field
+                .read(cx)
+                .current_text(cx)
+                .unwrap_or_default()
+        });
+        assert_eq!(after_typing, "第一行\n第二");
+
+        // A programmatic rewrite (the form's sync after reload) replaces the whole value.
+        cx.update(|_window, cx| {
+            let field = view.read(cx).field.clone();
+            field.update(cx, |field, cx| field.set_text("重置", cx));
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let after_reset = cx.update(|_window, cx| {
+            view.read(cx)
+                .field
+                .read(cx)
+                .current_text(cx)
+                .unwrap_or_default()
+        });
+        assert_eq!(after_reset, "重置");
     }
 
     /// The grid opens a read-only cell viewer so a substring of a result value can be selected

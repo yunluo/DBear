@@ -1517,8 +1517,9 @@ impl AppView {
             column
         };
         // One editable field: the label plus the draft's input. The input fills the field box the
-        // read-only variant draws, so switching an engine between the two keeps the geometry.
-        let input_field = |label: String, input: &Entity<TextInput>| {
+        // read-only variant draws, so switching an engine between the two keeps the geometry;
+        // 描述 gets the taller box (its multi-line textarea wraps inside it).
+        let input_field = |label: String, input: &Entity<TextInput>, height: f32| {
             div()
                 .flex()
                 .flex_row()
@@ -1537,8 +1538,8 @@ impl AppView {
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .h(px(24.0))
-                        .min_h(px(24.0))
+                        .h(px(height))
+                        .min_h(px(height))
                         .overflow_hidden()
                         .child(input.clone()),
                 )
@@ -1572,7 +1573,7 @@ impl AppView {
             None => rls_content(properties.row_level_security).into_any_element(),
         };
         let name_field = match form {
-            Some(form) => input_field(t!("grid.props.table_name").to_string(), &form.name),
+            Some(form) => input_field(t!("grid.props.table_name").to_string(), &form.name, 24.0),
             None => Self::props_form_field(
                 theme,
                 t!("grid.props.table_name").to_string(),
@@ -1581,7 +1582,9 @@ impl AppView {
             ),
         };
         let description_field = match form {
-            Some(form) => input_field(t!("grid.props.description").to_string(), &form.description),
+            Some(form) => {
+                input_field(t!("grid.props.description").to_string(), &form.description, 52.0)
+            }
             None => Self::props_form_field(
                 theme,
                 t!("grid.props.description").to_string(),
@@ -1590,7 +1593,11 @@ impl AppView {
             ),
         };
         let tablespace_field = match form {
-            Some(form) => input_field(t!("grid.props.tablespace").to_string(), &form.tablespace),
+            Some(form) => input_field(
+                t!("grid.props.tablespace").to_string(),
+                &form.tablespace,
+                24.0,
+            ),
             None => Self::props_form_field(
                 theme,
                 t!("grid.props.tablespace").to_string(),
@@ -1599,7 +1606,7 @@ impl AppView {
             ),
         };
         let owner_field = match form {
-            Some(form) => input_field(t!("grid.props.owner").to_string(), &form.owner),
+            Some(form) => input_field(t!("grid.props.owner").to_string(), &form.owner, 24.0),
             None => Self::props_form_field(
                 theme,
                 t!("grid.props.owner").to_string(),
@@ -2131,25 +2138,32 @@ impl AppView {
             }
             None => {
                 let theme = self.theme;
-                let make_input = |text: String, cx: &mut Context<'_, Self>| {
+                let make_input = |text: String, multiline: bool, cx: &mut Context<'_, Self>| {
                     let app = cx.weak_entity();
                     cx.new(|cx| {
-                        TextInput::new(theme, text, TextInputOptions::default(), cx).on_change(
-                            Rc::new(move |_text, _window, cx| {
-                                // Typing only re-renders the 保存/重置 buttons; the draft itself
-                                // lives in the input.
-                                let _ = app.update(cx, |_, cx| cx.notify());
-                            }),
+                        TextInput::new(
+                            theme,
+                            text,
+                            TextInputOptions {
+                                multiline,
+                                ..Default::default()
+                            },
+                            cx,
                         )
+                        .on_change(Rc::new(move |_text, _window, cx| {
+                            // Typing only re-renders the 保存/重置 buttons; the draft itself
+                            // lives in the input.
+                            let _ = app.update(cx, |_, cx| cx.notify());
+                        }))
                     })
                 };
                 self.grid_props_header.insert(
                     grid_id,
                     super::PropsHeaderForm {
-                        name: make_input(baseline.name.clone(), cx),
-                        description: make_input(baseline.description.clone(), cx),
-                        tablespace: make_input(baseline.tablespace.clone(), cx),
-                        owner: make_input(baseline.owner.clone(), cx),
+                        name: make_input(baseline.name.clone(), false, cx),
+                        description: make_input(baseline.description.clone(), true, cx),
+                        tablespace: make_input(baseline.tablespace.clone(), false, cx),
+                        owner: make_input(baseline.owner.clone(), false, cx),
                         row_level_security: baseline.row_level_security,
                         saving: false,
                         baseline,
