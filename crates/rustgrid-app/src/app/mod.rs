@@ -2388,10 +2388,10 @@ enum MainTab {
     Sync,
 }
 
-const MAIN_TABS: [(MainTab, &str, &str); 7] = [
-    (MainTab::Tables, "icons/tables.svg", "main.tables"),
-    (MainTab::Views, "icons/views.svg", "main.views"),
-    (MainTab::Functions, "icons/functions.svg", "main.functions"),
+// The DBeaver-style toolbar's page buttons. 表/视图/函数 are not here — the navigator tree
+// carries those categories (DBeaver has no object-list ribbon either); the rest are management
+// pages with no tree entry of their own.
+const MAIN_TABS: [(MainTab, &str, &str); 4] = [
     (MainTab::Users, "icons/user.svg", "main.users"),
     (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),

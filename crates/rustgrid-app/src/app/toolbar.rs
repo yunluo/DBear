@@ -238,24 +238,10 @@ impl AppView {
             ))
             .child(main_separator(theme));
 
-        // A document store (MongoDB) has collections and a query console, not views/routines/
-        // accounts/backups; it uses the same 表 / 查询 ribbon as a key-value engine.
-        let documents = self
-            .active_connection_index(cx)
-            .is_some_and(|index| self.driver_supports(index, DriverCapability::Documents));
-        let key_value = self
-            .active_connection_index(cx)
-            .is_some_and(|index| self.driver_supports(index, DriverCapability::KeyValue));
-        let compact = key_value || documents;
+        // The management pages (用户/查询/备份/同步). 对象浏览 lives in the navigator tree —
+        // a page whose engine lacks (render_main_tab marks it unavailable) still draws.
         for (tab, icon, label_key) in MAIN_TABS {
-            if compact && !matches!(tab, MainTab::Tables | MainTab::Queries) {
-                continue;
-            }
-            let label = if documents && tab == MainTab::Tables {
-                t!("main.collections").to_string()
-            } else {
-                t!(label_key).to_string()
-            };
+            let label = t!(label_key).to_string();
             bar = bar.child(self.render_main_tab(tab, icon, label, cx));
         }
 
