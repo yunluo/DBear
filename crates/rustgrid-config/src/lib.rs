@@ -181,9 +181,10 @@ pub enum ThemeSetting {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LanguageSetting {
-    #[default]
     #[serde(rename = "en")]
     En,
+    /// The fork's default UI language (DBeaver users here are Chinese-first).
+    #[default]
     #[serde(rename = "zh-CN")]
     ZhCn,
     #[serde(rename = "zh-TW")]
