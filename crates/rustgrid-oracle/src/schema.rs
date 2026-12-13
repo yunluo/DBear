@@ -420,9 +420,12 @@ pub(crate) async fn table_schema(
                 }
             }
 
+            // `trigger_type` reads `BEFORE EACH ROW`/`AFTER STATEMENT`/`INSTEAD OF …`; the
+            // designer's timing column wants the leading keyword, the event column the whole
+            // `INSERT OR UPDATE …` list from `triggering_event`.
             let trigger_cursor = raw
                 .query(
-                    "SELECT trigger_name FROM all_triggers \
+                    "SELECT trigger_name, trigger_type, triggering_event FROM all_triggers \
                      WHERE table_owner = :1 AND table_name = :2 ORDER BY trigger_name",
                     &refs,
                 )
@@ -431,14 +434,25 @@ pub(crate) async fn table_schema(
             for row in trigger_cursor {
                 let row = row.map_err(map_query_error)?;
                 let name = string_at(&row, 0);
+                let trigger_type = string_at(&row, 1).to_ascii_uppercase();
+                let timing = if trigger_type.starts_with("BEFORE") {
+                    "BEFORE"
+                } else if trigger_type.starts_with("AFTER") {
+                    "AFTER"
+                } else if trigger_type.starts_with("INSTEAD OF") {
+                    "INSTEAD OF"
+                } else {
+                    ""
+                };
                 let statement = crate::connection::fetch_ddl(raw, "TRIGGER", &name, &schema)
                     .ok()
                     .flatten()
                     .unwrap_or_default();
                 triggers.push(TriggerDef {
                     name,
+                    timing: timing.to_string(),
+                    event: string_at(&row, 2),
                     statement,
-                    ..Default::default()
                 });
             }
 
@@ -455,6 +469,8 @@ pub(crate) async fn table_schema(
                 comment = string_at(&row, 0);
             }
 
+            let partitioning = table_partitioning(raw, &refs);
+
             Ok(TableSchema {
                 columns,
                 indexes,
@@ -464,7 +480,7 @@ pub(crate) async fn table_schema(
                 rules: Vec::new(),
                 foreign_keys,
                 triggers,
-                partitioning: String::new(),
+                partitioning,
                 options: TableOptions {
                     comment,
                     ..Default::default()
@@ -472,6 +488,74 @@ pub(crate) async fn table_schema(
             })
         })
         .await
+}
+
+/// The `PARTITION BY …` clause of a partitioned table, display only — the Oracle designer never
+/// regenerates partitions. `all_part_tables` carries the strategy (`RANGE`/`LIST`/`HASH`, or
+/// `COMPOSITE` for a composite partitioning) and `all_part_key_columns` the key columns in
+/// position order. A non-empty `interval` marks 11g+ interval partitioning: its DDL keeps the
+/// `RANGE` strategy and adds an `INTERVAL (expr)` clause. An empty string means "not partitioned";
+/// catalog failures degrade to that rather than failing the whole designer load.
+fn table_partitioning(
+    connection: &oracledb::Connection,
+    refs: &[&dyn oracledb::ToDbValue],
+) -> String {
+    let Ok(cursor) = connection.query(
+        "SELECT partitioning_type, subpartitioning_type, interval \
+         FROM all_part_tables WHERE owner = :1 AND table_name = :2",
+        refs,
+    ) else {
+        return String::new();
+    };
+    let mut method = String::new();
+    let mut submethod = String::new();
+    let mut interval = String::new();
+    for row in cursor {
+        if let Ok(row) = row {
+            method = string_at(&row, 0);
+            submethod = string_at(&row, 1);
+            interval = string_at(&row, 2);
+        }
+        break;
+    }
+    if method.is_empty() {
+        return String::new();
+    }
+    let key_columns = |query: &str| -> String {
+        let mut columns = Vec::new();
+        if let Ok(cursor) = connection.query(query, refs) {
+            for row in cursor {
+                let Ok(row) = row else { continue };
+                let column = string_at(&row, 0);
+                if !column.is_empty() {
+                    columns.push(column);
+                }
+            }
+        }
+        columns.join(", ")
+    };
+    let mut clause = format!(
+        "PARTITION BY {} ({})",
+        method,
+        key_columns(
+            "SELECT column_name FROM all_part_key_columns \
+             WHERE owner = :1 AND name = :2 ORDER BY column_position",
+        ),
+    );
+    if !interval.trim().is_empty() {
+        clause.push_str(&format!(" INTERVAL ({})", interval.trim()));
+    }
+    if method.eq_ignore_ascii_case("COMPOSITE") && !submethod.is_empty() {
+        clause.push_str(&format!(
+            " SUBPARTITION BY {} ({})",
+            submethod,
+            key_columns(
+                "SELECT column_name FROM all_subpart_key_columns \
+                 WHERE owner = :1 AND name = :2 ORDER BY column_position",
+            ),
+        ));
+    }
+    clause
 }
 
 /// Build the DDL that turns `original` into `modified` (or creates the table when `original` is
