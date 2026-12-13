@@ -111,12 +111,19 @@ impl Driver for OdbcDriver {
 
     async fn connect(&self, config: &ConnectionConfig) -> Result<Box<dyn Connection>> {
         let connection_string = connection_string(config)?;
-        let api = api::api().map_err(Error::Connection)?;
-        let handle = api
-            .connect(&connection_string)
-            .map_err(classify_connect_error)?;
-        Ok(Box::new(OdbcConnection::new(handle, config)))
+        connect_with(config, connection_string)
     }
+}
+
+/// Connect through a caller-built connection string. The Access driver reuses the ODBC kernel
+/// this way: it assembles the ACE `Driver={...};DBQ=...` string and hands it here, and every
+/// catalog operation then runs through [`OdbcConnection`].
+pub fn connect_with(config: &ConnectionConfig, connection_string: String) -> Result<Box<dyn Connection>> {
+    let api = api::api().map_err(Error::Connection)?;
+    let handle = api
+        .connect(&connection_string)
+        .map_err(classify_connect_error)?;
+    Ok(Box::new(OdbcConnection::new(handle, config)))
 }
 
 /// Build the ODBC connection string from a profile. A full connection string wins; otherwise a DSN
@@ -313,7 +320,7 @@ fn engine_hint(profile: &ConnectionProfile) -> String {
 
 /// Escape an ODBC connection-string attribute value. A value containing the `;` separator (or
 /// leading/trailing whitespace) must be wrapped in `{...}`, with any `}` doubled.
-fn escape_attribute_value(value: &str) -> String {
+pub fn escape_attribute_value(value: &str) -> String {
     if value.contains(';') || value.contains('}') || value != value.trim() {
         format!("{{{}}}", value.replace('}', "}}"))
     } else {

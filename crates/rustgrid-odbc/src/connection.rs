@@ -149,7 +149,7 @@ impl OdbcConnection {
     fn prefixes_catalog(&self) -> bool {
         !matches!(
             self.engine.to_ascii_lowercase().as_str(),
-            "postgresql" | "postgres" | "oracle" | "sqlite"
+            "postgresql" | "postgres" | "oracle" | "sqlite" | "access"
         )
     }
 
@@ -1002,8 +1002,21 @@ impl Connection for OdbcConnection {
         sql.push(' ');
         sql.push_str(&dialect.paging_clause(offset, page_size));
 
-        let (columns, rows, _affected) = match self.run_prepared(&sql, &params) {
-            Ok(result) => result,
+        // Access (Jet SQL) has neither `LIMIT` nor `OFFSET … FETCH` — its only paging verb is
+        // `SELECT TOP n`. Page 0 maps directly; later pages fetch `offset + size` rows and drop
+        // the leading ones, the closest a file database gets to an offset.
+        let (columns, rows, _affected) = if self.engine.eq_ignore_ascii_case("access") {
+            let top = if offset > 0 { offset + page_size } else { page_size };
+            let sql = format!("SELECT TOP {top} * FROM {table}{where_sql}{order_sql}");
+            let (columns, mut rows, _affected) = self.run_prepared(&sql, &params)?;
+            if offset > 0 {
+                let skipped = rows.len().min(offset.min(usize::MAX as u64) as usize);
+                rows.drain(0..skipped);
+            }
+            (columns, rows, _affected)
+        } else {
+            match self.run_prepared(&sql, &params) {
+                Ok(result) => result,
             // The generic dialect uses `LIMIT`, which DB2 and some other ODBC engines reject;
             // retry with the SQL:2008 form before giving up.
             Err(error) if dialect == DriverDialect::Generic => {
@@ -1014,6 +1027,7 @@ impl Connection for OdbcConnection {
                 self.run_prepared(&alternate, &params).map_err(|_| error)?
             }
             Err(error) => return Err(error),
+            }
         };
 
         let total_rows = if page.skip_total {
@@ -1789,6 +1803,8 @@ pub(crate) fn detect_engine(dbms_name: &str) -> String {
         "oracle"
     } else if name.contains("sqlite") {
         "sqlite"
+    } else if name.contains("access") {
+        "access"
     } else {
         ""
     }
@@ -1816,8 +1832,13 @@ fn quote_style(handle: Hdbc, engine: &str) -> ((char, char), char, u16) {
         return (dialect.identifier_quote(), '.', 4);
     };
     let sqlserver = engine.eq_ignore_ascii_case("sqlserver");
+    let access = engine.eq_ignore_ascii_case("access");
     let quote = if sqlserver {
         dialect.identifier_quote()
+    } else if access {
+        // Access's ACE driver reports a backtick as its quote character, but Jet SQL only
+        // accepts the bracket form — a quoted `` `column` `` fails with a syntax error.
+        ('[', ']')
     } else {
         api.identifier_quote_char(handle)
             .and_then(|value| {
@@ -1841,7 +1862,7 @@ fn quote_style(handle: Hdbc, engine: &str) -> ((char, char), char, u16) {
 fn catalog_parts(engine: &str, database: &str, table: &str) -> (String, String, String) {
     let prefix_catalog = !matches!(
         engine.to_ascii_lowercase().as_str(),
-        "postgresql" | "postgres" | "oracle" | "sqlite"
+        "postgresql" | "postgres" | "oracle" | "sqlite" | "access"
     );
     let (schema, bare) = match table.rsplit_once('.') {
         Some((schema, bare)) => (schema.to_string(), bare.to_string()),

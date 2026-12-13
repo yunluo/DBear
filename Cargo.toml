@@ -11,7 +11,7 @@ members = [
     "crates/rustgrid-postgresql",
     "crates/rustgrid-oracle",
     "crates/rustgrid-redis",
-    "crates/rustgrid-mongodb",
+    "crates/rustgrid-access",
     "crates/rustgrid-tunnel",
     "crates/rustgrid-odbc",
     "crates/rustgrid-config",
@@ -42,7 +42,7 @@ rustgrid-oracle = { path = "crates/rustgrid-oracle" }
 rustgrid-tunnel = { path = "crates/rustgrid-tunnel" }
 rustgrid-odbc = { path = "crates/rustgrid-odbc" }
 rustgrid-redis = { path = "crates/rustgrid-redis" }
-rustgrid-mongodb = { path = "crates/rustgrid-mongodb" }
+rustgrid-access = { path = "crates/rustgrid-access" }
 rustgrid-config = { path = "crates/rustgrid-config" }
 
 async-trait = "0.1"
@@ -67,13 +67,6 @@ oracledb = { version = "=26.0.0-beta.4", default-features = false }
 # Redis: the official redis-rs client. The driver enables only the async, cluster, sentinel and
 # rustls-TLS features it uses, so the tree stays small.
 redis = { version = "0.32", default-features = false }
-# MongoDB: the official Rust driver, rustls TLS and BSON 3. DNS/SRV resolution, compression and
-# the KMS integrations are left off so the tree stays small (TLS reuses rustls, already present).
-mongodb = { version = "3.10", default-features = false, features = [
-    "bson-3",
-    "rustls-tls",
-    "compat-3-3-0",
-] }
 libloading = "0.8"
 bb8 = { version = "0.9", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
@@ -172,7 +165,8 @@ libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 # mongodb 3.10.2 with MongoDB 4.2 support restored (3.9 dropped it) and the pre-4.4 SCRAM final
 # round. 3.10.2 is the newest 3.10 with its security patches. See
 # `vendor/mongodb/RUSTGRID_PATCHES.md`.
-mongodb = { path = "vendor/mongodb" }
+# MongoDB was removed from DBear's engine set (see ROADMAP "明确不做"): the vendor tree stays on
+# disk only so the patch history is not lost.
 
 [profile.dev]
 # Debug artifacts used to dwarf the sources: `target/debug` passed 40 GB, almost all of it DWARF

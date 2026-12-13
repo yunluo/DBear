@@ -14,4 +14,4 @@ mod connection;
 mod driver;
 
 pub use connection::OdbcConnection;
-pub use driver::OdbcDriver;
+pub use driver::{OdbcDriver, connect_with, escape_attribute_value};

@@ -20,7 +20,6 @@ use rustgrid_core::{
 };
 use serde_json::{Map, Value, json};
 
-use rustgrid_mongodb::MongoDriver;
 use rustgrid_mysql::MysqlDriver;
 use rustgrid_oracle::OracleDriver;
 use rustgrid_postgresql::PostgresDriver;
@@ -113,7 +112,6 @@ async fn run(args: Args) -> i32 {
             "postgresql" => Box::new(PostgresDriver::new()),
             "sqlite" => Box::new(SqliteDriver::new()),
             "oracle" => Box::new(OracleDriver::new()),
-            "mongodb" => Box::new(MongoDriver::new()),
             other => {
                 failures.insert(other.to_string(), json!("unsupported engine"));
                 continue;
@@ -313,7 +311,6 @@ async fn bench_engine(
         .await?;
 
         let id_column = match name {
-            "mongodb" => "_id",
             "oracle" => "ID",
             _ => "id",
         };
