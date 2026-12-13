@@ -12,6 +12,11 @@
 //! * **DBX** — DBX's plain JSON export: either a bare array of connections or an object with a
 //!   `connections` array (DBX's own `format: "dbx-config"` bundle). Encrypted DBX exports are not
 //!   supported and are rejected when their JSON does not carry the expected shape.
+//! * **DBeaver** (`data-sources.json`) — DBeaver 6.1+'s per-project JSON: a `connections` map whose
+//!   entries carry a `provider` (DBeaver's engine id) plus a `configuration` object. Passwords and
+//!   the username live in DBeaver's OS secure storage, so they never import — the first connect
+//!   prompts for them, the same as a fresh connection. Legacy `.dbeaver-data-sources.xml` (Java
+//!   bean XML) is not supported.
 //!
 //! `TransferConnection` is the common DTO the app turns into [`ConnectionProfile`]s; keeping the
 //! parsers here means a new external format is one function, with no UI changes.
@@ -112,6 +117,7 @@ pub enum SourceFormat {
     RustGrid,
     Navicat,
     Dbx,
+    DBeaver,
 }
 
 /// The result of parsing a transfer file: the connections that map onto a supported engine, the
@@ -137,6 +143,7 @@ pub fn parse(content: &str, format: SourceFormat) -> Result<ParsedConnections, T
         SourceFormat::RustGrid => parse_rustgrid(content),
         SourceFormat::Navicat => parse_navicat(content),
         SourceFormat::Dbx => parse_dbx(content),
+        SourceFormat::DBeaver => parse_dbeaver(content),
     }
 }
 
@@ -781,6 +788,264 @@ fn dbx_tunnel(value: Option<&serde_json::Value>) -> Option<TunnelLayer> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// DBeaver `data-sources.json`
+// ---------------------------------------------------------------------------------------------
+
+/// DBeaver's provider id mapped onto this app's driver ids. The PostgreSQL-family providers are
+/// wire-compatible, so they all import as PostgreSQL; every other provider (DBeaver Pro engines,
+/// OLAP, big data) is skipped. `configurationType: "URL"` connections are matched by the JDBC
+/// prefix as a fallback.
+fn dbeaver_driver(provider: &str, url: Option<&str>) -> Option<&'static str> {
+    match provider {
+        "postgresql" | "edb" | "timescaledb" | "yugabytedb" | "cockroachdb" | "redshift"
+        | "yellowbrick" | "materialize" | "risingwave" | "greenplum" | "kingbase" => {
+            Some("postgresql")
+        }
+        "mysql" | "tidb" | "doris" | "oceanbase" | "polardbx" => Some("mysql"),
+        "mariadb" => Some("mariadb"),
+        "mssql" | "babelfish" => Some("sqlserver"),
+        "oracle" => Some("oracle"),
+        "sqlite" | "libsql" => Some("sqlite"),
+        _ => url.and_then(dbeaver_driver_from_url),
+    }
+}
+
+/// Read a driver id out of a JDBC URL prefix.
+fn dbeaver_driver_from_url(url: &str) -> Option<&'static str> {
+    let url = url.trim().to_ascii_lowercase();
+    let rest = url.strip_prefix("jdbc:")?;
+    let family = rest.split(':').next()?;
+    match family {
+        "postgresql" => Some("postgresql"),
+        "mysql" | "mariadb" => Some("mysql"),
+        "sqlserver" => Some("sqlserver"),
+        "oracle" => Some("oracle"),
+        "sqlite" => Some("sqlite"),
+        _ => None,
+    }
+}
+
+fn parse_dbeaver(content: &str) -> Result<ParsedConnections, TransferError> {
+    let value: serde_json::Value =
+        serde_json::from_str(content).map_err(|error| TransferError::Parse(error.to_string()))?;
+    let map = value
+        .get("connections")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| {
+            TransferError::Parse("no connections map (is this a data-sources.json?)".to_string())
+        })?;
+
+    let mut parsed = ParsedConnections::default();
+    for (id, entry) in map {
+        match dbeaver_connection(id, entry) {
+            Some(connection) => parsed.connections.push(connection),
+            None => parsed.skipped += 1,
+        }
+    }
+    Ok(parsed)
+}
+
+/// Map one DBeaver connection onto a transfer entry. Passwords never import: modern DBeaver keeps
+/// them in its OS secure storage (Equinox keyring), which is not portable — the first connect
+/// prompts for the password, the same as a fresh connection.
+fn dbeaver_connection(id: &str, entry: &serde_json::Value) -> Option<TransferConnection> {
+    let object = entry.as_object()?;
+    let provider = get_str(object, "provider").unwrap_or_default();
+    let configuration = object
+        .get("configuration")
+        .and_then(serde_json::Value::as_object);
+    let url = configuration
+        .and_then(|configuration| get_str(configuration, "url"))
+        .filter(|value| !value.is_empty());
+    let driver = dbeaver_driver(&provider, url.as_deref())?;
+
+    let name = get_str(object, "name")
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| driver.to_string());
+
+    let mut host = String::new();
+    let mut port = 0;
+    let mut database = None;
+    let mut settings = ConnectionOptions::default();
+
+    if let Some(configuration) = configuration {
+        if driver == "sqlite" {
+            // DBeaver keeps the database file path in `configuration.database`.
+            database = get_str(configuration, "database")
+                .or_else(|| get_str(configuration, "path"))
+                .filter(|value| !value.is_empty());
+        } else {
+            host = get_str(configuration, "host").unwrap_or_default();
+            port = get_str(configuration, "port")
+                .and_then(|value| value.trim().parse::<u16>().ok())
+                .filter(|port| *port > 0)
+                .unwrap_or(0);
+            database = get_str(configuration, "database").filter(|value| !value.is_empty());
+        }
+        // A URL-configured connection carries everything in `url`; parse the standard JDBC forms
+        // when the manual fields are empty.
+        let manual = if driver == "sqlite" {
+            database.is_none()
+        } else {
+            host.is_empty()
+        };
+        if manual
+            && let Some((url_host, url_port, url_database)) =
+                parse_jdbc_url(url.as_deref().unwrap_or_default(), driver)
+        {
+            host = url_host;
+            port = url_port;
+            database = url_database.or(database);
+        }
+    }
+
+    // The SSH tunnel handler (`configuration.handlers["ssh"]`): host/port/credentials live in its
+    // `properties`, the account in the handler itself.
+    if let Some(ssh) = configuration
+        .and_then(|configuration| configuration.get("handlers"))
+        .and_then(serde_json::Value::as_object)
+        .and_then(|handlers| handlers.get("ssh"))
+        .and_then(serde_json::Value::as_object)
+        .filter(|ssh| ssh.get("enabled").and_then(serde_json::Value::as_bool) != Some(false))
+    {
+        let properties = ssh.get("properties").and_then(serde_json::Value::as_object);
+        let tunnel_host = properties
+            .and_then(|properties| get_str(properties, "host"))
+            .unwrap_or_default();
+        let tunnel_user = get_str(ssh, "user").unwrap_or_default();
+        if !tunnel_host.is_empty() && !tunnel_user.is_empty() {
+            let auth = properties
+                .and_then(|properties| get_str(properties, "authType"))
+                .unwrap_or_default();
+            let key_path = properties
+                .and_then(|properties| get_str(properties, "publicKeyFile"))
+                .unwrap_or_default();
+            let uses_key = auth.eq_ignore_ascii_case("PUBLIC_KEY")
+                || (auth.is_empty() && !key_path.is_empty());
+            settings.tunnel.push(TunnelLayer {
+                kind: TunnelKind::Ssh,
+                host: tunnel_host,
+                port: properties
+                    .and_then(|properties| get_str(properties, "port"))
+                    .and_then(|value| value.trim().parse::<u16>().ok())
+                    .filter(|port| *port > 0)
+                    .unwrap_or(22),
+                username: tunnel_user,
+                password: if uses_key {
+                    String::new()
+                } else {
+                    get_str(ssh, "password").unwrap_or_default()
+                },
+                key_path: if uses_key { key_path } else { String::new() },
+                auth: if uses_key {
+                    TunnelAuth::KeyFile
+                } else {
+                    TunnelAuth::Password
+                },
+            });
+        }
+    }
+
+    Some(TransferConnection {
+        id: Some(id.to_string()),
+        name,
+        driver: driver.to_string(),
+        host,
+        port,
+        username: configuration
+            .and_then(|configuration| get_str(configuration, "user"))
+            .unwrap_or_default(),
+        database,
+        options: BTreeMap::new(),
+        settings,
+        password: None,
+        color: None,
+    })
+}
+
+/// Split a standard JDBC URL into `(host, port, database/service/path)`. Covers the families the
+/// importer maps: `jdbc:engine://host:port/name`, SQL Server's `;databaseName=`,
+/// Oracle's `//host:port/service` and SQLite's `jdbc:sqlite:/path`.
+fn parse_jdbc_url(url: &str, driver: &str) -> Option<(String, u16, Option<String>)> {
+    let rest = url.trim().strip_prefix("jdbc:")?;
+    let (family, rest) = rest.split_once(':')?;
+    if family.eq_ignore_ascii_case("sqlite") {
+        return Some((String::new(), 0, Some(rest.trim().to_string())));
+    }
+    if family.eq_ignore_ascii_case("oracle") {
+        // jdbc:oracle:thin:@//host:port/service or jdbc:oracle:thin:@host:port:sid — everything
+        // before the `@` (`thin:` and friends) is the JDBC driver type, not the host.
+        let rest = rest.rsplit_once('@').map(|(_, tail)| tail).unwrap_or(rest);
+        if let Some(rest) = rest.strip_prefix("//") {
+            let mut parts = rest.splitn(3, ['/', ':']);
+            let host = parts.next()?.to_string();
+            let port = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1521);
+            let service = parts.next().map(str::to_string);
+            return Some((host, port, service));
+        }
+        let mut parts = rest.splitn(3, ':');
+        let host = parts.next()?.to_string();
+        let port = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1521);
+        return Some((host, port, parts.next().map(str::to_string)));
+    }
+    if !rest.starts_with("//") {
+        return None;
+    }
+    let rest = &rest[2..];
+    // Everything after the first `;` is the parameter list (`;databaseName=…;encrypt=true`); the
+    // head is `host:port` optionally followed by `/path`.
+    let mut segments = rest.split(';');
+    let head = segments.next().unwrap_or_default();
+    let (authority, path) = match head.split_once('/') {
+        Some(split) => split,
+        None => (head, ""),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host.to_string(), port.parse().unwrap_or(0)),
+        None => (authority.to_string(), 0),
+    };
+    // SQL Server keeps the database in `;databaseName=…`; the other families use the URL's path
+    // (percent-escaped, as DBeaver writes it).
+    let database = segments
+        .find_map(|pair| {
+            pair.split_once('=')
+                .filter(|(key, _)| {
+                    key.eq_ignore_ascii_case("databaseName") || key.eq_ignore_ascii_case("database")
+                })
+                .map(|(_, value)| value.to_string())
+        })
+        .or_else(|| (!path.is_empty()).then(|| urldecode(path)));
+    let default_port = match driver {
+        "mysql" => 3306,
+        "sqlserver" => 1433,
+        _ => 5432,
+    };
+    Some((host, if port == 0 { default_port } else { port }, database))
+}
+
+/// Decode the `%xx` escapes and `+` a JDBC URL may carry in its path part.
+fn urldecode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '+' => out.push(' '),
+            '%' => {
+                let hex = chars.by_ref().take(2).collect::<String>();
+                if let Ok(byte) = u8::from_str_radix(&hex, 16) {
+                    out.push(byte as char);
+                } else {
+                    out.push('%');
+                    out.push_str(&hex);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------------------------
 
@@ -1102,5 +1367,117 @@ mod tests {
     fn dbx_rejects_encrypted_payload() {
         let text = r#"{"format":"dbx-config-encrypted","data":"...."}"#;
         assert!(parse(text, SourceFormat::Dbx).is_err());
+    }
+
+    #[test]
+    fn dbeaver_parses_a_data_sources_json() {
+        let text = r#"{
+            "folders": {},
+            "connections": {
+                "postgres-jdbc-1": {
+                    "provider": "postgresql",
+                    "driver": "postgres-jdbc",
+                    "name": "postgres",
+                    "save-password": true,
+                    "configuration": {
+                        "host": "localhost",
+                        "port": "5432",
+                        "database": "postgres",
+                        "configurationType": "MANUAL",
+                        "auth-model": "native"
+                    }
+                }
+            }
+        }"#;
+        let parsed = parse(text, SourceFormat::DBeaver).unwrap();
+        assert_eq!(parsed.connections.len(), 1);
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.id.as_deref(), Some("postgres-jdbc-1"));
+        assert_eq!(connection.name, "postgres");
+        assert_eq!(connection.driver, "postgresql");
+        assert_eq!(connection.host, "localhost");
+        assert_eq!(connection.port, 5432);
+        assert_eq!(connection.database, Some("postgres".to_string()));
+        // Passwords never import from DBeaver: they live in its OS secure storage.
+        assert_eq!(connection.password, None);
+    }
+
+    #[test]
+    fn dbeaver_maps_the_postgresql_family_and_skips_other_engines() {
+        let text = r#"{"connections":{
+            "a":{"provider":"timescaledb","name":"ts","configuration":{"host":"h","port":"5433"}},
+            "b":{"provider":"babelfish","name":"bf","configuration":{"host":"h","port":"1433"}},
+            "c":{"provider":"libsql","name":"li","configuration":{"database":"/data/app.db"}},
+            "d":{"provider":"duckdb","name":"skip-me"}
+        }}"#;
+        let parsed = parse(text, SourceFormat::DBeaver).unwrap();
+        assert_eq!(parsed.connections.len(), 3);
+        assert_eq!(parsed.connections[0].driver, "postgresql");
+        assert_eq!(parsed.connections[0].port, 5433);
+        assert_eq!(parsed.connections[1].driver, "sqlserver");
+        assert_eq!(
+            parsed.connections[2].database,
+            Some("/data/app.db".to_string())
+        );
+        assert!(parsed.connections[2].host.is_empty());
+        assert_eq!(parsed.skipped, 1);
+    }
+
+    #[test]
+    fn dbeaver_parses_a_jdbc_url_connection() {
+        let text = r#"{"connections":{
+            "a":{"provider":"postgresql","name":"url-pg","configuration":{
+                "configurationType":"URL","url":"jdbc:postgresql://db.internal:6543/appdb"}},
+            "b":{"provider":"mssql","name":"url-ms","configuration":{
+                "configurationType":"URL","url":"jdbc:sqlserver://ms:1433;databaseName=shop;encrypt=true"}},
+            "c":{"provider":"oracle","name":"url-or","configuration":{
+                "configurationType":"URL","url":"jdbc:oracle:thin:@//oradb:1521/FREEPDB1"}},
+            "d":{"provider":"sqlite","name":"url-sq","configuration":{
+                "configurationType":"URL","url":"jdbc:sqlite:/data/app.db"}}
+        }}"#;
+        let parsed = parse(text, SourceFormat::DBeaver).unwrap();
+        assert_eq!(parsed.connections.len(), 4);
+        let pg = &parsed.connections[0];
+        assert_eq!(pg.host, "db.internal");
+        assert_eq!(pg.port, 6543);
+        assert_eq!(pg.database, Some("appdb".to_string()));
+        let ms = &parsed.connections[1];
+        assert_eq!(ms.driver, "sqlserver");
+        assert_eq!(ms.host, "ms");
+        assert_eq!(ms.database, Some("shop".to_string()));
+        let oracle = &parsed.connections[2];
+        assert_eq!(oracle.host, "oradb");
+        assert_eq!(oracle.port, 1521);
+        assert_eq!(oracle.database, Some("FREEPDB1".to_string()));
+        let sqlite = &parsed.connections[3];
+        assert_eq!(sqlite.database, Some("/data/app.db".to_string()));
+        assert!(sqlite.host.is_empty());
+    }
+
+    #[test]
+    fn dbeaver_maps_an_ssh_tunnel_handler() {
+        let text = r#"{"connections":{
+            "a":{"provider":"mysql","name":"t","configuration":{
+                "host":"10.0.0.1","port":"3306",
+                "handlers":{"ssh":{
+                    "enabled":true,"user":"deploy",
+                    "properties":{"host":"jump","port":"2202","authType":"PUBLIC_KEY","publicKeyFile":"C:\\keys\\id_rsa"}
+                }}}
+            }
+        }}"#;
+        let parsed = parse(text, SourceFormat::DBeaver).unwrap();
+        let tunnel = &parsed.connections[0].settings.tunnel;
+        assert_eq!(tunnel.len(), 1);
+        assert_eq!(tunnel[0].host, "jump");
+        assert_eq!(tunnel[0].port, 2202);
+        assert_eq!(tunnel[0].username, "deploy");
+        assert_eq!(tunnel[0].auth, TunnelAuth::KeyFile);
+        assert_eq!(tunnel[0].key_path, "C:\\keys\\id_rsa");
+    }
+
+    #[test]
+    fn dbeaver_rejects_a_non_data_sources_file() {
+        assert!(parse(r#"{"connections":[]}"#, SourceFormat::DBeaver).is_err());
+        assert!(parse("not json", SourceFormat::DBeaver).is_err());
     }
 }

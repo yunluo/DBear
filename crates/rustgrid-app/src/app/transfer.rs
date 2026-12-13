@@ -16,6 +16,7 @@ pub(super) enum ConnectionImportKind {
     RustGrid,
     Navicat,
     Dbx,
+    DBeaver,
 }
 
 impl ConnectionImportKind {
@@ -24,6 +25,7 @@ impl ConnectionImportKind {
             ConnectionImportKind::RustGrid => SourceFormat::RustGrid,
             ConnectionImportKind::Navicat => SourceFormat::Navicat,
             ConnectionImportKind::Dbx => SourceFormat::Dbx,
+            ConnectionImportKind::DBeaver => SourceFormat::DBeaver,
         }
     }
 
@@ -33,6 +35,7 @@ impl ConnectionImportKind {
             ConnectionImportKind::RustGrid => "connection.import_rustgrid",
             ConnectionImportKind::Navicat => "connection.import_navicat",
             ConnectionImportKind::Dbx => "connection.import_dbx",
+            ConnectionImportKind::DBeaver => "connection.import_dbeaver",
         }
     }
 
@@ -42,6 +45,7 @@ impl ConnectionImportKind {
             ConnectionImportKind::RustGrid => ("RustGrid", &["rgc"]),
             ConnectionImportKind::Navicat => ("Navicat", &["ncx"]),
             ConnectionImportKind::Dbx => ("DBX", &["json", "dbx"]),
+            ConnectionImportKind::DBeaver => ("DBeaver", &["json"]),
         }
     }
 }
@@ -793,6 +797,7 @@ impl AppView {
             ConnectionImportKind::RustGrid,
             ConnectionImportKind::Navicat,
             ConnectionImportKind::Dbx,
+            ConnectionImportKind::DBeaver,
         ];
         let mut items = Vec::new();
         for kind in entries {
@@ -820,6 +825,7 @@ impl AppView {
             ),
             ("import-connections-navicat", ConnectionImportKind::Navicat),
             ("import-connections-dbx", ConnectionImportKind::Dbx),
+            ("import-connections-dbeaver", ConnectionImportKind::DBeaver),
         ];
         let zone = self.import_zone.clone();
         let mut flyout = ui::popup_panel(theme)

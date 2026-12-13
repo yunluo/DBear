@@ -4273,6 +4273,89 @@ mod nav_tests {
         assert!(snapshot.expanded);
     }
 
+    /// A partitioned table keeps its partitions under itself: they are not listed beside it
+    /// (DBeaver draws them as the parent's children).
+    #[test]
+    fn a_partitioned_table_nests_its_partitions() {
+        let mut parent = table("public.orders", rustgrid_core::ObjectKind::Table);
+        parent.partitioned = true;
+        let mut first = table("public.orders_2024", rustgrid_core::ObjectKind::Table);
+        first.partition_of = Some("public.orders".to_string());
+        let mut second = table("public.orders_2025", rustgrid_core::ObjectKind::Table);
+        second.partition_of = Some("public.orders".to_string());
+        let database = database(
+            "shop",
+            vec![
+                parent,
+                first,
+                second,
+                table("public.users", rustgrid_core::ObjectKind::Table),
+            ],
+            &["public"],
+        );
+        let mut database = database;
+        // The objects are read when the database is expanded.
+        database.expanded = true;
+        let snapshot =
+            snapshot_database(&database, 0, None, None, false, false).expect("a database");
+        let Loadable::Loaded(tables) = &snapshot.tables else {
+            panic!("tables should be loaded");
+        };
+        // The partitions are not listed beside their parent.
+        assert_eq!(
+            tables
+                .iter()
+                .map(|table| table.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["public.orders", "public.users"]
+        );
+        let parent = tables
+            .iter()
+            .find(|table| table.name == "public.orders")
+            .expect("the partitioned parent");
+        assert!(parent.partitioned);
+        assert_eq!(
+            parent
+                .partitions
+                .iter()
+                .map(|partition| partition.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["public.orders_2024", "public.orders_2025"]
+        );
+        assert!(
+            parent
+                .partitions
+                .iter()
+                .all(|partition| partition.is_partition)
+        );
+    }
+
+    /// Every schema keeps its own 表/视图 branch: opening one schema's tables does not open the
+    /// other schema's list.
+    #[test]
+    fn every_schema_keeps_its_own_category_branch() {
+        let mut database = database(
+            "shop",
+            vec![
+                table("public.users", rustgrid_core::ObjectKind::Table),
+                table("sales.orders", rustgrid_core::ObjectKind::Table),
+            ],
+            &["public", "sales"],
+        );
+        database.schema_categories.insert(
+            "public".to_string(),
+            CategoryExpansion {
+                tables: true,
+                ..CategoryExpansion::default()
+            },
+        );
+        let snapshot =
+            snapshot_database(&database, 0, None, None, false, false).expect("a database");
+        assert!(snapshot.categories_for(Some("public")).tables);
+        assert!(!snapshot.categories_for(Some("sales")).tables);
+        assert!(!snapshot.categories_for(None).tables);
+    }
+
     #[test]
     fn a_database_that_was_never_opened_is_not_searched_for_tables() {
         let mut database = database(
