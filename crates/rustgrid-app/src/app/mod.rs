@@ -19,7 +19,7 @@ use gpui::{
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
-    LanguageSetting, ThemeSetting, UpdateSource,
+    LanguageSetting, ThemeSetting,
 };
 use rustgrid_core::{
     AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection,
@@ -44,9 +44,8 @@ use crate::session::{
     BatchQuery, BatchResult, BatchTarget, BatchTargetState, Category, CategoryExpansion, CellRange,
     CellSelection, ConnectionNode, ConnectionStatus, DatabaseNode, EditAction, GridFieldLayout,
     GridState, Loadable, QueryHistoryEntry, QueryResultPlan, QueryResultSummary, QueryTab,
-    RoutineTab,
-    RoutineTabState, RunEntry, RunScope, SortRule, TableTreeDetails, ViewExplainTab, ViewTab,
-    ViewTabState, compute_column_widths, page_column_widths,
+    RoutineTab, RoutineTabState, RunEntry, RunScope, SortRule, TableTreeDetails, ViewExplainTab,
+    ViewTab, ViewTabState, compute_column_widths, page_column_widths,
 };
 use crate::sql::{self, SqlToken};
 use crate::theme::{ConnectionColor, Theme, UserTheme};
@@ -2968,12 +2967,6 @@ pub struct AppView {
     options_theme: ThemeSetting,
     /// The 常规 page's theme dropdown, built on the first Options open.
     theme_combo: Option<Entity<ComboBox>>,
-    /// Where the updater checks for and downloads a new release (选项 → 关于).
-    update_source: UpdateSource,
-    /// The staged 关于 page 更新源, applied on 确定 like every other Options setting.
-    options_update_source: UpdateSource,
-    /// The 关于 page's 更新源 dropdown, built on the first Options open.
-    update_source_combo: Option<Entity<ComboBox>>,
     /// The SQL editor font family; empty means the built-in default.
     editor_font_family: String,
     editor_font_size: u32,
@@ -3071,24 +3064,6 @@ pub struct AppView {
     options_window: Option<WindowHandle<gpui_kit::component::Root>>,
     /// Focus target for the Options window, so ESC works before any control is focused.
     options_focus: FocusHandle,
-    /// Update-check state, driving the titlebar update button and the 关于 page.
-    update_status: update::UpdateStatus,
-    /// The newest release's version, once a check has found one.
-    update_version: Option<String>,
-    /// The newer release's notes (its GitHub release body), which the check reads along with the
-    /// version. Only the release can carry them: the running build has no entry for a version newer
-    /// than itself. Drives the changelog at the foot of 关于, which appears exactly while this is
-    /// `Some` (see `update::changelog_panel`).
-    update_notes: Option<String>,
-    /// Live download progress for the in-flight install: `(bytes_downloaded, total_bytes)`.
-    /// `total_bytes` is `None` until the server's `Content-Length` is known. Cleared when the
-    /// install ends. Drives the titlebar percentage and the 关于 progress bar.
-    update_progress: Option<(u64, Option<u64>)>,
-    /// Whether the once-per-launch startup update check has been kicked off.
-    update_checked: bool,
-    /// Identifies the newest update check: a check that finishes after the 更新源 choice started
-    /// another one is stale and must not overwrite the newer result.
-    update_check_serial: u64,
     /// Last data revision handed to the cached `TreePane` / `TabBar`, so they re-render only when
     /// what they read from `AppView` actually changed (they are embedded with `.cached`, which
     /// otherwise freezes them until they are explicitly notified).
@@ -3316,7 +3291,6 @@ pub struct AppView {
 }
 
 mod backup;
-mod changelog;
 mod collection;
 mod connection_form;
 mod database;
@@ -3370,7 +3344,6 @@ mod toolbar;
 mod transfer;
 mod tree;
 mod ui;
-mod update;
 mod user;
 mod user_create;
 mod view;
@@ -3941,7 +3914,6 @@ impl AppView {
             single_click_open: settings.single_click_open,
             max_statements_per_run: settings.max_statements_per_run,
             stop_on_error: settings.stop_on_error,
-            update_source: settings.update_source,
             query_info_editors: std::collections::HashMap::new(),
             batch_error_editors: std::collections::HashMap::new(),
             last_shown_tab: None,
@@ -4059,7 +4031,6 @@ impl AppView {
             language_combo: None,
             options_theme: theme_setting,
             theme_combo: None,
-            update_source_combo: None,
             editor_font_family: settings.editor_font_family.clone(),
             editor_font_size: settings.editor_font_size,
             nav_font_family: settings.nav_font_family.clone(),
@@ -4101,7 +4072,6 @@ impl AppView {
             options_max_statements: settings.max_statements_per_run.to_string(),
             options_max_statements_input: None,
             options_stop_on_error: settings.stop_on_error,
-            options_update_source: settings.update_source,
             options_copy_menu: None,
             options_highlight: None,
             options_shortcuts: settings.shortcuts.clone(),
@@ -4119,12 +4089,6 @@ impl AppView {
             grid_size_combo: None,
             options_window: None,
             options_focus: cx.focus_handle(),
-            update_status: update::UpdateStatus::Idle,
-            update_version: None,
-            update_notes: None,
-            update_progress: None,
-            update_checked: false,
-            update_check_serial: 0,
             tree_revision: 0,
             tab_revision: 0,
             tree_layout,
@@ -4428,9 +4392,6 @@ impl AppView {
         // rest of the baked text above.
         install_app_menus(&mut **cx);
         self.menu_bar.update(cx, |bar, cx| bar.reload(cx));
-        // The newer release's notes are fetched in the UI language (see `changelog`), so an
-        // available release's notes have to be re-read in the new one.
-        self.refresh_update_notes(cx);
         self.sync_search_placeholders(cx);
         self.persist_settings();
         self.notify_object_pane(cx);
@@ -4719,7 +4680,6 @@ impl AppView {
             single_click_open: self.single_click_open,
             max_statements_per_run: self.max_statements_per_run,
             stop_on_error: self.stop_on_error,
-            update_source: self.update_source,
         }) {
             // Preferences failing to persist is not worth a modal; note it in the log line only.
             let _ = error;
@@ -5462,7 +5422,6 @@ impl AppView {
             self.save_database_combo.as_ref(),
             self.language_combo.as_ref(),
             self.theme_combo.as_ref(),
-            self.update_source_combo.as_ref(),
             self.editor_font_combo.as_ref(),
             self.editor_size_combo.as_ref(),
             self.nav_font_combo.as_ref(),
@@ -5838,12 +5797,7 @@ fn install_editor_highlight_theme(theme: Theme, cx: &mut App) {
         HighlightTheme::default_light()
     };
     let mut highlight = (*highlight).clone();
-    highlight.name = if dark {
-        "DBear Dark"
-    } else {
-        "DBear Light"
-    }
-    .to_string();
+    highlight.name = if dark { "DBear Dark" } else { "DBear Light" }.to_string();
     highlight.appearance = if dark {
         ThemeMode::Dark
     } else {
@@ -5907,13 +5861,9 @@ impl Render for AppView {
         } else {
             &self.theme_scheme_light
         };
-        self.theme = self.theme_by_id(id).unwrap_or_else(|| {
-            if dark {
-                Theme::dark()
-            } else {
-                Theme::light()
-            }
-        });
+        self.theme = self
+            .theme_by_id(id)
+            .unwrap_or_else(|| if dark { Theme::dark() } else { Theme::light() });
         if self.pending_activate {
             self.pending_activate = false;
             window.activate_window();
@@ -5959,12 +5909,6 @@ impl Render for AppView {
         self.sync_sync_combos(cx);
         self.sync_info(cx);
         self.sync_users(cx);
-        // Check for a newer release once per launch. The result only becomes visible if there is
-        // one (a titlebar button) or the user opens 选项 → 关于.
-        if !self.update_checked {
-            self.update_checked = true;
-            self.check_for_updates(false, cx);
-        }
         // Remember the main window so closing it can take the Backup/Restore window with it.
         if self.main_window_id.is_none() {
             self.main_window_id = Some(window.window_handle().window_id());

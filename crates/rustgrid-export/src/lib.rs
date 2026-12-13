@@ -555,13 +555,32 @@ fn temporal_kind(column_type: &str) -> Option<TemporalKind> {
 fn numeric_type(column_type: &str) -> bool {
     let base = column_type.trim().to_ascii_lowercase();
     const NUMERIC: [&str; 20] = [
-        "int", "integer", "smallint", "bigint", "tinyint", "mediumint", "int2", "int4", "int8",
-        "serial", "bigserial", "decimal", "numeric", "number", "real", "double", "float", "money",
-        "currency", "year",
+        "int",
+        "integer",
+        "smallint",
+        "bigint",
+        "tinyint",
+        "mediumint",
+        "int2",
+        "int4",
+        "int8",
+        "serial",
+        "bigserial",
+        "decimal",
+        "numeric",
+        "number",
+        "real",
+        "double",
+        "float",
+        "money",
+        "currency",
+        "year",
     ];
-    NUMERIC
-        .iter()
-        .any(|name| base == *name || base.starts_with(&format!("{name} ")) || base.starts_with(&format!("{name}(")))
+    NUMERIC.iter().any(|name| {
+        base == *name
+            || base.starts_with(&format!("{name} "))
+            || base.starts_with(&format!("{name}("))
+    })
 }
 
 /// Expand a two-digit time-zone offset (`+08`) to the `+08:00` spelling chrono's `%:z` parses.
@@ -1201,16 +1220,8 @@ mod tests {
         let sheet = workbook.sheet_names()[0].clone();
         let range = workbook.worksheet_range(&sheet).unwrap();
         // Header row is row 0; the data row is row 1.
-        let cell = |row: u32, col: u32| {
-            range
-                .get_value((row, col))
-                .cloned()
-                .unwrap_or(Data::Empty)
-        };
-        assert!(
-            matches!(cell(1, 0), Data::Float(_)),
-            "id should be numeric"
-        );
+        let cell = |row: u32, col: u32| range.get_value((row, col)).cloned().unwrap_or(Data::Empty);
+        assert!(matches!(cell(1, 0), Data::Float(_)), "id should be numeric");
         assert!(
             matches!(cell(1, 1), Data::DateTime(_)),
             "date should be a real Excel date, got {:?}",
@@ -1249,10 +1260,7 @@ mod tests {
             parse_temporal("2025-01-02 03:04:05", DateTime).is_some(),
             "a plain datetime"
         );
-        assert!(
-            parse_temporal("2025-01-02", Date).is_some(),
-            "a bare date"
-        );
+        assert!(parse_temporal("2025-01-02", Date).is_some(), "a bare date");
         assert!(parse_temporal("not a date", DateTime).is_none());
         assert_eq!(temporal_kind("timestamp with time zone"), Some(DateTime));
         assert_eq!(temporal_kind("DATETIME"), Some(DateTime));

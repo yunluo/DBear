@@ -151,15 +151,14 @@ impl AppView {
         let Some(database) = databases.get_mut(database_index) else {
             return;
         };
-        let details =
-            database
-                .table_details
-                .entry(table_name)
-                .or_insert(TableTreeDetails {
-                    expanded: false,
-                    columns: None,
-                    folders: Default::default(),
-                });
+        let details = database
+            .table_details
+            .entry(table_name)
+            .or_insert(TableTreeDetails {
+                expanded: false,
+                columns: None,
+                folders: Default::default(),
+            });
         details.expanded = !details.expanded;
         self.redraw_tree(cx);
         cx.notify();
@@ -279,8 +278,10 @@ impl AppView {
         folder: String,
         cx: &mut Context<'_, Self>,
     ) {
-        let needs_schema =
-            matches!(folder.as_str(), "constraints" | "foreign_keys" | "indexes" | "triggers");
+        let needs_schema = matches!(
+            folder.as_str(),
+            "constraints" | "foreign_keys" | "indexes" | "triggers"
+        );
         // The live connection handle is cloned up front so the node borrow below stays exclusive.
         let connection = if needs_schema {
             self.connection_arc(connection_index)

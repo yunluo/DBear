@@ -17,6 +17,11 @@ use gpui_kit::component::switch::Switch;
 use rfd::AsyncFileDialog;
 use rustgrid_config::{ConfigError, PendingDataDir};
 
+use super::toolbar::{GITHUB_URL, open_in_browser};
+
+/// This build's version, from the workspace `Cargo.toml`, shown on 关于.
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// The sentinel combo value for "use the built-in default font".
 const DEFAULT_FONT_VALUE: &str = "__default_font__";
 
@@ -104,15 +109,6 @@ fn theme_from_value(value: &str) -> ThemeSetting {
         "dark" => ThemeSetting::Dark,
         _ => ThemeSetting::System,
     }
-}
-
-/// The 关于 page's update sources: the GitHub release page and its CNB mirror. Both serve the same
-/// manifest (see `docs/update-sources.md`).
-fn update_source_options() -> Vec<ComboOption> {
-    vec![
-        ComboOption::new(UpdateSource::Github.value(), "GitHub"),
-        ComboOption::new(UpdateSource::Cnb.value(), "CNB"),
-    ]
 }
 
 /// The editor font families, the built-in default first.
@@ -461,7 +457,6 @@ impl AppView {
         self.options_restore_session = self.restore_session;
         self.options_single_click_open = self.single_click_open;
         self.options_stop_on_error = self.stop_on_error;
-        self.options_update_source = self.update_source;
         self.options_data_dir = self.config.root().display().to_string();
         self.options_data_dir_error = None;
         self.options_data_dir_moving = false;
@@ -472,8 +467,6 @@ impl AppView {
         self.ensure_language_combo(cx);
         self.ensure_theme_combo(cx);
         self.ensure_editor_combos(cx);
-        self.ensure_update_source_combo(cx);
-        self.sync_update_source_combo(cx);
         self.ensure_data_dir_input(cx);
         self.set_options_data_dir(self.options_data_dir.clone(), cx);
         let weak = cx.weak_entity();
@@ -528,12 +521,6 @@ impl AppView {
         // A data-directory move cannot be cancelled safely: let it finish first, then close.
         if self.options_data_dir_moving {
             return;
-        }
-        // A 更新源 pick is only saved by 应用 / 确定. Closing without applying discards it, so the
-        // check it started must not keep describing the discarded host: re-check the saved source.
-        if self.options_update_source != self.update_source {
-            self.options_update_source = self.update_source;
-            self.start_update_check(false, true, cx);
         }
         self.options_window = None;
         window.remove_window();
@@ -805,50 +792,6 @@ impl AppView {
                     }))
                     .child(label),
             )
-    }
-
-    /// Build the 关于 page's 更新源 dropdown on the first Options open, mirroring
-    /// `ensure_language_combo`. The choice is staged like every other Options setting and only
-    /// persisted on 确定, but picking another source re-checks at once so the status line describes
-    /// the host now selected instead of the previous check's.
-    fn ensure_update_source_combo(&mut self, cx: &mut Context<'_, Self>) {
-        if self.update_source_combo.is_some() {
-            return;
-        }
-        let theme = self.theme;
-        let weak = cx.weak_entity();
-        let selected = self.options_update_source.value();
-        let combo = cx.new(|cx| {
-            ComboBox::new(theme, update_source_options(), selected, 160.0, cx)
-                .field_width(120.0)
-                .height(28.0)
-                .text_size(12.5)
-                // Only GitHub and CNB: a search box over two rows is one click of friction.
-                .searchable(false)
-                .on_select(Rc::new(move |value, _window, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        let source = UpdateSource::from_value(value);
-                        if app.options_update_source != source {
-                            app.options_update_source = source;
-                            // The dropdown sits right above the status; a switch must not leave
-                            // the previous source's "up to date" line claiming to be this one's.
-                            app.start_update_check(true, true, cx);
-                        }
-                        cx.notify();
-                    });
-                }))
-        });
-        self.update_source_combo = Some(combo);
-    }
-
-    /// Point the 更新源 dropdown at the staged value; the entity outlives 取消, so a reopened
-    /// Options window must not show the discarded choice.
-    pub(super) fn sync_update_source_combo(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(combo) = self.update_source_combo.clone() else {
-            return;
-        };
-        let selected = self.options_update_source.value().to_string();
-        combo.update(cx, |combo, cx| combo.set_selected(selected, cx));
     }
 
     /// Build the 快捷键 page's search box on the first open; its text filters the command list by
@@ -1274,7 +1217,6 @@ impl AppView {
         self.restore_session = self.options_restore_session;
         self.single_click_open = self.options_single_click_open;
         self.stop_on_error = self.options_stop_on_error;
-        self.update_source = self.options_update_source;
         // The 编辑器 settings reach the editors that are already open, not only the next one: the
         // font is rendered from the wrapper's options every frame, and 显示行号 / 自动换行 are
         // pushed into each editor's state here.
@@ -1701,6 +1643,121 @@ impl AppView {
                     this.options_section = OptionsSection::About;
                     cx.notify();
                 })),
+            )
+    }
+
+    /// The 关于 page: app identity and the project's repository link. The app has no built-in
+    /// online update — this is a locally built fork, so the page is informational only.
+    fn options_about_body(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div().flex().flex_col().gap_3().w_full().child(
+            settings_card(theme)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_4()
+                        .w_full()
+                        .px(px(20.0))
+                        .py(px(18.0))
+                        .child(
+                            img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
+                                .w(px(48.0))
+                                .h(px(48.0))
+                                .rounded(px(12.0))
+                                .flex_none(),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .min_w(px(0.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_size(px(17.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .child(t!("app.title").to_string()),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(7.0))
+                                                .py(px(1.0))
+                                                .rounded_full()
+                                                .bg(rgb(theme.header_bg))
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(theme.text_muted))
+                                                .child(
+                                                    t!("about.version", version = APP_VERSION)
+                                                        .to_string(),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(t!("about.description").to_string()),
+                                ),
+                        ),
+                )
+                .child(self.about_github_link(theme)),
+        )
+    }
+
+    /// The repository link row at the bottom of 关于's identity card: icon, label, address and a
+    /// chevron, so it reads as an openable link instead of an unlabelled icon.
+    fn about_github_link(&self, theme: Theme) -> impl IntoElement {
+        div()
+            .id("about-github")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(20.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+            .on_click(|_event, _window, _cx| open_in_browser(GITHUB_URL))
+            .child(
+                svg()
+                    .path("icons/github.svg")
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.text))
+                    .child(t!("about.github").to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child("github.com/yisier/rustgrid"),
+            )
+            .child(div().flex_1())
+            .child(
+                svg()
+                    .path("icons/chevron-right.svg")
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
             )
     }
 
@@ -2571,7 +2628,6 @@ impl AppView {
     /// typed text parses to a different number, because an empty or invalid entry applies nothing.
     fn options_changed(&self) -> bool {
         self.options_language != self.language
-            || self.options_update_source != self.update_source
             || self.options_editor_font_family != self.editor_font_family
             || self.options_editor_font_size != self.editor_font_size
             || self.options_nav_font_family != self.nav_font_family
@@ -2655,7 +2711,6 @@ impl AppView {
                     this.options_restore_session = true;
                     this.options_single_click_open = false;
                     this.options_stop_on_error = false;
-                    this.options_update_source = UpdateSource::default();
                     this.restore_default_data_dir(cx);
                     this.set_options_max_statements(
                         rustgrid_config::DEFAULT_MAX_STATEMENTS.to_string(),
@@ -2665,7 +2720,6 @@ impl AppView {
                     this.sync_language_combo(cx);
                     this.sync_theme_combo(cx);
                     this.sync_editor_combos(cx);
-                    this.sync_update_source_combo(cx);
                     cx.notify();
                 }),
             ))

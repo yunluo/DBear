@@ -99,7 +99,10 @@ impl AppView {
     ) -> AnyElement {
         let cells: [(SharedString, f32); 7] = [
             (SharedString::from(format_time(entry.at)), COLUMNS[0].1),
-            (SharedString::from(t!("history.type.sql").to_string()), COLUMNS[1].1),
+            (
+                SharedString::from(t!("history.type.sql").to_string()),
+                COLUMNS[1].1,
+            ),
             (
                 SharedString::from(single_line(&entry.statement)),
                 COLUMNS[2].1,

@@ -856,8 +856,16 @@ impl GridView {
             .unwrap_or_default();
         // Booleans bind as true/false (Postgres rejects 1/0 for `boolean`), bit-like columns as
         // 1/0 (SQL Server's `bit` has no boolean literal in a parameter binding).
-        let on = if data_type.contains("bool") { "true" } else { "1" };
-        let off = if data_type.contains("bool") { "false" } else { "0" };
+        let on = if data_type.contains("bool") {
+            "true"
+        } else {
+            "1"
+        };
+        let off = if data_type.contains("bool") {
+            "false"
+        } else {
+            "0"
+        };
         let nullable = self
             .state
             .columns

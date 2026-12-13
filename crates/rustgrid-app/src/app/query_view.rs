@@ -230,9 +230,7 @@ impl AppView {
                     theme.text,
                     theme.icon_connection,
                     run_enabled,
-                    cx.listener(move |this, _event, _window, cx| {
-                        this.run_query(RunScope::All, cx)
-                    }),
+                    cx.listener(move |this, _event, _window, cx| this.run_query(RunScope::All, cx)),
                 )
                 .tooltip(ui::text_tooltip(script_tooltip)),
             )

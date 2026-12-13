@@ -276,9 +276,7 @@ impl GridView {
             let toggle_weak = weak.clone();
             list = list.child(
                 div()
-                    .id(SharedString::from(format!(
-                        "value-filter-row-{row_value}"
-                    )))
+                    .id(SharedString::from(format!("value-filter-row-{row_value}")))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -489,10 +487,7 @@ impl GridView {
 
 /// The column's filter tree without its list conditions (`IN`/`NOT IN`); groups that end up empty
 /// disappear, so a tree that held nothing else collapses to `[]`.
-pub(super) fn remove_column_list_conditions(
-    nodes: &[FilterNode],
-    column: &str,
-) -> Vec<FilterNode> {
+pub(super) fn remove_column_list_conditions(nodes: &[FilterNode], column: &str) -> Vec<FilterNode> {
     let mut out = Vec::new();
     for node in nodes {
         match node {

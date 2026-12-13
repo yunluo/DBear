@@ -7,64 +7,238 @@ use gpui::{AssetSource, Result, SharedString};
 /// cut-outs). The white paths are glyphs inside coloured bodies, so they are kept as-is; the marks
 /// render in full colour through [`crate::app::tree_img`].
 const DBEAVER_ICONS: &[(&str, &[u8])] = &[
-    ("icons/dbeaver/database.svg", include_bytes!("../assets/icons/dbeaver/database.svg")),
-    ("icons/dbeaver/schema.svg", include_bytes!("../assets/icons/dbeaver/schema.svg")),
-    ("icons/dbeaver/schema_system.svg", include_bytes!("../assets/icons/dbeaver/schema_system.svg")),
-    ("icons/dbeaver/folder.svg", include_bytes!("../assets/icons/dbeaver/folder.svg")),
-    ("icons/dbeaver/folder_database.svg", include_bytes!("../assets/icons/dbeaver/folder_database.svg")),
-    ("icons/dbeaver/folder_schema.svg", include_bytes!("../assets/icons/dbeaver/folder_schema.svg")),
-    ("icons/dbeaver/folder_table.svg", include_bytes!("../assets/icons/dbeaver/folder_table.svg")),
-    ("icons/dbeaver/folder_view.svg", include_bytes!("../assets/icons/dbeaver/folder_view.svg")),
-    ("icons/dbeaver/folder_key.svg", include_bytes!("../assets/icons/dbeaver/folder_key.svg")),
-    ("icons/dbeaver/folder_constraint.svg", include_bytes!("../assets/icons/dbeaver/folder_constraint.svg")),
-    ("icons/dbeaver/folder_info.svg", include_bytes!("../assets/icons/dbeaver/folder_info.svg")),
-    ("icons/dbeaver/folder_link.svg", include_bytes!("../assets/icons/dbeaver/folder_link.svg")),
-    ("icons/dbeaver/table.svg", include_bytes!("../assets/icons/dbeaver/table.svg")),
-    ("icons/dbeaver/table_external.svg", include_bytes!("../assets/icons/dbeaver/table_external.svg")),
-    ("icons/dbeaver/partition.svg", include_bytes!("../assets/icons/dbeaver/partition.svg")),
-    ("icons/dbeaver/view.svg", include_bytes!("../assets/icons/dbeaver/view.svg")),
-    ("icons/dbeaver/view_shared.svg", include_bytes!("../assets/icons/dbeaver/view_shared.svg")),
-    ("icons/dbeaver/column.svg", include_bytes!("../assets/icons/dbeaver/column.svg")),
-    ("icons/dbeaver/columns.svg", include_bytes!("../assets/icons/dbeaver/columns.svg")),
-    ("icons/dbeaver/attribute.svg", include_bytes!("../assets/icons/dbeaver/attribute.svg")),
-    ("icons/dbeaver/key.svg", include_bytes!("../assets/icons/dbeaver/key.svg")),
-    ("icons/dbeaver/unique_constraint.svg", include_bytes!("../assets/icons/dbeaver/unique_constraint.svg")),
-    ("icons/dbeaver/constraint.svg", include_bytes!("../assets/icons/dbeaver/constraint.svg")),
-    ("icons/dbeaver/foreign_key.svg", include_bytes!("../assets/icons/dbeaver/foreign_key.svg")),
-    ("icons/dbeaver/foreign_key_column.svg", include_bytes!("../assets/icons/dbeaver/foreign_key_column.svg")),
-    ("icons/dbeaver/index.svg", include_bytes!("../assets/icons/dbeaver/index.svg")),
-    ("icons/dbeaver/sequence.svg", include_bytes!("../assets/icons/dbeaver/sequence.svg")),
-    ("icons/dbeaver/function.svg", include_bytes!("../assets/icons/dbeaver/function.svg")),
-    ("icons/dbeaver/procedure.svg", include_bytes!("../assets/icons/dbeaver/procedure.svg")),
-    ("icons/dbeaver/trigger.svg", include_bytes!("../assets/icons/dbeaver/trigger.svg")),
-    ("icons/dbeaver/package.svg", include_bytes!("../assets/icons/dbeaver/package.svg")),
-    ("icons/dbeaver/synonym.svg", include_bytes!("../assets/icons/dbeaver/synonym.svg")),
-    ("icons/dbeaver/reference.svg", include_bytes!("../assets/icons/dbeaver/reference.svg")),
-    ("icons/dbeaver/server.svg", include_bytes!("../assets/icons/dbeaver/server.svg")),
-    ("icons/dbeaver/user.svg", include_bytes!("../assets/icons/dbeaver/user.svg")),
-    ("icons/dbeaver/tablespace.svg", include_bytes!("../assets/icons/dbeaver/tablespace.svg")),
-    ("icons/dbeaver/data_type.svg", include_bytes!("../assets/icons/dbeaver/data_type.svg")),
-    ("icons/dbeaver/types/abc.svg", include_bytes!("../assets/icons/dbeaver/types/abc.svg")),
-    ("icons/dbeaver/types/any.svg", include_bytes!("../assets/icons/dbeaver/types/any.svg")),
-    ("icons/dbeaver/types/array.svg", include_bytes!("../assets/icons/dbeaver/types/array.svg")),
-    ("icons/dbeaver/types/binary.svg", include_bytes!("../assets/icons/dbeaver/types/binary.svg")),
-    ("icons/dbeaver/types/boolean.svg", include_bytes!("../assets/icons/dbeaver/types/boolean.svg")),
-    ("icons/dbeaver/types/datetime.svg", include_bytes!("../assets/icons/dbeaver/types/datetime.svg")),
-    ("icons/dbeaver/types/document.svg", include_bytes!("../assets/icons/dbeaver/types/document.svg")),
-    ("icons/dbeaver/types/image.svg", include_bytes!("../assets/icons/dbeaver/types/image.svg")),
-    ("icons/dbeaver/types/json.svg", include_bytes!("../assets/icons/dbeaver/types/json.svg")),
-    ("icons/dbeaver/types/lob.svg", include_bytes!("../assets/icons/dbeaver/types/lob.svg")),
-    ("icons/dbeaver/types/number.svg", include_bytes!("../assets/icons/dbeaver/types/number.svg")),
-    ("icons/dbeaver/types/object.svg", include_bytes!("../assets/icons/dbeaver/types/object.svg")),
-    ("icons/dbeaver/types/reference.svg", include_bytes!("../assets/icons/dbeaver/types/reference.svg")),
-    ("icons/dbeaver/types/rowid.svg", include_bytes!("../assets/icons/dbeaver/types/rowid.svg")),
-    ("icons/dbeaver/types/string.svg", include_bytes!("../assets/icons/dbeaver/types/string.svg")),
-    ("icons/dbeaver/types/struct.svg", include_bytes!("../assets/icons/dbeaver/types/struct.svg")),
-    ("icons/dbeaver/types/sum.svg", include_bytes!("../assets/icons/dbeaver/types/sum.svg")),
-    ("icons/dbeaver/types/text.svg", include_bytes!("../assets/icons/dbeaver/types/text.svg")),
-    ("icons/dbeaver/types/unknown.svg", include_bytes!("../assets/icons/dbeaver/types/unknown.svg")),
-    ("icons/dbeaver/types/uuid.svg", include_bytes!("../assets/icons/dbeaver/types/uuid.svg")),
-    ("icons/dbeaver/types/xml.svg", include_bytes!("../assets/icons/dbeaver/types/xml.svg")),
+    (
+        "icons/dbeaver/database.svg",
+        include_bytes!("../assets/icons/dbeaver/database.svg"),
+    ),
+    (
+        "icons/dbeaver/schema.svg",
+        include_bytes!("../assets/icons/dbeaver/schema.svg"),
+    ),
+    (
+        "icons/dbeaver/schema_system.svg",
+        include_bytes!("../assets/icons/dbeaver/schema_system.svg"),
+    ),
+    (
+        "icons/dbeaver/folder.svg",
+        include_bytes!("../assets/icons/dbeaver/folder.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_database.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_database.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_schema.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_schema.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_table.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_table.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_view.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_view.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_key.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_key.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_constraint.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_constraint.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_info.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_info.svg"),
+    ),
+    (
+        "icons/dbeaver/folder_link.svg",
+        include_bytes!("../assets/icons/dbeaver/folder_link.svg"),
+    ),
+    (
+        "icons/dbeaver/table.svg",
+        include_bytes!("../assets/icons/dbeaver/table.svg"),
+    ),
+    (
+        "icons/dbeaver/table_external.svg",
+        include_bytes!("../assets/icons/dbeaver/table_external.svg"),
+    ),
+    (
+        "icons/dbeaver/partition.svg",
+        include_bytes!("../assets/icons/dbeaver/partition.svg"),
+    ),
+    (
+        "icons/dbeaver/view.svg",
+        include_bytes!("../assets/icons/dbeaver/view.svg"),
+    ),
+    (
+        "icons/dbeaver/view_shared.svg",
+        include_bytes!("../assets/icons/dbeaver/view_shared.svg"),
+    ),
+    (
+        "icons/dbeaver/column.svg",
+        include_bytes!("../assets/icons/dbeaver/column.svg"),
+    ),
+    (
+        "icons/dbeaver/columns.svg",
+        include_bytes!("../assets/icons/dbeaver/columns.svg"),
+    ),
+    (
+        "icons/dbeaver/attribute.svg",
+        include_bytes!("../assets/icons/dbeaver/attribute.svg"),
+    ),
+    (
+        "icons/dbeaver/key.svg",
+        include_bytes!("../assets/icons/dbeaver/key.svg"),
+    ),
+    (
+        "icons/dbeaver/unique_constraint.svg",
+        include_bytes!("../assets/icons/dbeaver/unique_constraint.svg"),
+    ),
+    (
+        "icons/dbeaver/constraint.svg",
+        include_bytes!("../assets/icons/dbeaver/constraint.svg"),
+    ),
+    (
+        "icons/dbeaver/foreign_key.svg",
+        include_bytes!("../assets/icons/dbeaver/foreign_key.svg"),
+    ),
+    (
+        "icons/dbeaver/foreign_key_column.svg",
+        include_bytes!("../assets/icons/dbeaver/foreign_key_column.svg"),
+    ),
+    (
+        "icons/dbeaver/index.svg",
+        include_bytes!("../assets/icons/dbeaver/index.svg"),
+    ),
+    (
+        "icons/dbeaver/sequence.svg",
+        include_bytes!("../assets/icons/dbeaver/sequence.svg"),
+    ),
+    (
+        "icons/dbeaver/function.svg",
+        include_bytes!("../assets/icons/dbeaver/function.svg"),
+    ),
+    (
+        "icons/dbeaver/procedure.svg",
+        include_bytes!("../assets/icons/dbeaver/procedure.svg"),
+    ),
+    (
+        "icons/dbeaver/trigger.svg",
+        include_bytes!("../assets/icons/dbeaver/trigger.svg"),
+    ),
+    (
+        "icons/dbeaver/package.svg",
+        include_bytes!("../assets/icons/dbeaver/package.svg"),
+    ),
+    (
+        "icons/dbeaver/synonym.svg",
+        include_bytes!("../assets/icons/dbeaver/synonym.svg"),
+    ),
+    (
+        "icons/dbeaver/reference.svg",
+        include_bytes!("../assets/icons/dbeaver/reference.svg"),
+    ),
+    (
+        "icons/dbeaver/server.svg",
+        include_bytes!("../assets/icons/dbeaver/server.svg"),
+    ),
+    (
+        "icons/dbeaver/user.svg",
+        include_bytes!("../assets/icons/dbeaver/user.svg"),
+    ),
+    (
+        "icons/dbeaver/tablespace.svg",
+        include_bytes!("../assets/icons/dbeaver/tablespace.svg"),
+    ),
+    (
+        "icons/dbeaver/data_type.svg",
+        include_bytes!("../assets/icons/dbeaver/data_type.svg"),
+    ),
+    (
+        "icons/dbeaver/types/abc.svg",
+        include_bytes!("../assets/icons/dbeaver/types/abc.svg"),
+    ),
+    (
+        "icons/dbeaver/types/any.svg",
+        include_bytes!("../assets/icons/dbeaver/types/any.svg"),
+    ),
+    (
+        "icons/dbeaver/types/array.svg",
+        include_bytes!("../assets/icons/dbeaver/types/array.svg"),
+    ),
+    (
+        "icons/dbeaver/types/binary.svg",
+        include_bytes!("../assets/icons/dbeaver/types/binary.svg"),
+    ),
+    (
+        "icons/dbeaver/types/boolean.svg",
+        include_bytes!("../assets/icons/dbeaver/types/boolean.svg"),
+    ),
+    (
+        "icons/dbeaver/types/datetime.svg",
+        include_bytes!("../assets/icons/dbeaver/types/datetime.svg"),
+    ),
+    (
+        "icons/dbeaver/types/document.svg",
+        include_bytes!("../assets/icons/dbeaver/types/document.svg"),
+    ),
+    (
+        "icons/dbeaver/types/image.svg",
+        include_bytes!("../assets/icons/dbeaver/types/image.svg"),
+    ),
+    (
+        "icons/dbeaver/types/json.svg",
+        include_bytes!("../assets/icons/dbeaver/types/json.svg"),
+    ),
+    (
+        "icons/dbeaver/types/lob.svg",
+        include_bytes!("../assets/icons/dbeaver/types/lob.svg"),
+    ),
+    (
+        "icons/dbeaver/types/number.svg",
+        include_bytes!("../assets/icons/dbeaver/types/number.svg"),
+    ),
+    (
+        "icons/dbeaver/types/object.svg",
+        include_bytes!("../assets/icons/dbeaver/types/object.svg"),
+    ),
+    (
+        "icons/dbeaver/types/reference.svg",
+        include_bytes!("../assets/icons/dbeaver/types/reference.svg"),
+    ),
+    (
+        "icons/dbeaver/types/rowid.svg",
+        include_bytes!("../assets/icons/dbeaver/types/rowid.svg"),
+    ),
+    (
+        "icons/dbeaver/types/string.svg",
+        include_bytes!("../assets/icons/dbeaver/types/string.svg"),
+    ),
+    (
+        "icons/dbeaver/types/struct.svg",
+        include_bytes!("../assets/icons/dbeaver/types/struct.svg"),
+    ),
+    (
+        "icons/dbeaver/types/sum.svg",
+        include_bytes!("../assets/icons/dbeaver/types/sum.svg"),
+    ),
+    (
+        "icons/dbeaver/types/text.svg",
+        include_bytes!("../assets/icons/dbeaver/types/text.svg"),
+    ),
+    (
+        "icons/dbeaver/types/unknown.svg",
+        include_bytes!("../assets/icons/dbeaver/types/unknown.svg"),
+    ),
+    (
+        "icons/dbeaver/types/uuid.svg",
+        include_bytes!("../assets/icons/dbeaver/types/uuid.svg"),
+    ),
+    (
+        "icons/dbeaver/types/xml.svg",
+        include_bytes!("../assets/icons/dbeaver/types/xml.svg"),
+    ),
 ];
 
 fn dbeaver_icon(path: &str) -> Option<&'static [u8]> {
@@ -87,13 +261,19 @@ impl AssetSource for Assets {
                 Some(include_bytes!("../assets/icons/drivers/postgresql.png"))
             }
             "icons/drivers/mysql.png" => Some(include_bytes!("../assets/icons/drivers/mysql.png")),
-            "icons/drivers/oracle.png" => Some(include_bytes!("../assets/icons/drivers/oracle.png")),
-            "icons/drivers/sqlite.png" => Some(include_bytes!("../assets/icons/drivers/sqlite.png")),
+            "icons/drivers/oracle.png" => {
+                Some(include_bytes!("../assets/icons/drivers/oracle.png"))
+            }
+            "icons/drivers/sqlite.png" => {
+                Some(include_bytes!("../assets/icons/drivers/sqlite.png"))
+            }
             "icons/drivers/sqlserver.png" => {
                 Some(include_bytes!("../assets/icons/drivers/sqlserver.png"))
             }
             "icons/drivers/redis.png" => Some(include_bytes!("../assets/icons/drivers/redis.png")),
-            "icons/drivers/access.png" => Some(include_bytes!("../assets/icons/drivers/access.png")),
+            "icons/drivers/access.png" => {
+                Some(include_bytes!("../assets/icons/drivers/access.png"))
+            }
             "icons/drivers/odbc.png" => Some(include_bytes!("../assets/icons/drivers/odbc.png")),
             "icons/connection.svg" => Some(include_bytes!("../assets/icons/connection.svg")),
             "icons/new_connection.svg" => {

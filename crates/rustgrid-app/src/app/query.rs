@@ -50,7 +50,12 @@ pub(super) fn generate_table_sql(
     let key_column = columns.iter().find(|column| column.primary_key);
     let key_name = key_column
         .map(|column| column.name.clone())
-        .unwrap_or_else(|| columns.first().map(|column| column.name.clone()).unwrap_or_default());
+        .unwrap_or_else(|| {
+            columns
+                .first()
+                .map(|column| column.name.clone())
+                .unwrap_or_default()
+        });
     match kind {
         GenSqlKind::Select => {
             let mut sql = String::from("SELECT ");
@@ -970,12 +975,7 @@ impl AppView {
         self.run_query_inner(RunScope::SelectionOrStatement, true, cx);
     }
 
-    fn run_query_inner(
-        &mut self,
-        scope: RunScope,
-        plan: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn run_query_inner(&mut self, scope: RunScope, plan: bool, cx: &mut Context<'_, Self>) {
         let Some(index) = self.active_query else {
             return;
         };

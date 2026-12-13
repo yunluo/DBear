@@ -15,8 +15,8 @@
 //! where the indentation gives the depth, `->` marks a child, and the following, deeper
 //! indented `Label: expression` lines are the node's conditions.
 
-use rustgrid_core::{CellValue, ColumnInfo};
 use rust_i18n::t;
+use rustgrid_core::{CellValue, ColumnInfo};
 
 /// One parsed plan node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,16 +145,11 @@ fn split_plan_tail(body: &str) -> (String, String, String, String) {
         if inner.starts_with("cost=") {
             // The estimated rows live inside the cost group: `cost=0.00..14.12 rows=3 width=64`.
             let group = inner.trim_start_matches("cost=");
-            cost = format_cost(
-                group
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or_default(),
-            );
+            cost = format_cost(group.split_whitespace().next().unwrap_or_default());
             if rows.is_empty()
-                && let Some(estimated) = group.split_whitespace().find_map(|part| {
-                    part.strip_prefix("rows=")
-                })
+                && let Some(estimated) = group
+                    .split_whitespace()
+                    .find_map(|part| part.strip_prefix("rows="))
             {
                 rows = estimated.to_string();
             }
@@ -193,12 +188,7 @@ fn parse_actual(inner: &str) -> (String, String) {
     let mut rows = String::new();
     for part in inner.split_whitespace() {
         if let Some(value) = part.strip_prefix("time=") {
-            time = value
-                .split("..")
-                .next()
-                .unwrap_or(value)
-                .trim()
-                .to_string();
+            time = value.split("..").next().unwrap_or(value).trim().to_string();
         } else if let Some(value) = part.strip_prefix("rows=") {
             rows = value.trim().to_string();
         }
@@ -329,9 +319,8 @@ mod tests {
 
     #[test]
     fn a_plan_without_an_execution_has_no_time() {
-        let nodes = parse_postgres_plan(&rows(&[
-            "Seq Scan on t  (cost=0.00..1.00 rows=1 width=8)",
-        ]));
+        let nodes =
+            parse_postgres_plan(&rows(&["Seq Scan on t  (cost=0.00..1.00 rows=1 width=8)"]));
         assert_eq!(nodes[0].time, "");
         assert_eq!(nodes[0].rows, "1");
     }

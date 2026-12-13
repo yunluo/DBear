@@ -857,7 +857,10 @@ impl Connection for SqliteConnection {
                 // designer models those as unique keys, alongside the primary key.
                 "u" => unique_keys.push(UniqueKeyDef {
                     name,
-                    columns: index_columns.into_iter().map(|column| column.name).collect(),
+                    columns: index_columns
+                        .into_iter()
+                        .map(|column| column.name)
+                        .collect(),
                 }),
                 // Only user-created indexes (`origin = 'c'`) round-trip as indexes: the
                 // primary-key and UNIQUE constraint indexes are implicit.
@@ -1797,15 +1800,14 @@ fn fragment_check(fragment: &str) -> Option<(Option<String>, String)> {
         return None;
     }
     // A leading `CONSTRAINT <name>` names the check; otherwise the caller numbers it.
-    let (named, search) = if trimmed.len() >= 10
-        && trimmed.as_bytes()[..10].eq_ignore_ascii_case(b"CONSTRAINT")
-    {
-        let after = trimmed[10..].trim_start();
-        let (name, rest) = split_first_token(after);
-        (Some(name), rest)
-    } else {
-        (None, trimmed)
-    };
+    let (named, search) =
+        if trimmed.len() >= 10 && trimmed.as_bytes()[..10].eq_ignore_ascii_case(b"CONSTRAINT") {
+            let after = trimmed[10..].trim_start();
+            let (name, rest) = split_first_token(after);
+            (Some(name), rest)
+        } else {
+            (None, trimmed)
+        };
 
     let bytes = search.as_bytes();
     let mut quote: Option<u8> = None;

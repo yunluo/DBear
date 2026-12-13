@@ -31,12 +31,12 @@ The password is stored only when **Remember password** is on, and it goes to the
 - Open **Backups** and take a `.rgbak` file before a large change.
 - Use **Sync** to compare two databases and preview every difference before writing.
 
-## Updates and removal
+## Removal
 
-Open **Options → About** to see the current version, check GitHub for a newer release and read that release's changelog. The app downloads the asset that matches the current platform and installs it in place.
+Open **Options → About** to see the current version. The app has no online updater: a new build is installed by replacing the executable (or the `.app` bundle) by hand.
 
 To remove RustGrid, delete the executable or the `.app` bundle. The configuration directory can be removed separately if you also want to delete connections, saved queries and backups.
 
 ::: tip Platform notes
-The macOS build is unsigned, so a quarantined download needs **Open** from the context menu once. A quarantined copy cannot update itself until it is moved out of quarantine. Linux builds need no extra services, and Windows needs no ODBC installation unless you actually create an ODBC connection.
+The macOS build is unsigned, so a quarantined download needs **Open** from the context menu once. Linux builds need no extra services, and Windows needs no ODBC installation unless you actually create an ODBC connection.
 :::

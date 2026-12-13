@@ -1006,7 +1006,11 @@ impl Connection for OdbcConnection {
         // `SELECT TOP n`. Page 0 maps directly; later pages fetch `offset + size` rows and drop
         // the leading ones, the closest a file database gets to an offset.
         let (columns, rows, _affected) = if self.engine.eq_ignore_ascii_case("access") {
-            let top = if offset > 0 { offset + page_size } else { page_size };
+            let top = if offset > 0 {
+                offset + page_size
+            } else {
+                page_size
+            };
             let sql = format!("SELECT TOP {top} * FROM {table}{where_sql}{order_sql}");
             let (columns, mut rows, _affected) = self.run_prepared(&sql, &params)?;
             if offset > 0 {
@@ -1017,16 +1021,16 @@ impl Connection for OdbcConnection {
         } else {
             match self.run_prepared(&sql, &params) {
                 Ok(result) => result,
-            // The generic dialect uses `LIMIT`, which DB2 and some other ODBC engines reject;
-            // retry with the SQL:2008 form before giving up.
-            Err(error) if dialect == DriverDialect::Generic => {
-                let alternate = format!(
-                    "SELECT * FROM {table}{where_sql}{order_sql} \
+                // The generic dialect uses `LIMIT`, which DB2 and some other ODBC engines reject;
+                // retry with the SQL:2008 form before giving up.
+                Err(error) if dialect == DriverDialect::Generic => {
+                    let alternate = format!(
+                        "SELECT * FROM {table}{where_sql}{order_sql} \
                      OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
-                );
-                self.run_prepared(&alternate, &params).map_err(|_| error)?
-            }
-            Err(error) => return Err(error),
+                    );
+                    self.run_prepared(&alternate, &params).map_err(|_| error)?
+                }
+                Err(error) => return Err(error),
             }
         };
 

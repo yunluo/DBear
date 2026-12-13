@@ -22,7 +22,7 @@ pub(super) struct MainButtonState {
 
 impl AppView {
     /// The window titlebar: the draggable app identity on the left and, on the right, the theme
-    /// picker, the update button and the settings button, followed by the min/max/close controls.
+    /// picker and the settings button, followed by the min/max/close controls.
     ///
     /// The old File/View/Tools/Help menu bar used to sit below this; it was removed and its only
     /// working item (Tools → Options) now lives on the settings button.
@@ -42,7 +42,6 @@ impl AppView {
                 }
             })
             .child(self.titlebar_theme_button(theme, cx))
-            .child(self.titlebar_update_button(theme, cx))
             .child(titlebar_icon_button(
                 "titlebar-settings",
                 "icons/gear.svg",
@@ -275,7 +274,13 @@ impl AppView {
         for (id, name, order) in PLANNED_ENGINES {
             let driver = DriverId::new(id);
             if self.registry.get(&driver).is_none() {
-                entries.push((order, driver, name.to_string(), "icons/connection.svg", false));
+                entries.push((
+                    order,
+                    driver,
+                    name.to_string(),
+                    "icons/connection.svg",
+                    false,
+                ));
             }
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));

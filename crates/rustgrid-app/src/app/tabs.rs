@@ -564,10 +564,7 @@ impl AppView {
                     // The engines fold a serial/identity column's `nextval(...)` default into the
                     // auto-increment flag (the designer manages it there), so the cell says so
                     // instead of looking empty like a missing default.
-                    let default = defaults
-                        .get(&column.name)
-                        .cloned()
-                        .unwrap_or_default();
+                    let default = defaults.get(&column.name).cloned().unwrap_or_default();
                     let default = if default.trim().is_empty() && column.auto_increment {
                         t!("grid.props.auto_increment").to_string()
                     } else {
@@ -622,12 +619,7 @@ impl AppView {
                                 true,
                             ))
                             .child(Self::props_cell(theme, default, 160.0, false))
-                            .child(Self::props_cell(
-                                theme,
-                                column.comment.clone(),
-                                0.0,
-                                true,
-                            )),
+                            .child(Self::props_cell(theme, column.comment.clone(), 0.0, true)),
                     );
                 }
                 page.into_any_element()

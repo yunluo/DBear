@@ -124,8 +124,7 @@ impl Driver for AccessDriver {
             .ok_or_else(|| {
                 Error::Connection("an Access database file (.mdb/.accdb) is required".to_string())
             })?;
-        let string =
-            access_connection_string(path, config.password.as_deref());
+        let string = access_connection_string(path, config.password.as_deref());
 
         rustgrid_odbc::connect_with(config, string)
     }

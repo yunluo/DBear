@@ -81,6 +81,6 @@ Search commands by name or key, click a command's field and press the new combin
 
 ## About
 
-Shows the current version, checks GitHub for a newer release and displays that release's changelog.
+Shows the current version and links to the project repository. The app has no built-in online updater.
 
 Settings and shortcut bindings are stored in `settings.json`; passwords are never written there. The site follows the browser language on a first visit — English by default, Chinese for a Chinese browser — and remembers a manual choice from the language menu.

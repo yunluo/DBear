@@ -1,5 +1,5 @@
-use super::*;
 use super::query::GenSqlKind;
+use super::*;
 use gpui::{ElementId, Focusable as _};
 use gpui_kit::base::SelectableText;
 

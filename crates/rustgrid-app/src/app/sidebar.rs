@@ -196,8 +196,15 @@ pub(super) fn column_type_icon(data_type: &str) -> &'static str {
         | "numeric" | "real" | "float" | "float4" | "float8" | "double precision" | "money"
         | "tinyint" | "mediumint" | "serial" | "serial4" | "serial8" | "smallserial"
         | "bigserial" | "number" => "icons/dbeaver/types/number.svg",
-        "timestamp" | "timestamptz" | "timestamp without time zone"
-        | "timestamp with time zone" | "date" | "time" | "timetz" | "datetime" | "year"
+        "timestamp"
+        | "timestamptz"
+        | "timestamp without time zone"
+        | "timestamp with time zone"
+        | "date"
+        | "time"
+        | "timetz"
+        | "datetime"
+        | "year"
         | "interval" => "icons/dbeaver/types/datetime.svg",
         "uuid" => "icons/dbeaver/types/uuid.svg",
         "json" | "jsonb" => "icons/dbeaver/types/json.svg",
@@ -2968,12 +2975,10 @@ impl TreePane {
                         + schema.checks.len()
                         + schema.excludes.len(),
                 ),
-                (Some(Loadable::Loaded(schema)), "foreign_keys") => {
-                    Some(schema.foreign_keys.len())
+                (Some(Loadable::Loaded(schema)), "foreign_keys") => Some(schema.foreign_keys.len()),
+                (Some(Loadable::Loaded(schema)), "indexes") => {
+                    Some(schema.indexes.iter().filter(|index| !index.primary).count())
                 }
-                (Some(Loadable::Loaded(schema)), "indexes") => Some(
-                    schema.indexes.iter().filter(|index| !index.primary).count(),
-                ),
                 (Some(Loadable::Loaded(schema)), "triggers") => Some(schema.triggers.len()),
                 _ => None,
             };
@@ -4667,15 +4672,13 @@ mod nav_tests {
             folders: Default::default(),
         };
         details.folders.open.insert("constraints".to_string());
-        details.folders.schema = Some(Loadable::Loaded(
-            rustgrid_core::TableSchema {
-                unique_keys: vec![rustgrid_core::UniqueKeyDef {
-                    name: "users_email_key".into(),
-                    columns: vec!["email".into()],
-                }],
-                ..Default::default()
-            },
-        ));
+        details.folders.schema = Some(Loadable::Loaded(rustgrid_core::TableSchema {
+            unique_keys: vec![rustgrid_core::UniqueKeyDef {
+                name: "users_email_key".into(),
+                columns: vec!["email".into()],
+            }],
+            ..Default::default()
+        }));
         database
             .table_details
             .insert("public.users".to_string(), details);

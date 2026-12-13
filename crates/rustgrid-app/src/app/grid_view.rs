@@ -76,8 +76,7 @@ impl GridView {
         let page_input = (state.page_index + 1).to_string();
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
-        let value_filter_search_input =
-            make_value_filter_search_input(theme, weak.clone(), cx);
+        let value_filter_search_input = make_value_filter_search_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
         Self {
             state,
@@ -505,8 +504,7 @@ impl Render for GridView {
                     } else {
                         theme.text_muted
                     };
-                    let show_funnel =
-                        self.state.sql.is_none() && (revealed || has_list_filter);
+                    let show_funnel = self.state.sql.is_none() && (revealed || has_list_filter);
                     let mut funnel = div()
                         .id(SharedString::from(format!(
                             "grid-value-filter-{}-{}",

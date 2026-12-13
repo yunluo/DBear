@@ -1738,7 +1738,9 @@ impl ObjectPane {
             _ => {}
         }
         for table in tables {
-            longest[0] = longest[0].max(ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0);
+            longest[0] = longest[0].max(
+                ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0,
+            );
             let status = statuses.and_then(|list| {
                 list.iter()
                     .find(|(name, _)| name == &table.name)
@@ -1914,7 +1916,9 @@ impl ObjectPane {
                     .map(|(_, status)| status)
             });
             longest[0] = longest[0].max(ui::approx_text_width(&key_group(&table.name)));
-            longest[1] = longest[1].max(ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0);
+            longest[1] = longest[1].max(
+                ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0,
+            );
             longest[2] = longest[2].max(ui::approx_text_width(
                 status
                     .and_then(|status| status.engine.as_deref())
@@ -2311,7 +2315,9 @@ impl ObjectPane {
         let width = ui::grid_item_width(
             tables
                 .iter()
-                .map(|table| ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())))
+                .map(|table| {
+                    ui::approx_text_width(&object_label(&table.name, self.schema.as_deref()))
+                })
                 .fold(0.0, f32::max),
         );
         let rows = self.grid.rows_per_column();
@@ -2446,8 +2452,9 @@ impl ObjectPane {
             ui::approx_text_width(&t!("routine.field.comment")),
         ];
         for routine in routines {
-            longest[0] =
-                longest[0].max(ui::approx_text_width(&object_label(&routine.name, self.schema.as_deref())) + 30.0);
+            longest[0] = longest[0].max(
+                ui::approx_text_width(&object_label(&routine.name, self.schema.as_deref())) + 30.0,
+            );
             longest[1] = longest[1].max(ui::approx_text_width(
                 &routine.modified.clone().unwrap_or_default(),
             ));
@@ -2663,7 +2670,9 @@ impl ObjectPane {
         let width = ui::grid_item_width(
             routines
                 .iter()
-                .map(|routine| ui::approx_text_width(&object_label(&routine.name, self.schema.as_deref())))
+                .map(|routine| {
+                    ui::approx_text_width(&object_label(&routine.name, self.schema.as_deref()))
+                })
                 .fold(0.0, f32::max),
         );
         let rows = self.grid.rows_per_column();

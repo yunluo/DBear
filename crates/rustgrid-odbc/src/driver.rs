@@ -118,7 +118,10 @@ impl Driver for OdbcDriver {
 /// Connect through a caller-built connection string. The Access driver reuses the ODBC kernel
 /// this way: it assembles the ACE `Driver={...};DBQ=...` string and hands it here, and every
 /// catalog operation then runs through [`OdbcConnection`].
-pub fn connect_with(config: &ConnectionConfig, connection_string: String) -> Result<Box<dyn Connection>> {
+pub fn connect_with(
+    config: &ConnectionConfig,
+    connection_string: String,
+) -> Result<Box<dyn Connection>> {
     let api = api::api().map_err(Error::Connection)?;
     let handle = api
         .connect(&connection_string)

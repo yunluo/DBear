@@ -38,7 +38,10 @@ async fn connects_and_pages() {
     println!(
         "page 0: {} rows, columns {:?}",
         page.rows.len(),
-        page.columns.iter().map(|column| &column.name).collect::<Vec<_>>()
+        page.columns
+            .iter()
+            .map(|column| &column.name)
+            .collect::<Vec<_>>()
     );
     let page = connection
         .fetch_page("", "customers", PageRequest::new(1, 2))
