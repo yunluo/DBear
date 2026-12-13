@@ -16,8 +16,8 @@
 
 - **P2a 表节点分类文件夹 ✓**(`c7cf90b`):展开表 → 列 / 约束(主键+唯一+check+exclude)/ 外键 / 索引(排约束索引)/ 触发器,分区表专有"分区"文件夹;元数据源 = `Connection::table_schema`,一次 fetch 共享
 - **P2b 属性 Tab 补齐**(进行中):属性编辑器内左侧页面列表(列 / 约束 / 外键 / 索引 / 触发器 / 分区)+ 各页表格,列页加类型标记与默认值
-- **P2c Generate SQL 右键**:树上右键生成 SELECT / INSERT / UPDATE / DELETE / DDL 进 SQL 编辑器
-- **P2d 各引擎元数据补齐**:oracle / mysql / mssql / sqlite / redis 的树与属性页数据源;redis 键空间浏览
+- **P2c Generate SQL 右键 ✓**(`54fca03`):树上右键生成 SELECT / INSERT / UPDATE / DELETE / DDL 进 SQL 编辑器
+- **P2d 各引擎元数据补齐 ✓**(0c161c8,按用户优先级 PG > SQLite > Oracle):PG 分区子句(pg_get_partkeydef);SQLite 唯一键(PRAGMA index_list origin='u')/CHECK(CREATE TABLE 文本解析)/生成列(table_xinfo hidden 2/3);Oracle 分区子句(all_part_tables + 键列/interval/composite)与触发器 timing/event;SQL Server 列注释(MS_Description)。余项归并 P6:MySQL 代理降级路径元数据、各引擎触发器 timing/event 补齐、Redis 键空间浏览、options 完整化
 
 ## P3 SQL 编辑器对齐
 
