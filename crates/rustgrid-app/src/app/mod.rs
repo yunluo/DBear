@@ -5299,8 +5299,40 @@ impl AppView {
     /// The window's fixed bottom status bar: the active view's status in the middle and the
     /// side-pane toggles in the bottom-right corner. It meets the window's bottom edge, so it
     /// rounds with the frame's bottom corners.
-    fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {
-        let theme = self.theme;
+    /// The active tab's object path (连接 ▸ 库 ▸ 表) for the status bar, DBeaver-style. A grid
+    /// whose table is empty (a query result) reports the query's connection/database instead.
+    fn active_tab_breadcrumb(&self, cx: &App) -> Option<String> {
+        fn connection_name(this: &AppView, index: Option<usize>) -> Option<String> {
+            index
+                .and_then(|index| this.connections.get(index))
+                .map(|node| node.profile.name.clone())
+        }
+
+        if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index)) {
+            let state = &grid.read(cx).state;
+            if let Some(name) = connection_name(self, self.connection_index_of(&state.connection)) {
+                return if state.table.is_empty() {
+                    Some(format!("{name} ▸ {}", state.database))
+                } else {
+                    Some(format!("{name} ▸ {} ▸ {}", state.database, state.table))
+                };
+            }
+        }
+        if let Some(index) = self.active_query
+            && let Some(query) = self.queries.get(index)
+        {
+            let name = connection_name(self, query.connection_index);
+            if let Some(name) = name {
+                return match query.database.as_deref() {
+                    Some(database) if !database.is_empty() => Some(format!("{name} ▸ {database}")),
+                    _ => Some(name),
+                };
+            }
+        }
+        None
+    }
+
+    fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {        let theme = self.theme;
         let center: AnyElement = if self.main_tab == MainTab::Backups {
             let count = self.visible_backup_files(cx).len() + self.visible_backup_configs(cx).len();
             div()
@@ -5338,7 +5370,18 @@ impl AppView {
                 .child(self.render_object_status(&pane, cx))
                 .into_any_element()
         } else {
-            div().flex_1().min_w(px(0.0)).into_any_element()
+            // DBeaver-style breadcrumb: the active tab's object path (连接 ▸ 库 ▸ 表) in the
+            // status bar's left span.
+            let breadcrumb = self.active_tab_breadcrumb(cx);
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .px_2()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(rgb(theme.text_muted))
+                .when_some(breadcrumb, |el, text| el.child(text))
+                .into_any_element()
         };
 
         let bar = div()
