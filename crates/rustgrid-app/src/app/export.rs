@@ -1225,7 +1225,8 @@ impl AppView {
             if combined {
                 // One workbook, one sheet per selected query result. All sources are already in
                 // memory, so the sheet data is projected here and written in one `save`.
-                let mut sheets_data: Vec<(String, Vec<String>, Vec<Vec<CellValue>>)> = Vec::new();
+                let mut sheets_data: Vec<(String, Vec<String>, Vec<String>, Vec<Vec<CellValue>>)> =
+                    Vec::new();
                 let mut stop = false;
                 for plan in plans {
                     if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1234,6 +1235,7 @@ impl AppView {
                     let ExportPlan {
                         name,
                         columns,
+                        column_types,
                         snapshot,
                         ..
                     } = plan;
@@ -1302,7 +1304,7 @@ impl AppView {
                             .collect()
                     };
                     let written = rows.len();
-                    sheets_data.push((name, columns, rows));
+                    sheets_data.push((name, columns, column_types, rows));
                     let _ = this.update(cx, |app, cx| {
                         if let Some(wizard) = app.export_wizard.as_mut() {
                             wizard.rows_done += written;
@@ -1318,16 +1320,17 @@ impl AppView {
                 } else if !stop && !sheets_data.is_empty() {
                     let sheets: Vec<WorkbookSheet<'_>> = sheets_data
                         .iter()
-                        .map(|(name, columns, rows)| WorkbookSheet {
+                        .map(|(name, columns, column_types, rows)| WorkbookSheet {
                             name,
                             columns,
+                            column_types,
                             rows,
                         })
                         .collect();
                     match write_workbook(Path::new(&workbook_path), &sheets, options) {
                         Ok(()) => {
                             exported = sheets_data.len();
-                            for (name, _, rows) in &sheets_data {
+                            for (name, _, _, rows) in &sheets_data {
                                 let message =
                                     t!("export.log.table", name = name.clone(), rows = rows.len())
                                         .to_string();

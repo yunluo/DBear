@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+chrono.workspace = true
 rustgrid-core.workspace = true
 rust_xlsxwriter.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+calamine.workspace = true

@@ -2,18 +2,21 @@
 //!
 //! The app decodes table rows into engine-agnostic [`CellValue`]s through
 //! [`rustgrid_core::Connection`] and feeds them in pages, so memory stays bounded for every
-//! format except `.xlsx` (rust_xlsxwriter has no streaming writer and buffers the workbook).
-//! CSV, SQL and text stream straight through a [`BufWriter`].
+//! format. The `.xlsx` sink streams too: its worksheet is created in rust_xlsxwriter's
+//! `constant_memory` mode (rows are flushed to a temporary file as they are written, so a large
+//! table never sits in RAM whole), which also means `autofit` is unavailable — column widths are
+//! accumulated while writing instead.
 //!
 //! Formatting lives here rather than in the UI so a new output format is a change to one crate.
 //! The SQL writer is parameterised by [`SqlDialect`] because identifier quoting and string
-//! escaping differ per engine; only MySQL is implemented today (the one compiled-in driver).
+//! escaping differ per engine.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
+use rust_xlsxwriter::{Format, FormatBorder, Workbook, Worksheet, XlsxError};
 use rustgrid_core::CellValue;
 
 /// Cell strings Excel accepts; longer ones would make `write_string` fail.
@@ -22,6 +25,11 @@ const XLSX_MAX_CELL_CHARS: usize = 32_767;
 const SQL_BATCH_ROWS: usize = 500;
 /// Byte budget per `INSERT` statement, keeping it under the server's `max_allowed_packet`.
 const SQL_BATCH_BYTES: usize = 2 * 1024 * 1024;
+/// Narrowest column the width accumulator may produce (Excel character width).
+const XLSX_MIN_COL_WIDTH: f64 = 8.0;
+/// Widest column the width accumulator may produce, so one long text cell does not stretch the
+/// sheet to unreadable widths.
+const XLSX_MAX_COL_WIDTH: f64 = 60.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
@@ -318,10 +326,11 @@ impl TableWriter {
         dialect: SqlDialect,
     ) -> Result<Self> {
         let inner = match format {
-            ExportFormat::Xlsx => Inner::Xlsx(Box::new(XlsxSink::create(
+            ExportFormat::Xlsx => Inner::Xlsx(Box::new(XlsxSink::create_typed(
                 path,
                 table,
                 columns,
+                column_types,
                 options.include_header,
             )?)),
             ExportFormat::Csv => Inner::Csv(TextSink::create(
@@ -376,7 +385,18 @@ pub struct WorkbookSheet<'a> {
     /// The sheet title; sanitised and made unique within the workbook.
     pub name: &'a str,
     pub columns: &'a [String],
+    /// The columns' engine types, parallel to `columns`; drives Excel date/number typing.
+    pub column_types: &'a [String],
     pub rows: &'a [Vec<CellValue>],
+}
+
+/// The header row's style: bold on a light grey fill with a thin bottom rule — DBeaver's grid
+/// header shape, which also keeps the frozen first row visually distinct from the data.
+fn xlsx_header_format() -> Format {
+    Format::new()
+        .set_bold()
+        .set_background_color(0xE7E6E6u32)
+        .set_border_bottom(FormatBorder::Thin)
 }
 
 /// Write several result sets into one `.xlsx` file, one worksheet per result. Used when a query
@@ -388,7 +408,7 @@ pub fn write_workbook(
     options: ExportOptions,
 ) -> Result<()> {
     let mut workbook = Workbook::new();
-    let header = Format::new().set_bold();
+    let header = xlsx_header_format();
     let mut names: Vec<String> = Vec::with_capacity(sheets.len());
     for sheet in sheets {
         let worksheet = workbook.add_worksheet();
@@ -398,11 +418,19 @@ pub fn write_workbook(
             for (col, name) in sheet.columns.iter().enumerate() {
                 worksheet.write_string_with_format(row, col as u16, name, &header)?;
             }
+            // A frozen header row keeps the field names visible while the results scroll.
+            worksheet.set_freeze_panes(1, 0)?;
             row += 1;
         }
         for cells in sheet.rows {
             for (col, value) in cells.iter().enumerate() {
-                write_xlsx_cell(worksheet, row, col, value)?;
+                write_xlsx_cell(
+                    worksheet,
+                    row,
+                    col,
+                    value,
+                    sheet.column_types.get(col).map(String::as_str),
+                )?;
             }
             row += 1;
         }
@@ -412,26 +440,44 @@ pub fn write_workbook(
     Ok(())
 }
 
-/// Write a `.xlsx` workbook. rust_xlsxwriter buffers every row until `save`, so this is the only
-/// sink whose memory use grows with the table.
+/// A `.xlsx` worksheet written in rust_xlsxwriter's constant-memory mode: each row is flushed to
+/// the library's temporary file as it is written, so exporting a huge table never holds more than
+/// one page of rows. The mode forbids `autofit` (it needs every cell in memory), so each column's
+/// width is accumulated from the values seen and applied on `finish`.
 struct XlsxSink {
     path: PathBuf,
     workbook: Workbook,
     sheet: usize,
     next_row: u32,
+    /// Engine types of the columns, parallel to them; `None` entries fall back to the value's own
+    /// kind.
+    column_types: Vec<String>,
+    /// Widest display width seen per column (in Excel character units).
+    widths: Vec<f64>,
 }
 
 impl XlsxSink {
-    fn create(path: &Path, table: &str, columns: &[String], include_header: bool) -> Result<Self> {
+    fn create_typed(
+        path: &Path,
+        table: &str,
+        columns: &[String],
+        column_types: &[String],
+        include_header: bool,
+    ) -> Result<Self> {
         let mut workbook = Workbook::new();
+        let widths: Vec<f64> = columns
+            .iter()
+            .map(|name| display_width(name) as f64)
+            .collect();
         let next_row = {
-            let worksheet = workbook.add_worksheet();
+            let worksheet = workbook.add_worksheet_with_constant_memory();
             worksheet.set_name(sheet_name(table))?;
             if include_header {
-                let header = Format::new().set_bold();
+                let header = xlsx_header_format();
                 for (col, name) in columns.iter().enumerate() {
                     worksheet.write_string_with_format(0, col as u16, name, &header)?;
                 }
+                worksheet.set_freeze_panes(1, 0)?;
                 1
             } else {
                 0
@@ -442,6 +488,8 @@ impl XlsxSink {
             workbook,
             sheet: 0,
             next_row,
+            column_types: column_types.to_vec(),
+            widths,
         })
     }
 
@@ -449,7 +497,17 @@ impl XlsxSink {
         let worksheet = self.workbook.worksheet_from_index(self.sheet)?;
         for row in rows {
             for (col, value) in row.iter().enumerate() {
-                write_xlsx_cell(worksheet, self.next_row, col, value)?;
+                let column_type = self.column_types.get(col).map(String::as_str);
+                write_xlsx_cell(worksheet, self.next_row, col, value, column_type)?;
+                if let Some(width) = self.widths.get_mut(col) {
+                    let text_width = match value {
+                        CellValue::Null => 0,
+                        other => display_width(&other.as_display()),
+                    };
+                    if text_width as f64 > *width {
+                        *width = text_width as f64;
+                    }
+                }
             }
             self.next_row += 1;
         }
@@ -457,18 +515,151 @@ impl XlsxSink {
     }
 
     fn finish(mut self) -> Result<()> {
-        self.workbook.worksheet_from_index(self.sheet)?.autofit();
+        let widths = std::mem::take(&mut self.widths);
+        let worksheet = self.workbook.worksheet_from_index(self.sheet)?;
+        for (col, width) in widths.into_iter().enumerate() {
+            let width = (width + 2.0).clamp(XLSX_MIN_COL_WIDTH, XLSX_MAX_COL_WIDTH);
+            worksheet.set_column_width(col as u16, width)?;
+        }
         self.workbook.save(&self.path)?;
         Ok(())
     }
 }
 
-/// Write one cell, choosing the Excel type from the decoded value. `NULL` cells are left blank.
+/// What a column's engine type says about the Excel value its (text-encoded) values represent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemporalKind {
+    Date,
+    DateTime,
+    Time,
+}
+
+/// Classify an engine type name as a temporal kind. Matches every engine's spelling: PostgreSQL
+/// `date`/`timestamp[tz]`, MySQL `datetime`, SQL Server `datetime2`/`smalldatetime`, Oracle
+/// `DATE`/`TIMESTAMP`, SQLite's declared types.
+fn temporal_kind(column_type: &str) -> Option<TemporalKind> {
+    let base = column_type.trim().to_ascii_lowercase();
+    if base.contains("timestamp") || base.contains("datetime") {
+        Some(TemporalKind::DateTime)
+    } else if base.contains("date") {
+        Some(TemporalKind::Date)
+    } else if base == "time" || base.starts_with("time ") || base.starts_with("time(") {
+        Some(TemporalKind::Time)
+    } else {
+        None
+    }
+}
+
+/// Whether an engine type name is numeric, so a text-encoded value (PostgreSQL's `numeric`,
+/// MySQL's `decimal`, Oracle's `NUMBER`) writes into Excel as a number instead of a string.
+fn numeric_type(column_type: &str) -> bool {
+    let base = column_type.trim().to_ascii_lowercase();
+    const NUMERIC: [&str; 20] = [
+        "int", "integer", "smallint", "bigint", "tinyint", "mediumint", "int2", "int4", "int8",
+        "serial", "bigserial", "decimal", "numeric", "number", "real", "double", "float", "money",
+        "currency", "year",
+    ];
+    NUMERIC
+        .iter()
+        .any(|name| base == *name || base.starts_with(&format!("{name} ")) || base.starts_with(&format!("{name}(")))
+}
+
+/// Expand a two-digit time-zone offset (`+08`) to the `+08:00` spelling chrono's `%:z` parses.
+/// PostgreSQL's `timestamptz` display uses the short form (`2025-01-02 03:04:05.123+08`).
+fn expand_short_offset(text: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if len >= 6 {
+        let sign = bytes[len - 3];
+        if (sign == b'+' || sign == b'-')
+            && bytes[len - 2].is_ascii_digit()
+            && bytes[len - 1].is_ascii_digit()
+            // An offset always follows a time part (`…03:04:05+08`), never a date's `-02`.
+            && text[..len - 3].contains(':')
+        {
+            return std::borrow::Cow::Owned(format!("{}:00", text));
+        }
+    }
+    std::borrow::Cow::Borrowed(text)
+}
+
+/// Parse a driver-rendered temporal string. The engines hand temporal columns over as text; the
+/// common spellings are ISO (`2025-01-02T03:04:05.123456789Z`, what the Oracle driver emits),
+/// PostgreSQL's `2025-01-02 03:04:05.123+08`, and bare dates/times.
+fn parse_temporal(text: &str, kind: TemporalKind) -> Option<NaiveDateTime> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let expanded = expand_short_offset(text);
+    let text: &str = expanded.as_ref();
+    let datetime = || -> Option<NaiveDateTime> {
+        if let Ok(parsed) = DateTime::parse_from_rfc3339(text) {
+            return Some(parsed.naive_local());
+        }
+        // Offset spellings: `+0800`, `+08:00` and (after normalization) the short `+08`.
+        for format in [
+            "%Y-%m-%d %H:%M:%S%.f %z",
+            "%Y-%m-%d %H:%M:%S%.f%z",
+            "%Y-%m-%d %H:%M:%S%.f %:z",
+            "%Y-%m-%d %H:%M:%S%.f%:z",
+            "%Y-%m-%dT%H:%M:%S%.f%z",
+            "%Y-%m-%dT%H:%M:%S%.f%:z",
+        ] {
+            if let Ok(parsed) = DateTime::parse_from_str(text, format) {
+                return Some(parsed.naive_local());
+            }
+        }
+        for format in [
+            "%Y-%m-%d %H:%M:%S%.f",
+            "%Y-%m-%dT%H:%M:%S%.f",
+            "%Y-%m-%d %H:%M",
+        ] {
+            if let Ok(parsed) = NaiveDateTime::parse_from_str(text, format) {
+                return Some(parsed);
+            }
+        }
+        None
+    };
+    match kind {
+        TemporalKind::DateTime => datetime(),
+        TemporalKind::Date => {
+            if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+                return date.and_hms_opt(0, 0, 0);
+            }
+            // A date column handed over with a time part still lands as a date.
+            datetime()
+        }
+        TemporalKind::Time => {
+            for format in ["%H:%M:%S%.f", "%H:%M"] {
+                if let Ok(time) = NaiveTime::parse_from_str(text, format) {
+                    return NaiveDate::from_ymd_opt(1899, 12, 30)?.and_time(time).into();
+                }
+            }
+            datetime()
+        }
+    }
+}
+
+/// The Excel number format a temporal column's cells are written with.
+fn temporal_number_format(kind: TemporalKind) -> &'static str {
+    match kind {
+        TemporalKind::Date => "yyyy-mm-dd",
+        TemporalKind::DateTime => "yyyy-mm-dd hh:mm:ss",
+        TemporalKind::Time => "hh:mm:ss",
+    }
+}
+
+/// Write one cell, choosing the Excel type from the decoded value and the column's engine type.
+/// `NULL` cells are left blank (a genuinely empty cell). A temporal or numeric text value lands as
+/// a real Excel date/number so the sheet sorts, filters and computes natively; anything that does
+/// not parse keeps its text.
 fn write_xlsx_cell(
     worksheet: &mut Worksheet,
     row: u32,
     col: usize,
     value: &CellValue,
+    column_type: Option<&str>,
 ) -> Result<()> {
     let col = col as u16;
     match value {
@@ -488,6 +679,24 @@ fn write_xlsx_cell(
             }
         }
         CellValue::Text(value) => {
+            if let Some(column_type) = column_type {
+                if let Some(kind) = temporal_kind(column_type) {
+                    if let Some(datetime) = parse_temporal(value, kind) {
+                        let format = Format::new().set_num_format(temporal_number_format(kind));
+                        worksheet.write_datetime_with_format(row, col, datetime, &format)?;
+                        return Ok(());
+                    }
+                } else if numeric_type(column_type) {
+                    // A text-encoded number (arbitrary-precision decimal) becomes a number when
+                    // it round-trips cleanly; exponential or non-finite spellings stay text.
+                    if let Ok(number) = value.trim().parse::<f64>()
+                        && number.is_finite()
+                    {
+                        worksheet.write_number(row, col, number)?;
+                        return Ok(());
+                    }
+                }
+            }
             worksheet.write_string(row, col, truncate(value))?;
         }
         CellValue::Bytes(_) => {
@@ -495,6 +704,14 @@ fn write_xlsx_cell(
         }
     }
     Ok(())
+}
+
+/// The display width of a string in Excel character units: East Asian wide characters take two
+/// columns, everything else one (the same rule the grid's own column fitting uses).
+fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
+        .sum()
 }
 
 /// An Excel sheet name: invalid characters replaced, capped at 31 characters.
@@ -915,17 +1132,20 @@ mod tests {
         let second_rows = vec![vec![CellValue::Int(2), CellValue::Text("b".to_string())]];
         let first_columns = columns();
         let second_columns = columns();
+        let types = vec!["integer".to_string(), "text".to_string()];
         write_workbook(
             &path,
             &[
                 WorkbookSheet {
                     name: "Result 1",
                     columns: &first_columns,
+                    column_types: &types,
                     rows: &first_rows,
                 },
                 WorkbookSheet {
                     name: "Result 1",
                     columns: &second_columns,
+                    column_types: &types,
                     rows: &second_rows,
                 },
             ],
@@ -934,6 +1154,110 @@ mod tests {
         .unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn xlsx_keeps_dates_and_numbers_typed() {
+        let path = temp_file("xlsx");
+        let columns = vec![
+            "id".to_string(),
+            "hired".to_string(),
+            "stamp".to_string(),
+            "amount".to_string(),
+            "note".to_string(),
+        ];
+        let types = vec![
+            "integer".to_string(),
+            "date".to_string(),
+            "timestamp with time zone".to_string(),
+            "numeric".to_string(),
+            "text".to_string(),
+        ];
+        let rows = vec![vec![
+            CellValue::Int(1),
+            // PostgreSQL DATE as text, and the driver-rendered timestamptz with an offset.
+            CellValue::Text("2025-01-02".to_string()),
+            CellValue::Text("2025-01-02 03:04:05.123+08".to_string()),
+            // An arbitrary-precision decimal arrives as text and must become a number.
+            CellValue::Text("123.45".to_string()),
+            CellValue::Text("00123".to_string()),
+        ]];
+        let mut writer = TableWriter::create(
+            &path,
+            "emp",
+            &columns,
+            &types,
+            ExportFormat::Xlsx,
+            ExportOptions::default(),
+            SqlDialect::MySql,
+        )
+        .unwrap();
+        writer.write_rows(&rows).unwrap();
+        writer.finish().unwrap();
+
+        use calamine::{Data, Reader as _, open_workbook};
+        let mut workbook =
+            open_workbook::<calamine::Xlsx<std::io::BufReader<File>>, _>(&path).unwrap();
+        let sheet = workbook.sheet_names()[0].clone();
+        let range = workbook.worksheet_range(&sheet).unwrap();
+        // Header row is row 0; the data row is row 1.
+        let cell = |row: u32, col: u32| {
+            range
+                .get_value((row, col))
+                .cloned()
+                .unwrap_or(Data::Empty)
+        };
+        assert!(
+            matches!(cell(1, 0), Data::Float(_)),
+            "id should be numeric"
+        );
+        assert!(
+            matches!(cell(1, 1), Data::DateTime(_)),
+            "date should be a real Excel date, got {:?}",
+            cell(1, 1)
+        );
+        assert!(
+            matches!(cell(1, 2), Data::DateTime(_)),
+            "timestamp should be a real Excel datetime, got {:?}",
+            cell(1, 2)
+        );
+        assert!(
+            matches!(cell(1, 3), Data::Float(value) if (value - 123.45).abs() < 1e-9),
+            "decimal text should be numeric, got {:?}",
+            cell(1, 3)
+        );
+        assert!(
+            matches!(cell(1, 4), Data::String(ref text) if text == "00123"),
+            "a text column keeps its leading zeroes, got {:?}",
+            cell(1, 4)
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn temporal_parsing_covers_driver_spellings() {
+        use TemporalKind::{Date, DateTime};
+        assert!(
+            parse_temporal("2025-01-02T03:04:05.123456789Z", DateTime).is_some(),
+            "Oracle's ISO spelling"
+        );
+        assert!(
+            parse_temporal("2025-01-02 03:04:05.123+08", DateTime).is_some(),
+            "PostgreSQL's timestamptz display"
+        );
+        assert!(
+            parse_temporal("2025-01-02 03:04:05", DateTime).is_some(),
+            "a plain datetime"
+        );
+        assert!(
+            parse_temporal("2025-01-02", Date).is_some(),
+            "a bare date"
+        );
+        assert!(parse_temporal("not a date", DateTime).is_none());
+        assert_eq!(temporal_kind("timestamp with time zone"), Some(DateTime));
+        assert_eq!(temporal_kind("DATETIME"), Some(DateTime));
+        assert_eq!(temporal_kind("date"), Some(Date));
+        assert_eq!(temporal_kind("varchar(32)"), None);
     }
 
     #[test]

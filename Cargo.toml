@@ -106,7 +106,7 @@ lsp-types = "0.97"
 ropey = "=2.0.0-beta.1"
 sqlparser = "0.62"
 sqlformat = "0.5"
-rust_xlsxwriter = { version = "0.99", default-features = false }
+rust_xlsxwriter = { version = "0.99", default-features = false, features = ["chrono", "constant_memory"] }
 calamine = { version = "0.36", default-features = false, features = ["dates"] }
 encoding_rs = "0.8"
 dtparse = "2"
