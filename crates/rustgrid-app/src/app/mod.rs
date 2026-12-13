@@ -169,6 +169,15 @@ gpui::actions!(
 // displays them. FormatSql is dispatched at view level instead — its handler needs the window.
 gpui::actions!(menubar, [NewConnection, DisconnectAll, OpenSettings, OpenAbout, FormatSql]);
 
+/// The table editor's sub-tabs under a table grid's tab (DBeaver's 属性/数据/图 layout, with DDL
+/// in place of the diagram for now). Only table grids carry them — query-result grids don't.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GridSubTab {
+    Data,
+    Columns,
+    Ddl,
+}
+
 /// The keymap's marker for a workspace-wide command: bound with no key context, so it fires
 /// whatever has focus (or nothing), and handled at app level (`AppView::new`).
 const WORKSPACE_CONTEXT: &str = "Workspace";
@@ -2521,6 +2530,11 @@ pub struct AppView {
     /// from `set_menus`; the handlers live in `AppView::new` (app level) and in the root
     /// `on_action` (view level, for the ones needing the window).
     menu_bar: Entity<AppMenuBar>,
+    /// Each table grid's sub-tab (数据/属性/DDL) and the lazily-loaded pages behind 属性 and DDL,
+    /// keyed by grid id. DBeaver's table-editor layout without touching the grid itself.
+    grid_sub_tabs: std::collections::HashMap<u64, GridSubTab>,
+    grid_columns: std::collections::HashMap<u64, Loadable<Vec<rustgrid_core::ColumnInfo>>>,
+    grid_ddl: std::collections::HashMap<u64, Loadable<String>>,
     connections: Vec<ConnectionNode>,
     grids: Vec<Entity<GridView>>,
     designs: Vec<Entity<design::TableDesignView>>,
@@ -3619,6 +3633,9 @@ impl AppView {
             session_save_pending: false,
             runtime,
             menu_bar,
+            grid_sub_tabs: std::collections::HashMap::new(),
+            grid_columns: std::collections::HashMap::new(),
+            grid_ddl: std::collections::HashMap::new(),
             connections,
             grids: Vec::new(),
             designs: Vec::new(),

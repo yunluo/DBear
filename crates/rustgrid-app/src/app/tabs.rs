@@ -1,6 +1,7 @@
 use super::*;
 use gpui::HitboxBehavior;
 use gpui::StyleRefinement;
+use gpui_kit::component::spinner::Spinner;
 use std::cell::Cell;
 
 /// A table/design tab row: `(index, id, title, is_view, is_key, environment colour)`.
@@ -174,11 +175,21 @@ impl AppView {
             } else if let Some(index) = self.active_query {
                 self.render_query_view(index, window, cx).into_any_element()
             } else if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index)) {
-                grid.clone()
-                    .cached(cached_style(|d| {
-                        d.flex().flex_col().flex_1().min_w(px(0.0)).min_h(px(0.0))
-                    }))
-                    .into_any_element()
+                // A real table grid carries the DBeaver-style sub-tabs (数据/属性/DDL); a
+                // query-result grid stays as-is — it has no table to describe.
+                let is_table_grid = {
+                    let grid = grid.read(cx);
+                    grid.state.sql.is_none() && !grid.state.table.is_empty()
+                };
+                if is_table_grid {
+                    self.render_table_editor(grid.clone(), cx).into_any_element()
+                } else {
+                    grid.clone()
+                        .cached(cached_style(|d| {
+                            d.flex().flex_col().flex_1().min_w(px(0.0)).min_h(px(0.0))
+                        }))
+                        .into_any_element()
+                }
             } else if self.main_tab == MainTab::Users {
                 main_zoom = true;
                 self.render_users(cx).into_any_element()
@@ -296,6 +307,359 @@ impl AppView {
             content = content.child(ui::busy_overlay("app-busy-overlay", message, theme));
         }
         content
+    }
+
+    /// The DBeaver-style table editor wrapped around a table grid: a sub-tab strip (数据/属性/DDL)
+    /// above the grid's own content. 属性 and DDL load lazily on first visit and cache per grid.
+    fn render_table_editor(
+        &mut self,
+        grid: Entity<GridView>,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let grid_id = grid.read(cx).state.id;
+        let active = self
+            .grid_sub_tabs
+            .get(&grid_id)
+            .copied()
+            .unwrap_or(GridSubTab::Data);
+
+        let mut strip = div()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .flex_none()
+            .h(px(26.0))
+            .bg(rgb(theme.header_bg))
+            .border_b_1()
+            .border_color(rgb(theme.border));
+        for (tab, label_key) in [
+            (GridSubTab::Data, "tabs.sub_data"),
+            (GridSubTab::Columns, "tabs.sub_columns"),
+            (GridSubTab::Ddl, "tabs.sub_ddl"),
+        ] {
+            let selected = active == tab;
+            let click_app = cx.weak_entity();
+            let tab_id = format!("grid-sub-{grid_id}-{}", tab as usize);
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(tab_id))
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .cursor_pointer()
+                    .when(selected, move |style| {
+                        style
+                            .text_color(rgb(theme.primary))
+                            .border_b_2()
+                            .border_color(rgb(theme.primary))
+                    })
+                    .when(!selected, move |style| {
+                        style
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .text_color(rgb(theme.text_muted))
+                    })
+                    .child(t!(label_key).to_string())
+                    .on_click(move |_event, _window, cx| {
+                        let _ = click_app.update(cx, |app, cx| {
+                            app.set_grid_sub_tab(grid_id, tab, cx);
+                        });
+                    }),
+            );
+        }
+
+        let page: AnyElement = match active {
+            GridSubTab::Data => grid
+                .clone()
+                .cached(cached_style(|d| {
+                    d.flex().flex_col().flex_1().min_w(px(0.0)).min_h(px(0.0))
+                }))
+                .into_any_element(),
+            GridSubTab::Columns => self.render_grid_columns_page(grid_id, cx),
+            GridSubTab::Ddl => self.render_grid_ddl_page(grid_id, cx),
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(strip)
+            .child(page)
+    }
+
+    /// The 属性 sub-tab: the table's column structure, read from the catalog.
+    fn render_grid_columns_page(&self, grid_id: u64, _cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        match self.grid_columns.get(&grid_id) {
+            None | Some(Loadable::Idle) => div().into_any_element(),
+            Some(Loadable::Loading) => div()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new().small())
+                .into_any_element(),
+            Some(Loadable::Failed(error)) => div()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(theme.danger))
+                .child(error.clone())
+                .into_any_element(),
+            Some(Loadable::Loaded(columns)) => {
+                let mut page = div()
+                    .id(SharedString::from(format!("grid-cols-page-{grid_id}")))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .text_size(px(12.0));
+                // Header row.
+                let mut header = div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .h(px(24.0))
+                    .items_center()
+                    .bg(rgb(theme.header_bg))
+                    .text_color(rgb(theme.text_muted))
+                    .border_b_1()
+                    .border_color(rgb(theme.border));
+                for (label, width) in [
+                    ("".to_string(), 26.0),
+                    (t!("grid.columns.name").to_string(), 200.0),
+                    (t!("grid.columns.type").to_string(), 160.0),
+                    (t!("grid.columns.nullable").to_string(), 80.0),
+                    (t!("grid.columns.comment").to_string(), 240.0),
+                ] {
+                    header = header.child(
+                        div()
+                            .flex_none()
+                            .w(px(width))
+                            .px_2()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(label.to_string()),
+                    );
+                }
+                page = page.child(header);
+                for column in columns.iter() {
+                    let name = column.name.clone();
+                    let data_type = column.data_type.clone();
+                    let comment = column.comment.clone();
+                    page = page.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_none()
+                            .h(px(22.0))
+                            .items_center()
+                            .border_b_1()
+                            .border_color(rgb(theme.grid_line))
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(26.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(if column.primary_key {
+                                        tree_icon("icons/primary_key.svg", theme.icon_backups)
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(200.0))
+                                    .px_2()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(160.0))
+                                    .px_2()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(data_type),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(80.0))
+                                    .px_2()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(if column.nullable {
+                                        t!("grid.columns.nullable_yes").to_string()
+                                    } else {
+                                        t!("grid.columns.nullable_no").to_string()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .px_2()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(comment),
+                            ),
+                    );
+                }
+                page.into_any_element()
+            }
+        }
+    }
+
+    /// The DDL sub-tab: the table's `CREATE` statement, from the driver's backup metadata.
+    fn render_grid_ddl_page(&self, grid_id: u64, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        match self.grid_ddl.get(&grid_id) {
+            None | Some(Loadable::Idle) => div().into_any_element(),
+            Some(Loadable::Loading) => div()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new().small())
+                .into_any_element(),
+            Some(Loadable::Failed(error)) => div()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(theme.danger))
+                .child(error.clone())
+                .into_any_element(),
+            Some(Loadable::Loaded(ddl)) => {
+                let text = if ddl.trim().is_empty() {
+                    t!("grid.ddl_unavailable").to_string()
+                } else {
+                    ddl.clone()
+                };
+                div()
+                    .id(SharedString::from(format!("grid-ddl-page-{grid_id}")))
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .font_family("Consolas")
+                    .text_size(px(12.0))
+                    .child(text)
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// Switch a table grid's sub-tab, lazily loading 属性/DDL the first time each is shown.
+    pub(super) fn set_grid_sub_tab(
+        &mut self,
+        grid_id: u64,
+        tab: GridSubTab,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.grid_sub_tabs.insert(grid_id, tab);
+        match tab {
+            GridSubTab::Data => {}
+            GridSubTab::Columns => self.ensure_grid_columns(grid_id, cx),
+            GridSubTab::Ddl => self.ensure_grid_ddl(grid_id, cx),
+        }
+        cx.notify();
+    }
+
+    /// Fetch the table's columns once for the 属性 page.
+    fn ensure_grid_columns(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+        if self.grid_columns.contains_key(&grid_id) {
+            return;
+        }
+        let Some(grid) = self.grids.iter().find(|grid| grid.read(cx).state.id == grid_id)
+        else {
+            return;
+        };
+        let (connection, database, table) = {
+            let state = &grid.read(cx).state;
+            (state.connection.clone(), state.database.clone(), state.table.clone())
+        };
+        self.grid_columns.insert(grid_id, Loadable::Loading);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move { connection.columns(&database, &table).await })
+                .await
+            {
+                Ok(inner) => inner.map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.grid_columns.insert(
+                    grid_id,
+                    match result {
+                        Ok(columns) => Loadable::Loaded(columns),
+                        Err(error) => Loadable::Failed(error),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Fetch the table's `CREATE` statement once for the DDL page.
+    fn ensure_grid_ddl(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+        if self.grid_ddl.contains_key(&grid_id) {
+            return;
+        }
+        let Some(grid) = self.grids.iter().find(|grid| grid.read(cx).state.id == grid_id)
+        else {
+            return;
+        };
+        let (connection, database, table) = {
+            let state = &grid.read(cx).state;
+            (state.connection.clone(), state.database.clone(), state.table.clone())
+        };
+        self.grid_ddl.insert(grid_id, Loadable::Loading);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move {
+                    connection
+                        .backup_object_metadata(
+                            &database,
+                            rustgrid_core::BackupObjectKind::Table,
+                            &table,
+                        )
+                        .await
+                })
+                .await
+            {
+                Ok(inner) => inner.map(|meta| meta.ddl).map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.grid_ddl.insert(
+                    grid_id,
+                    match result {
+                        Ok(ddl) => Loadable::Loaded(ddl),
+                        Err(error) => Loadable::Failed(error),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// F5 / the Shortcuts command: refresh whatever the page is showing. A focused grid keeps its
