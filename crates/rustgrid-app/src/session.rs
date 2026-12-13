@@ -47,6 +47,10 @@ pub struct DatabaseNode {
     pub opened: bool,
     pub expanded: bool,
     pub categories: CategoryExpansion,
+    /// Per-schema category expansion (schema-qualified engines like PostgreSQL and SQL Server):
+    /// every schema keeps its own 表/视图/函数 branches, so expanding the tables of one schema
+    /// does not expand the other schema's list as well.
+    pub schema_categories: BTreeMap<String, CategoryExpansion>,
     /// The schemas the connection tree has expanded (SQL Server). Empty for schema-less
     /// engines, where the tree renders the database's categories directly.
     pub expanded_schemas: BTreeSet<String>,

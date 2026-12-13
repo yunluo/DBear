@@ -52,6 +52,8 @@ struct TreeDatabase {
     opened: bool,
     expanded: bool,
     categories: CategoryExpansion,
+    /// Per-schema category expansion, so a schema's 表/视图/函数 branch opens on its own.
+    schema_categories: BTreeMap<String, CategoryExpansion>,
     tables: Loadable<Vec<TreeTable>>,
     routines: Loadable<Vec<RoutineInfo>>,
     /// Schema names derived from the object names (`dbo`, `sales`, ...). Empty for engines whose
@@ -66,7 +68,25 @@ struct TreeDatabase {
     searching: bool,
 }
 
+/// The category expansion of a scope that has none yet (a schema whose branch was never opened).
+const NO_CATEGORIES: CategoryExpansion = CategoryExpansion {
+    tables: false,
+    views: false,
+    functions: false,
+    queries: false,
+    backups: false,
+};
+
 impl TreeDatabase {
+    /// The category expansion of one scope: the schema's own branch for a schema-qualified
+    /// engine, the database's for a schema-less one.
+    fn categories_for(&self, schema: Option<&str>) -> &CategoryExpansion {
+        match schema {
+            Some(schema) => self.schema_categories.get(schema).unwrap_or(&NO_CATEGORIES),
+            None => &self.categories,
+        }
+    }
+
     /// Whether `category` has a row to draw in this snapshot. Outside a search every category is
     /// shown; while searching, the tree only carries 表/视图 (the search covers connections,
     /// databases, schemas and tables, not routines/queries/backups) and only when `schema` holds a
@@ -650,6 +670,26 @@ fn snapshot_database(
     } else {
         database.categories
     };
+    // Every schema keeps its own branch, so the search opens the matching objects of each schema
+    // instead of the database's single shared branch.
+    let schema_categories: BTreeMap<String, CategoryExpansion> = if searching {
+        database
+            .schema_categories
+            .iter()
+            .map(|(name, expansion)| {
+                (
+                    name.clone(),
+                    CategoryExpansion {
+                        tables: true,
+                        views: true,
+                        ..*expansion
+                    },
+                )
+            })
+            .collect()
+    } else {
+        database.schema_categories.clone()
+    };
 
     Some(TreeDatabase {
         index,
@@ -658,6 +698,7 @@ fn snapshot_database(
         opened: database.opened,
         expanded,
         categories,
+        schema_categories,
         tables,
         routines,
         schemas,
@@ -2127,7 +2168,7 @@ impl TreePane {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let expanded = database.categories.get(category);
+        let expanded = database.categories_for(schema).get(category);
         let scope = schema.unwrap_or("");
         let cat_id = format!(
             "cat-{connection_index}-{database_index}-{scope}-{}",
@@ -2178,11 +2219,17 @@ impl TreePane {
             .when(!selected, move |style| {
                 style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
             })
-            .on_click(cx.listener(move |this, _event, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.commit_pending_rename(cx);
                 this.selected_table = None;
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
+                // A double-click arrives as two click events — the first one already opened the
+                // branch, so the second must not close it again (DBeaver: double-clicking a
+                // category expands it).
+                if event.click_count() > 1 {
+                    return;
+                }
                 let schema = click_schema.clone();
                 let _ = app.update(cx, |app, cx| {
                     app.toggle_category(connection_index, database_index, schema, category, cx);
@@ -3831,6 +3878,7 @@ mod nav_tests {
             opened: true,
             expanded: false,
             categories: CategoryExpansion::default(),
+            schema_categories: BTreeMap::new(),
             expanded_schemas: BTreeSet::new(),
             opened_schemas: BTreeSet::new(),
             schemas: Some(Loadable::Loaded(
@@ -4211,8 +4259,7 @@ mod nav_tests {
     }
 
     #[test]
-    fn a_schema_less_database_match_lists_its_tables() {
-        let database = database(
+    fn a_schema_less_database_match_lists_its_tables() {        let database = database(
             "shop",
             vec![
                 table("users", rustgrid_core::ObjectKind::Table),

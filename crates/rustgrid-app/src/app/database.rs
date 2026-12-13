@@ -1021,6 +1021,7 @@ impl AppView {
                         Err(error) => Loadable::Failed(error.to_string()),
                     });
                 }
+                view.redraw_tree(cx);
                 cx.notify();
             });
         })

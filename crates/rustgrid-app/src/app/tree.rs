@@ -16,6 +16,20 @@ struct ActiveTabTarget {
 }
 
 impl AppView {
+    /// Redraw the connection tree. The tree is its own entity, so a change of the tree's data
+    /// (an expanded branch, a loaded object list, a restored session) has to ask it for a new
+    /// frame — otherwise it keeps showing the state of its last frame, and its rows are hit at
+    /// the positions of that frame.
+    ///
+    /// The redraw is deferred: most of these changes come from a click on a tree row, and the
+    /// tree is still handling that click — updating it right away would re-enter it.
+    pub(super) fn redraw_tree(&mut self, cx: &mut Context<'_, Self>) {
+        let pane = self.tree_pane.clone();
+        cx.defer(move |cx| {
+            pane.update(cx, |_, cx| cx.notify());
+        });
+    }
+
     pub(super) fn connection_arc(&self, index: usize) -> Option<Arc<dyn Connection>> {
         match &self.connections.get(index)?.status {
             ConnectionStatus::Connected(connection) => Some(connection.clone()),
@@ -65,8 +79,7 @@ impl AppView {
     }
 
     /// The connection the active tab belongs to, falling back to the tree's current selection.
-    /// The main ribbon's key-value gating uses this so a restored key tab (whose tree row may not
-    /// be selected yet) still hides the SQL-only tabs.
+    #[allow(dead_code)]
     pub(super) fn active_connection_index(&self, cx: &App) -> Option<usize> {
         if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index))
             && let Some(index) = self.connection_index_of(&grid.read(cx).state.connection)
@@ -110,6 +123,7 @@ impl AppView {
         }
         if changed {
             self.persist_settings();
+            self.redraw_tree(cx);
             cx.notify();
         }
     }
@@ -146,10 +160,12 @@ impl AppView {
             });
         details.expanded = !details.expanded;
         if !details.expanded {
+            self.redraw_tree(cx);
             cx.notify();
             return;
         }
         if details.columns.is_some() {
+            self.redraw_tree(cx);
             cx.notify();
             return;
         }
@@ -158,12 +174,14 @@ impl AppView {
         if matches!(&database.tables, Loadable::Loaded(tables) if
             tables.iter().any(|table| table.name == table_name && table.partitioned))
         {
+            self.redraw_tree(cx);
             cx.notify();
             return;
         }
         // First expand: fetch the columns once in the background and cache them on the node.
         let Some(connection) = connection else {
             details.columns = Some(Loadable::Failed("连接未打开".into()));
+            self.redraw_tree(cx);
             cx.notify();
             return;
         };
@@ -201,10 +219,12 @@ impl AppView {
                     Ok(columns) => Loadable::Loaded(columns),
                     Err(error) => Loadable::Failed(error.to_string()),
                 });
+                this.redraw_tree(cx);
                 cx.notify();
             });
         })
         .detach();
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -458,6 +478,7 @@ impl AppView {
 
         // Connection indices shift when one is removed, so any `conn-*` selection is now stale.
         self.tree_selection.clear();
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -562,8 +583,14 @@ impl AppView {
                             return;
                         }
 
-                        let authentication = matches!(&error, Error::Authentication(_));
+                        // A failed authentication whose server error message is not UTF-8 (a GBK
+                        // `lc_messages` on Chinese Windows servers) surfaces as a sqlx protocol
+                        // error instead of an `Authentication` one — the message names the
+                        // authentication phase, so match it too, or the password prompt never
+                        // appears and the user only sees an opaque dialog.
                         let message = super::widgets::error_text(&error);
+                        let authentication = matches!(&error, Error::Authentication(_))
+                            || message.contains("during authentication");
 
                         // A failed attempt leaves nothing to keep open: drop back to the normal
                         // closed state (grey icon) instead of a red failed one.
@@ -725,6 +752,7 @@ impl AppView {
         }
 
         self.notify_object_pane(cx);
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -816,6 +844,7 @@ impl AppView {
                                             opened: existing.opened,
                                             expanded: existing.expanded,
                                             categories: existing.categories,
+                                            schema_categories: existing.schema_categories,
                                             expanded_schemas: existing.expanded_schemas,
                                             opened_schemas: existing.opened_schemas,
                                             schemas: existing.schemas,
@@ -834,6 +863,7 @@ impl AppView {
                                             opened: false,
                                             expanded,
                                             categories: Default::default(),
+                                            schema_categories: Default::default(),
                                             expanded_schemas: Default::default(),
                                             opened_schemas: Default::default(),
                                             schemas: None,
@@ -876,6 +906,7 @@ impl AppView {
                     view.open_first_database(index, cx);
                 }
                 view.notify_object_pane(cx);
+                view.redraw_tree(cx);
                 cx.notify();
                 for (database_index, database_name, tables, routines) in reload {
                     if tables {
@@ -1026,6 +1057,7 @@ impl AppView {
         }
 
         self.persist_settings();
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -1270,7 +1302,16 @@ impl AppView {
             && let Loadable::Loaded(databases) = &mut node.databases
             && let Some(database) = databases.get_mut(database_index)
         {
-            database.categories.toggle(category);
+            // A schema's branch is its own: expanding the tables of one schema leaves the other
+            // schema's list closed (DBeaver keeps one branch per schema).
+            match schema.as_ref() {
+                Some(schema) => database
+                    .schema_categories
+                    .entry(schema.clone())
+                    .or_default()
+                    .toggle(category),
+                None => database.categories.toggle(category),
+            }
             if matches!(category, Category::Tables | Category::Views)
                 && matches!(database.tables, Loadable::Idle | Loadable::Failed(_))
             {
@@ -1312,18 +1353,17 @@ impl AppView {
             return;
         }
 
-        self.show_object_category(connection_index, database_index, schema, category, cx);
-        self.clear_object_search_unless_kept(cx);
-        self.active_grid = None;
-        self.active_query = None;
-        self.active_design = None;
-        match category {
-            Category::Tables => self.main_tab = MainTab::Tables,
-            Category::Views => self.main_tab = MainTab::Views,
-            Category::Functions => self.main_tab = MainTab::Functions,
-            Category::Queries => self.main_tab = MainTab::Queries,
-            _ => {}
-        }
+        // DBeaver-style: 表/视图/函数 are pure tree branches — their objects live in the tree, so
+        // expanding one never touches the content pane. 查询 keeps its saved-query page.
+            if category == Category::Queries {
+                self.show_object_category(connection_index, database_index, schema, category, cx);
+                self.clear_object_search_unless_kept(cx);
+                self.active_grid = None;
+                self.active_query = None;
+                self.active_design = None;
+                self.main_tab = MainTab::Queries;
+            }
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -1342,6 +1382,7 @@ impl AppView {
         {
             database.expanded_schemas.remove(&schema);
         }
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -1495,6 +1536,7 @@ impl AppView {
         self.active_grid = None;
         self.active_query = None;
         self.active_design = None;
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -1523,6 +1565,7 @@ impl AppView {
         if showing_schema {
             self.object_pane = None;
         }
+        self.redraw_tree(cx);
         cx.notify();
     }
 
@@ -1937,6 +1980,7 @@ impl AppView {
                 view.refresh_completion_catalog();
                 view.notify_object_pane(cx);
                 view.finish_object_refresh(connection_index, database_index, !failed, cx);
+                view.redraw_tree(cx);
                 cx.notify();
                 // The object list's scroll extents are only known after the
                 // frame's paint, so schedule one more frame to reveal the
@@ -2034,6 +2078,7 @@ impl AppView {
                 }
                 view.notify_object_pane(cx);
                 view.finish_object_refresh(connection_index, database_index, routines_ok, cx);
+                view.redraw_tree(cx);
                 cx.notify();
             });
         })

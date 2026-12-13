@@ -308,6 +308,7 @@ impl AppView {
                 tree.selected = Some(format!("db-{index}-{database_index}"));
             });
         }
+        self.redraw_tree(cx);
         cx.notify();
     }
 

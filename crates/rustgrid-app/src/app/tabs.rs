@@ -525,7 +525,7 @@ impl AppView {
     }
 
     /// The DDL sub-tab: the table's `CREATE` statement, from the driver's backup metadata.
-    fn render_grid_ddl_page(&self, grid_id: u64, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_grid_ddl_page(&self, grid_id: u64, _cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         match self.grid_ddl.get(&grid_id) {
             None | Some(Loadable::Idle) => div().into_any_element(),
