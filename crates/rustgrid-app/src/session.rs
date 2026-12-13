@@ -10,7 +10,7 @@ use rustgrid_core::{
     RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails,
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub enum Loadable<T> {
     #[default]
     Idle,
@@ -41,8 +41,8 @@ pub struct DatabaseNode {
     pub tables: Loadable<Vec<TableInfo>>,
     /// The database's `SHOW TABLE STATUS`-style table overviews, for the Tables 详细列表.
     pub table_statuses: Loadable<Vec<(String, TableStatus)>>,
-    /// The database's stored routines (functions and procedures), loaded lazily when the
-    /// Functions tab or the connection tree's Functions category needs them.
+    /// The database's stored routines (functions and procedures), loaded lazily when the Functions
+    /// tab or the connection tree's Functions category needs them.
     pub routines: Loadable<Vec<RoutineInfo>>,
     pub opened: bool,
     pub expanded: bool,
@@ -62,6 +62,16 @@ pub struct DatabaseNode {
     pub object_pattern: Option<String>,
     /// The key-value namespaces (key prefixes) of this database, with their key counts.
     pub namespaces: Loadable<Vec<rustgrid_core::ObjectNamespace>>,
+    /// Per-table tree state (DBeaver-style column leaves under each table row), keyed by the
+    /// engine's (schema-qualified) table name. Loaded lazily on the tree row's first expand.
+    pub table_details: BTreeMap<String, TableTreeDetails>,
+}
+
+/// A table node's expansion state in the connection tree: whether its column leaves are shown
+/// and, once first expanded, the loaded column list.
+pub struct TableTreeDetails {
+    pub expanded: bool,
+    pub columns: Option<Loadable<Vec<ColumnInfo>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

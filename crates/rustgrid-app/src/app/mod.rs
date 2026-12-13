@@ -44,8 +44,8 @@ use crate::session::{
     BatchQuery, BatchResult, BatchTarget, BatchTargetState, Category, CategoryExpansion, CellRange,
     CellSelection, ConnectionNode, ConnectionStatus, DatabaseNode, EditAction, GridFieldLayout,
     GridState, Loadable, QueryResultPlan, QueryResultSummary, QueryTab, RoutineTab,
-    RoutineTabState, RunEntry, RunScope, SortRule, ViewExplainTab, ViewTab, ViewTabState,
-    compute_column_widths, page_column_widths,
+    RoutineTabState, RunEntry, RunScope, SortRule, TableTreeDetails, ViewExplainTab, ViewTab,
+    ViewTabState, compute_column_widths, page_column_widths,
 };
 use crate::sql::{self, SqlToken};
 use crate::theme::{ConnectionColor, Theme};

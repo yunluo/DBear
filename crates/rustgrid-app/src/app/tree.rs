@@ -114,6 +114,92 @@ impl AppView {
         }
     }
 
+    /// A connection-tree table row's expand/collapse (the DBeaver-style column leaves under each
+    /// table). The state lives on the `DatabaseNode`, so snapshots and refreshes keep it; the
+    /// first expand issues one `columns()` catalog query and keeps the result, so re-expanding
+    /// is instant.
+    pub(super) fn toggle_tree_table_columns(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        table_name: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // The live connection handle is cloned up front so the node borrow below stays exclusive.
+        let connection = self.connection_arc(connection_index);
+        let Some(Loadable::Loaded(databases)) = self
+            .connections
+            .get_mut(connection_index)
+            .map(|node| &mut node.databases)
+        else {
+            return;
+        };
+        let Some(database) = databases.get_mut(database_index) else {
+            return;
+        };
+        let details = database
+            .table_details
+            .entry(table_name.clone())
+            .or_insert(TableTreeDetails {
+                expanded: false,
+                columns: None,
+            });
+        details.expanded = !details.expanded;
+        if !details.expanded {
+            cx.notify();
+            return;
+        }
+        if details.columns.is_some() {
+            cx.notify();
+            return;
+        }
+        // First expand: fetch the columns once in the background and cache them on the node.
+        let Some(connection) = connection else {
+            details.columns = Some(Loadable::Failed("连接未打开".into()));
+            cx.notify();
+            return;
+        };
+        details.columns = Some(Loadable::Loading);
+        let runtime = self.runtime.clone();
+        let database_name = database.name.clone();
+        let query_table = table_name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move { connection.columns(&database_name, &query_table).await })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(Loadable::Loaded(databases)) = this
+                    .connections
+                    .get_mut(connection_index)
+                    .map(|node| &mut node.databases)
+                else {
+                    return;
+                };
+                let Some(database) = databases.get_mut(database_index) else {
+                    return;
+                };
+                let details = database
+                    .table_details
+                    .entry(table_name)
+                    .or_insert(TableTreeDetails {
+                        expanded: true,
+                        columns: None,
+                    });
+                details.columns = Some(match result {
+                    Ok(columns) => Loadable::Loaded(columns),
+                    Err(error) => Loadable::Failed(error.to_string()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn open_new_form(
         &mut self,
         driver: DriverId,
@@ -728,6 +814,7 @@ impl AppView {
                                             object_cursor: existing.object_cursor,
                                             object_pattern: existing.object_pattern,
                                             namespaces: existing.namespaces,
+                                            table_details: existing.table_details,
                                         }
                                     } else {
                                         let expanded = remembered.contains(&database.name);
@@ -745,6 +832,7 @@ impl AppView {
                                             object_cursor: None,
                                             object_pattern: None,
                                             namespaces: Loadable::Idle,
+                                            table_details: Default::default(),
                                         }
                                     }
                                 })

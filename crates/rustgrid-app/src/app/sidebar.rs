@@ -99,6 +99,10 @@ struct TreeTable {
     is_view: bool,
     /// The schema prefix of `name` (`dbo` in `dbo.users`), when present.
     schema: Option<String>,
+    /// DBeaver-style column leaves: whether they are shown, and — once first expanded — the
+    /// loaded columns (idle while never expanded, loading while the catalog query runs).
+    expanded: bool,
+    columns: Option<Loadable<Vec<rustgrid_core::ColumnInfo>>>,
 }
 
 /// Split a schema-qualified object name (`dbo.users`) into `(schema, object)`.
@@ -143,7 +147,7 @@ fn database_schemas(database: &DatabaseNode) -> Vec<String> {
 
 /// One table/view of a snapshot database. `name` is the engine's object name (schema-qualified for
 /// SQL Server/PostgreSQL/Oracle), `display` the bare leaf label drawn under the schema node.
-fn tree_table(table: &rustgrid_core::TableInfo) -> TreeTable {
+fn tree_table(table: &rustgrid_core::TableInfo, details: Option<&TableTreeDetails>) -> TreeTable {
     let (schema, object) = match split_schema(&table.name) {
         Some((schema, object)) => (Some(schema), object.to_string()),
         None => (None, table.name.clone()),
@@ -153,6 +157,8 @@ fn tree_table(table: &rustgrid_core::TableInfo) -> TreeTable {
         display: object,
         is_view: matches!(table.kind, rustgrid_core::ObjectKind::View),
         schema,
+        expanded: details.is_some_and(|details| details.expanded),
+        columns: details.and_then(|details| details.columns.clone()),
     }
 }
 
@@ -514,7 +520,7 @@ fn snapshot_database(
             Loadable::Loaded(tables) => Loadable::Loaded(
                 tables
                     .iter()
-                    .map(tree_table)
+                    .map(|table| tree_table(table, database.table_details.get(&table.name)))
                     .filter(|table| {
                         if !(searching && !key_value) {
                             return true;
@@ -2289,6 +2295,15 @@ impl TreePane {
                                 is_view,
                             ));
                             sub = sub.child(self.nav_row(element, nav));
+                            // The DBeaver-style column leaves of an expanded table row.
+                            if table.expanded {
+                                sub = sub.child(self.render_tree_columns(
+                                    connection_index,
+                                    database_index,
+                                    table,
+                                    indent + 36.0,
+                                ));
+                            }
                             leaf_index += 1;
                         }
                     }
@@ -2655,7 +2670,34 @@ impl TreePane {
                     cx.notify();
                 }),
             )
-            .child(chevron_spacer())
+            // DBeaver-style column leaves: every table row expands to its columns (loaded lazily
+            // on first expand, see `toggle_tree_table_columns`).
+            .child({
+                let toggle_app = self.app.clone();
+                let toggle_table = table.name.clone();
+                div()
+                    .id(SharedString::from(format!(
+                        "tbl-toggle-{connection_index}-{database_index}-{}",
+                        table.name
+                    )))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_this, _event, _window, cx| {
+                        let _ = toggle_app.update(cx, |app, cx| {
+                            app.toggle_tree_table_columns(
+                                connection_index,
+                                database_index,
+                                toggle_table.clone(),
+                                cx,
+                            );
+                        });
+                    }))
+                    .child(tree_chevron(table.expanded, theme.chevron))
+                    .into_any_element()
+            })
             .child(tree_icon(
                 if is_view {
                     "icons/views.svg"
@@ -2669,6 +2711,98 @@ impl TreePane {
                 },
             ))
             .child(label)
+    }
+
+    /// The column leaves of an expanded table row: one row per column, `名称 (类型)` with a
+    /// key icon on primary-key columns, mirroring DBeaver's navigator.
+    fn render_tree_columns(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        table: &TreeTable,
+        indent: f32,
+    ) -> AnyElement {
+        let Some(columns) = table.columns.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = self.theme;
+        match columns {
+            Loadable::Idle => div().into_any_element(),
+            Loadable::Loading => tree_loading_spinner(
+                SharedString::from(format!(
+                    "tbl-cols-{connection_index}-{database_index}-{}",
+                    table.name
+                )),
+                theme,
+            )
+            .into_any_element(),
+            Loadable::Failed(error) => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .h(px(20.0))
+                .pl(px(indent))
+                .pr_2()
+                .overflow_hidden()
+                .child(tree_icon("icons/warning.svg", theme.icon_backups))
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(rgb(theme.text_muted))
+                        .child(error.clone()),
+                )
+                .into_any_element(),
+            Loadable::Loaded(columns) => {
+                let mut sub = div().flex().flex_col().w_full();
+                for column in columns.iter() {
+                    let name = column.name.clone();
+                    let data_type = column.data_type.clone();
+                    sub = sub.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .w_full()
+                            .h(px(20.0))
+                            .pl(px(indent))
+                            .pr_2()
+                            .rounded_sm()
+                            .overflow_hidden()
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .child(tree_icon(
+                                if column.primary_key {
+                                    "icons/primary_key.svg"
+                                } else {
+                                    "icons/add_field.svg"
+                                },
+                                if column.primary_key {
+                                    theme.icon_backups
+                                } else {
+                                    theme.icon_group
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(format!("({data_type})")),
+                            ),
+                    );
+                }
+                sub.into_any_element()
+            }
+        }
     }
 
     /// One saved-query leaf under the connection tree's Queries category. A single click selects
@@ -3611,6 +3745,7 @@ mod nav_tests {
             object_cursor: None,
             object_pattern: None,
             namespaces: Loadable::Idle,
+            table_details: BTreeMap::new(),
         }
     }
 
@@ -3799,6 +3934,8 @@ mod nav_tests {
             display: "ORDER_INFO".into(),
             is_view: false,
             schema: Some("ORDER".into()),
+            expanded: false,
+            columns: None,
         };
         let query = tree_search_query("ORDER.ORDER_INFO").unwrap();
         assert!(table_search_matches(&query, &table, "shop"));
@@ -3821,6 +3958,8 @@ mod nav_tests {
             display: "users".into(),
             is_view: false,
             schema: None,
+            expanded: false,
+            columns: None,
         };
         let query = tree_search_query("shop.users").unwrap();
         assert!(table_search_matches(&query, &table, "shop"));
