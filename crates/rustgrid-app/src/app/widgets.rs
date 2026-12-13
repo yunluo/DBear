@@ -1,4 +1,5 @@
 use super::*;
+use super::query::GenSqlKind;
 use gpui::{ElementId, Focusable as _};
 use gpui_kit::base::SelectableText;
 
@@ -1023,15 +1024,34 @@ impl AppView {
                 // to the right-clicked object. A document store speaks no SQL and a Redis key has
                 // neither a DDL nor a data script, so neither offers it.
                 if !key_value && !documents {
-                    items = items.child(self.dump_sql_submenu_item(
-                        ci,
-                        di,
-                        Some(name.clone()),
-                        None,
-                        is_view,
-                        window,
-                        cx,
-                    ));
+                    // DBeaver's Generate SQL: SELECT / INSERT / UPDATE / DELETE / DDL into a fresh
+                    // query tab. A view has no rows of its own, so the write forms are skipped.
+                    let mut entries = vec![(String::from("SELECT"), GenSqlKind::Select)];
+                    if !is_view {
+                        entries.push((String::from("INSERT"), GenSqlKind::Insert));
+                        entries.push((String::from("UPDATE"), GenSqlKind::Update));
+                        entries.push((String::from("DELETE"), GenSqlKind::Delete));
+                    }
+                    entries.push((String::from("DDL"), GenSqlKind::Ddl));
+                    items = items
+                        .child(self.generate_sql_submenu_item(
+                            ci,
+                            di,
+                            name.clone(),
+                            entries,
+                            window,
+                            cx,
+                        ))
+                        .child(PopupMenuItem::separator())
+                        .child(self.dump_sql_submenu_item(
+                            ci,
+                            di,
+                            Some(name.clone()),
+                            None,
+                            is_view,
+                            window,
+                            cx,
+                        ));
                 }
                 items = items
                     .child(PopupMenuItem::separator())
@@ -2140,6 +2160,43 @@ impl AppView {
     /// The 转储 SQL 文件 submenu: the dump modes, each starting a `.sql` dump of the database,
     /// the schema, or the table/view the menu was opened on.
     #[allow(clippy::too_many_arguments)]
+    /// The table menu's 生成 SQL submenu: one entry per [`GenSqlKind`], each opening a fresh
+    /// query tab with the generated statement (DBeaver's Generate SQL).
+    fn generate_sql_submenu_item(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        table: String,
+        entries: Vec<(String, GenSqlKind)>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> PopupMenuItem {
+        let mut items = Vec::new();
+        for (label, kind) in entries {
+            let target = table.clone();
+            items.push(PopupMenuItem::new(label).on_click(cx.listener(
+                move |this, _event, _window, cx| {
+                    this.context_menu = None;
+                    this.generate_sql_into_new_query(
+                        connection_index,
+                        database_index,
+                        target.clone(),
+                        kind,
+                        cx,
+                    );
+                },
+            )));
+        }
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let mut menu = menu.min_w(px(170.0));
+            for item in items {
+                menu = menu.item(item);
+            }
+            menu
+        });
+        PopupMenuItem::submenu(t!("sql.generate").to_string(), menu)
+    }
+
     fn dump_sql_submenu_item(
         &self,
         connection_index: usize,

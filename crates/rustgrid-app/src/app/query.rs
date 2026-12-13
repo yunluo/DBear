@@ -23,6 +23,71 @@ struct GroupQueryOutcome {
     result: Result<Vec<rustgrid_core::QueryResult>, String>,
 }
 
+/// What 生成 SQL emits for a table (DBeaver's Generate SQL submenu). DDL bypasses the column
+/// templates — it is the driver's `CREATE` script instead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GenSqlKind {
+    Select,
+    Insert,
+    Update,
+    Delete,
+    Ddl,
+}
+
+/// DBeaver-style statement templates over the table's columns: one column per line, `?` value
+/// placeholders for the write forms, and the primary key (falling back to the first column when
+/// the table declares none) in the WHERE of UPDATE/DELETE. Auto-increment and generated columns
+/// stay out of INSERT/UPDATE, like DBeaver's generated statements.
+pub(super) fn generate_table_sql(
+    kind: GenSqlKind,
+    table: &str,
+    columns: &[rustgrid_core::ColumnInfo],
+) -> String {
+    let writable: Vec<&rustgrid_core::ColumnInfo> = columns
+        .iter()
+        .filter(|column| !column.auto_increment && !column.generated)
+        .collect();
+    let key_column = columns.iter().find(|column| column.primary_key);
+    let key_name = key_column
+        .map(|column| column.name.clone())
+        .unwrap_or_else(|| columns.first().map(|column| column.name.clone()).unwrap_or_default());
+    match kind {
+        GenSqlKind::Select => {
+            let mut sql = String::from("SELECT ");
+            for (position, column) in columns.iter().enumerate() {
+                if position > 0 {
+                    sql.push_str(",\n\t");
+                }
+                sql.push_str(&column.name);
+            }
+            sql.push_str(&format!("\nFROM {table};"));
+            sql
+        }
+        GenSqlKind::Insert => {
+            let names = writable
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>()
+                .join(",\n\t");
+            let marks = vec!["?"; writable.len()].join(",\n\t");
+            format!("INSERT INTO {table} (\n\t{names}\n)\nVALUES (\n\t{marks}\n);")
+        }
+        GenSqlKind::Update => {
+            let sets = writable
+                .iter()
+                .map(|column| format!("{} = ?", column.name))
+                .collect::<Vec<_>>()
+                .join(",\n\t");
+            format!("UPDATE {table}\nSET {sets}\nWHERE {key_name} = ?;")
+        }
+        GenSqlKind::Delete => {
+            format!("DELETE FROM {table}\nWHERE {key_name} = ?;")
+        }
+        // DDL never reaches the column templates; the caller fetches the driver's script.
+        GenSqlKind::Ddl => String::new(),
+    }
+}
+
 impl AppView {
     pub(super) fn default_query_connection(&self, cx: &Context<'_, Self>) -> Option<usize> {
         // A database picked in the connection tree wins, even before its connection is connected.
@@ -265,6 +330,84 @@ impl AppView {
         self.query_focus_pending = true;
         self.main_tab = MainTab::Queries;
         cx.notify();
+    }
+
+    /// The 生成 SQL context-menu action: fetch the table's columns (or its `CREATE` script for
+    /// DDL) in the background, then open a fresh query tab carrying the generated statement.
+    pub(super) fn generate_sql_into_new_query(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        table: String,
+        kind: GenSqlKind,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        let Some(connection) = self.connection_arc(connection_index) else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = if kind == GenSqlKind::Ddl {
+                match runtime
+                    .spawn({
+                        let database = database.clone();
+                        let connection = connection.clone();
+                        let table = table.clone();
+                        async move {
+                            connection
+                                .backup_object_metadata(
+                                    &database,
+                                    rustgrid_core::BackupObjectKind::Table,
+                                    &table,
+                                )
+                                .await
+                        }
+                    })
+                    .await
+                {
+                    Ok(inner) => inner
+                        .map(|meta| meta.ddl)
+                        .map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                }
+            } else {
+                let columns = match runtime
+                    .spawn({
+                        let database = database.clone();
+                        let connection = connection.clone();
+                        let table = table.clone();
+                        async move { connection.columns(&database, &table).await }
+                    })
+                    .await
+                {
+                    Ok(inner) => inner.map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                columns.map(|columns| generate_table_sql(kind, &table, &columns))
+            };
+            let _ = this.update(cx, |this, cx| {
+                // A failed generation still lands in the editor as a comment, so the failure is
+                // visible where the user expects the statement instead of vanishing silently.
+                let sql = match result {
+                    Ok(sql) if !sql.trim().is_empty() => sql,
+                    Ok(_) => "-- 该对象没有可用的 DDL".to_string(),
+                    Err(error) => format!("-- 生成失败: {error}"),
+                };
+                this.open_query_with(Some(connection_index), Some(database.clone()), None, cx);
+                if let Some(tab) = this.queries.last_mut() {
+                    tab.sql = sql;
+                    tab.caret = tab.sql.len();
+                    // Generated text has no saved baseline to diff against, so the tab starts
+                    // clean; the user's own edits from here on mark it dirty.
+                    tab.baseline = tab.sql.clone();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn activate_query(&mut self, index: usize, cx: &mut Context<'_, Self>) {
