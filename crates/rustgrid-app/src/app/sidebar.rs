@@ -123,6 +123,11 @@ struct TreeTable {
     /// loaded columns (idle while never expanded, loading while the catalog query runs).
     expanded: bool,
     columns: Option<Loadable<Vec<rustgrid_core::ColumnInfo>>>,
+    /// The open DBeaver-style folder ids under this row (列/约束/外键/索引/触发器/分区).
+    folders_open: Vec<String>,
+    /// The table's full metadata behind the metadata folders, loaded on their first open.
+    /// Distinct from [`TreeTable::schema`], the schema-name prefix of the object.
+    table_schema: Option<Loadable<rustgrid_core::TableSchema>>,
     /// Whether the table is partitioned (PostgreSQL); expanding it shows its partitions as the
     /// leaves instead of its columns.
     partitioned: bool,
@@ -173,6 +178,40 @@ fn database_schemas(database: &DatabaseNode) -> Vec<String> {
     schemas
 }
 
+/// The DBeaver type mark for a column's declared type: `123` numerics, `A-Z` strings, a clock
+/// for datetimes, a checkbox for booleans — matching the marks DBeaver draws next to columns.
+fn column_type_icon(data_type: &str) -> &'static str {
+    if data_type.trim_end().ends_with("[]") {
+        return "icons/dbeaver/types/array.svg";
+    }
+    let base = data_type
+        .split(['(', '['])
+        .next()
+        .unwrap_or(data_type)
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "bool" | "boolean" | "bit" => "icons/dbeaver/types/boolean.svg",
+        "smallint" | "int2" | "integer" | "int" | "int4" | "bigint" | "int8" | "decimal"
+        | "numeric" | "real" | "float" | "float4" | "float8" | "double precision" | "money"
+        | "tinyint" | "mediumint" | "serial" | "serial4" | "serial8" | "smallserial"
+        | "bigserial" | "number" => "icons/dbeaver/types/number.svg",
+        "timestamp" | "timestamptz" | "timestamp without time zone"
+        | "timestamp with time zone" | "date" | "time" | "timetz" | "datetime" | "year"
+        | "interval" => "icons/dbeaver/types/datetime.svg",
+        "uuid" => "icons/dbeaver/types/uuid.svg",
+        "json" | "jsonb" => "icons/dbeaver/types/json.svg",
+        "xml" => "icons/dbeaver/types/xml.svg",
+        "bytea" | "blob" | "tinyblob" | "mediumblob" | "longblob" | "binary" | "varbinary"
+        | "raw" => "icons/dbeaver/types/binary.svg",
+        "varchar" | "character varying" | "char" | "character" | "string" | "text" | "clob"
+        | "nclob" | "nvarchar" | "nchar" | "varchar2" | "tinytext" | "mediumtext" | "longtext" => {
+            "icons/dbeaver/types/string.svg"
+        }
+        _ => "icons/dbeaver/types/abc.svg",
+    }
+}
+
 /// One table/view of a snapshot database. `name` is the engine's object name (schema-qualified for
 /// SQL Server/PostgreSQL/Oracle), `display` the bare leaf label drawn under the schema node.
 fn tree_table(table: &rustgrid_core::TableInfo, details: Option<&TableTreeDetails>) -> TreeTable {
@@ -187,6 +226,10 @@ fn tree_table(table: &rustgrid_core::TableInfo, details: Option<&TableTreeDetail
         schema,
         expanded: details.is_some_and(|details| details.expanded),
         columns: details.and_then(|details| details.columns.clone()),
+        folders_open: details
+            .map(|details| details.folders.open.iter().cloned().collect())
+            .unwrap_or_default(),
+        table_schema: details.and_then(|details| details.folders.schema.clone()),
         partitioned: table.partitioned,
         is_partition: table.partition_of.is_some(),
         partitions: Vec::new(),
@@ -1794,6 +1837,7 @@ impl TreePane {
                                     saved_queries,
                                     backups,
                                     supports_documents,
+                                    supports_key_value,
                                     cx,
                                 ));
                             }
@@ -2128,6 +2172,7 @@ impl TreePane {
                         saved_queries,
                         backups,
                         false,
+                        false,
                         cx,
                     ));
                 }
@@ -2149,6 +2194,7 @@ impl TreePane {
         saved_queries: &[TreeSavedQuery],
         backups: &[TreeBackup],
         documents: bool,
+        key_value: bool,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -2357,10 +2403,20 @@ impl TreePane {
                                 is_view,
                             ));
                             sub = sub.child(self.nav_row(element, nav));
-                            // The DBeaver-style leaves of an expanded table row: a partitioned
-                            // table lists its partitions, a plain one its columns.
+                            // The DBeaver-style leaves of an expanded table row: folder rows
+                            // (列/约束/外键/索引/触发器/分区) for relational tables; views and
+                            // document/key-value objects keep their flat leaves.
                             if table.expanded {
-                                if table.partitioned && !table.partitions.is_empty() {
+                                if !documents && !key_value && !table.is_view {
+                                    sub = sub.child(self.render_tree_folders(
+                                        connection_index,
+                                        database_index,
+                                        &database.name,
+                                        table,
+                                        indent + 36.0,
+                                        cx,
+                                    ));
+                                } else if table.partitioned && !table.partitions.is_empty() {
                                     sub = sub.child(self.render_tree_partitions(
                                         connection_index,
                                         database_index,
@@ -2740,8 +2796,8 @@ impl TreePane {
                     cx.notify();
                 }),
             )
-            // DBeaver-style column leaves: every table row expands to its columns (loaded lazily
-            // on first expand, see `toggle_tree_table_columns`).
+            // DBeaver-style branch: the chevron opens the table's folder rows (loaded lazily on
+            // their own expand, see `toggle_tree_table_columns` / `toggle_table_folder`).
             .child({
                 let toggle_app = self.app.clone();
                 let toggle_table = table.name.clone();
@@ -2757,7 +2813,7 @@ impl TreePane {
                     .cursor_pointer()
                     .on_click(cx.listener(move |_this, _event, _window, cx| {
                         let _ = toggle_app.update(cx, |app, cx| {
-                            app.toggle_tree_table_columns(
+                            app.toggle_table_branch(
                                 connection_index,
                                 database_index,
                                 toggle_table.clone(),
@@ -2830,8 +2886,303 @@ impl TreePane {
         sub.into_any_element()
     }
 
+    /// The DBeaver-style folder rows of an expanded relational table row: 列, 分区 (partitioned
+    /// tables only) and the metadata folders 约束/外键/索引/触发器. Each folder fetches its own
+    /// contents when it opens; an open folder draws its rows one level deeper.
+    #[allow(clippy::too_many_arguments)]
+    fn render_tree_folders(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        database_name: &str,
+        table: &TreeTable,
+        indent: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let content_indent = indent + 18.0;
+        let mut sub = div().flex().flex_col().w_full();
+        let folder_open = |id: &str| table.folders_open.iter().any(|open| open == id);
+
+        let columns_open = folder_open("columns");
+        let columns_count = match &table.columns {
+            Some(Loadable::Loaded(columns)) => Some(columns.len()),
+            _ => None,
+        };
+        sub = sub.child(self.render_tree_folder(
+            connection_index,
+            database_index,
+            &table.name,
+            "columns",
+            "icons/dbeaver/columns.svg",
+            indent,
+            columns_count,
+            columns_open,
+            cx,
+        ));
+        if columns_open {
+            sub = sub.child(self.render_tree_columns(
+                connection_index,
+                database_index,
+                table,
+                content_indent,
+            ));
+        }
+
+        if table.partitioned {
+            let partitions_open = folder_open("partitions");
+            sub = sub.child(self.render_tree_folder(
+                connection_index,
+                database_index,
+                &table.name,
+                "partitions",
+                "icons/dbeaver/partition.svg",
+                indent,
+                Some(table.partitions.len()),
+                partitions_open,
+                cx,
+            ));
+            if partitions_open {
+                sub = sub.child(self.render_tree_partitions(
+                    connection_index,
+                    database_index,
+                    database_name,
+                    table,
+                    content_indent,
+                ));
+            }
+        }
+
+        // The metadata folders share one `table_schema` fetch; DBeaver puts a table's primary
+        // and unique keys in 约束, with plain indexes kept in 索引.
+        for (id, icon) in [
+            ("constraints", "icons/dbeaver/folder_constraint.svg"),
+            ("foreign_keys", "icons/dbeaver/folder_link.svg"),
+            ("indexes", "icons/dbeaver/folder.svg"),
+            ("triggers", "icons/dbeaver/folder.svg"),
+        ] {
+            let open = folder_open(id);
+            let count = match (&table.table_schema, id) {
+                (Some(Loadable::Loaded(schema)), "constraints") => Some(
+                    schema.indexes.iter().filter(|index| index.primary).count()
+                        + schema.unique_keys.len()
+                        + schema.checks.len()
+                        + schema.excludes.len(),
+                ),
+                (Some(Loadable::Loaded(schema)), "foreign_keys") => {
+                    Some(schema.foreign_keys.len())
+                }
+                (Some(Loadable::Loaded(schema)), "indexes") => Some(
+                    schema.indexes.iter().filter(|index| !index.primary).count(),
+                ),
+                (Some(Loadable::Loaded(schema)), "triggers") => Some(schema.triggers.len()),
+                _ => None,
+            };
+            sub = sub.child(self.render_tree_folder(
+                connection_index,
+                database_index,
+                &table.name,
+                id,
+                icon,
+                indent,
+                count,
+                open,
+                cx,
+            ));
+            if open {
+                sub = sub.child(self.render_tree_folder_items(
+                    connection_index,
+                    database_index,
+                    table,
+                    id,
+                    content_indent,
+                ));
+            }
+        }
+        sub.into_any_element()
+    }
+
+    /// One folder row under a table: chevron + DBeaver folder mark + label, with the loaded
+    /// object count in muted text once the folder's contents have arrived.
+    #[allow(clippy::too_many_arguments)]
+    fn render_tree_folder(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        table_name: &str,
+        folder: &str,
+        icon: &'static str,
+        indent: f32,
+        count: Option<usize>,
+        open: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let toggle_app = self.app.clone();
+        let toggle_table = table_name.to_string();
+        let toggle_folder = folder.to_string();
+        let label = match folder {
+            "columns" => t!("tree.folder.columns").to_string(),
+            "constraints" => t!("tree.folder.constraints").to_string(),
+            "foreign_keys" => t!("tree.folder.foreign_keys").to_string(),
+            "indexes" => t!("tree.folder.indexes").to_string(),
+            "triggers" => t!("tree.folder.triggers").to_string(),
+            "partitions" => t!("tree.folder.partitions").to_string(),
+            _ => folder.to_string(),
+        };
+        div()
+            .id(SharedString::from(format!(
+                "tbl-folder-{connection_index}-{database_index}-{table_name}-{folder}"
+            )))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(20.0))
+            .pl(px(indent))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .overflow_hidden()
+            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                let _ = toggle_app.update(cx, |app, cx| {
+                    if toggle_folder == "columns" {
+                        app.toggle_tree_table_columns(
+                            connection_index,
+                            database_index,
+                            toggle_table.clone(),
+                            cx,
+                        );
+                    } else {
+                        app.toggle_table_folder(
+                            connection_index,
+                            database_index,
+                            toggle_table.clone(),
+                            toggle_folder.clone(),
+                            cx,
+                        );
+                    }
+                });
+            }))
+            .child(tree_chevron(open, theme.chevron))
+            .child(tree_img(icon))
+            .child(div().flex_none().whitespace_nowrap().child(label))
+            .when_some(count, |row, count| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(rgb(theme.text_muted))
+                        .child(format!(" ({count})")),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The contents of an open metadata folder, drawn from the table's `table_schema` fetch.
+    fn render_tree_folder_items(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        table: &TreeTable,
+        folder: &str,
+        indent: f32,
+    ) -> AnyElement {
+        let Some(schema) = table.table_schema.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = self.theme;
+        match schema {
+            Loadable::Idle => div().into_any_element(),
+            Loadable::Loading => tree_loading_spinner(
+                SharedString::from(format!(
+                    "tbl-folder-items-{connection_index}-{database_index}-{}-{folder}",
+                    table.name
+                )),
+                theme,
+            )
+            .into_any_element(),
+            Loadable::Failed(error) => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .h(px(20.0))
+                .pl(px(indent))
+                .pr_2()
+                .overflow_hidden()
+                .child(tree_icon("icons/warning.svg", theme.icon_backups))
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(rgb(theme.text_muted))
+                        .child(error.clone()),
+                )
+                .into_any_element(),
+            Loadable::Loaded(schema) => {
+                let mut rows: Vec<(String, &'static str)> = Vec::new();
+                match folder {
+                    "constraints" => {
+                        for index in schema.indexes.iter().filter(|index| index.primary) {
+                            rows.push((index.name.clone(), "icons/dbeaver/key.svg"));
+                        }
+                        for key in &schema.unique_keys {
+                            rows.push((key.name.clone(), "icons/dbeaver/key.svg"));
+                        }
+                        for check in &schema.checks {
+                            rows.push((check.name.clone(), "icons/dbeaver/constraint.svg"));
+                        }
+                        for exclude in &schema.excludes {
+                            rows.push((exclude.name.clone(), "icons/dbeaver/constraint.svg"));
+                        }
+                    }
+                    "foreign_keys" => {
+                        for key in &schema.foreign_keys {
+                            rows.push((key.name.clone(), "icons/dbeaver/foreign_key.svg"));
+                        }
+                    }
+                    "indexes" => {
+                        for index in schema.indexes.iter().filter(|index| !index.primary) {
+                            rows.push((index.name.clone(), "icons/dbeaver/index.svg"));
+                        }
+                    }
+                    "triggers" => {
+                        for trigger in &schema.triggers {
+                            rows.push((trigger.name.clone(), "icons/dbeaver/trigger.svg"));
+                        }
+                    }
+                    _ => {}
+                }
+                let mut sub = div().flex().flex_col().w_full();
+                for (name, icon) in rows {
+                    sub = sub.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .w_full()
+                            .h(px(20.0))
+                            .pl(px(indent))
+                            .pr_2()
+                            .rounded_sm()
+                            .overflow_hidden()
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .child(tree_img(icon))
+                            .child(div().flex_none().whitespace_nowrap().child(name)),
+                    );
+                }
+                sub.into_any_element()
+            }
+        }
+    }
+
     /// The column leaves of an expanded table row: one row per column, `名称 (类型)` with a
-    /// key icon on primary-key columns, mirroring DBeaver's navigator.
+    /// DBeaver type mark (123 numerics, A-Z strings, clock datetimes, ...), mirroring DBeaver's
+    /// navigator.
     fn render_tree_columns(
         &self,
         connection_index: usize,
@@ -2890,11 +3241,7 @@ impl TreePane {
                             .rounded_sm()
                             .overflow_hidden()
                             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                            .child(tree_img(if column.primary_key {
-                                "icons/dbeaver/key.svg"
-                            } else {
-                                "icons/dbeaver/column.svg"
-                            }))
+                            .child(tree_img(column_type_icon(&data_type)))
                             .child(div().flex_none().whitespace_nowrap().child(name))
                             .child(
                                 div()
@@ -3806,7 +4153,7 @@ pub(super) fn tree_marquee_element(
 mod nav_tests {
     use super::{
         BTreeMap, BTreeSet, Category, CategoryExpansion, ConnectionGroup, DatabaseNode, GroupEntry,
-        Loadable, NavRow, TreeTable, collect_connection_group_paths,
+        Loadable, NavRow, TableTreeDetails, TreeTable, collect_connection_group_paths,
         collect_matched_group_connections, group_in_search, nav_parent,
         qualified_connection_matches, search_result_target, snapshot_database,
         table_search_matches, tree_search_query, typeahead_target,
@@ -4043,6 +4390,8 @@ mod nav_tests {
             schema: Some("ORDER".into()),
             expanded: false,
             columns: None,
+            folders_open: Vec::new(),
+            table_schema: None,
             partitioned: false,
             is_partition: false,
             partitions: Vec::new(),
@@ -4070,6 +4419,8 @@ mod nav_tests {
             schema: None,
             expanded: false,
             columns: None,
+            folders_open: Vec::new(),
+            table_schema: None,
             partitioned: false,
             is_partition: false,
             partitions: Vec::new(),
@@ -4298,6 +4649,51 @@ mod nav_tests {
                 .iter()
                 .all(|partition| partition.is_partition)
         );
+    }
+
+    /// A table snapshot carries its DBeaver-style folder branch: the open folder ids and the
+    /// loaded `table_schema`, so the renderer can draw the folders without touching the session.
+    #[test]
+    fn a_table_snapshot_carries_its_folder_branch_state() {
+        let mut database = database(
+            "shop",
+            vec![table("public.users", rustgrid_core::ObjectKind::Table)],
+            &["public"],
+        );
+        database.expanded = true;
+        let mut details = TableTreeDetails {
+            expanded: true,
+            columns: None,
+            folders: Default::default(),
+        };
+        details.folders.open.insert("constraints".to_string());
+        details.folders.schema = Some(Loadable::Loaded(
+            rustgrid_core::TableSchema {
+                unique_keys: vec![rustgrid_core::UniqueKeyDef {
+                    name: "users_email_key".into(),
+                    columns: vec!["email".into()],
+                }],
+                ..Default::default()
+            },
+        ));
+        database
+            .table_details
+            .insert("public.users".to_string(), details);
+        let snapshot =
+            snapshot_database(&database, 0, None, None, false, false).expect("a database");
+        let Loadable::Loaded(tables) = &snapshot.tables else {
+            panic!("tables should be loaded");
+        };
+        let row = tables
+            .iter()
+            .find(|table| table.name == "public.users")
+            .expect("the table row");
+        assert!(row.expanded);
+        assert_eq!(row.folders_open, vec!["constraints".to_string()]);
+        let Some(Loadable::Loaded(schema)) = &row.table_schema else {
+            panic!("the folder schema should ride along");
+        };
+        assert_eq!(schema.unique_keys[0].name, "users_email_key");
     }
 
     /// Every schema keeps its own 表/视图 branch: opening one schema's tables does not open the

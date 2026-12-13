@@ -132,6 +132,41 @@ impl AppView {
     /// table). The state lives on the `DatabaseNode`, so snapshots and refreshes keep it; the
     /// first expand issues one `columns()` catalog query and keeps the result, so re-expanding
     /// is instant.
+    /// Toggle the table branch itself (the row's chevron). Opening the branch shows DBeaver's
+    /// folder rows without loading anything: each folder fetches its own contents when it opens.
+    pub(super) fn toggle_table_branch(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        table_name: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(Loadable::Loaded(databases)) = self
+            .connections
+            .get_mut(connection_index)
+            .map(|node| &mut node.databases)
+        else {
+            return;
+        };
+        let Some(database) = databases.get_mut(database_index) else {
+            return;
+        };
+        let details =
+            database
+                .table_details
+                .entry(table_name)
+                .or_insert(TableTreeDetails {
+                    expanded: false,
+                    columns: None,
+                    folders: Default::default(),
+                });
+        details.expanded = !details.expanded;
+        self.redraw_tree(cx);
+        cx.notify();
+    }
+
+    /// The 列 folder under a table row: opens the DBeaver-style folder and fetches the columns
+    /// once in the background on its first open.
     pub(super) fn toggle_tree_table_columns(
         &mut self,
         connection_index: usize,
@@ -156,16 +191,18 @@ impl AppView {
                 .table_details
                 .entry(table_name.clone())
                 .or_insert(TableTreeDetails {
-                    expanded: false,
+                    expanded: true,
                     columns: None,
+                    folders: Default::default(),
                 });
-        details.expanded = !details.expanded;
-        if !details.expanded {
-            self.redraw_tree(cx);
-            cx.notify();
-            return;
-        }
-        if details.columns.is_some() {
+        let opened = if details.folders.open.contains("columns") {
+            details.folders.open.remove("columns");
+            false
+        } else {
+            details.folders.open.insert("columns".to_string());
+            true
+        };
+        if !opened || details.columns.is_some() {
             self.redraw_tree(cx);
             cx.notify();
             return;
@@ -179,7 +216,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        // First expand: fetch the columns once in the background and cache them on the node.
+        // First open: fetch the columns once in the background and cache them on the node.
         let Some(connection) = connection else {
             details.columns = Some(Loadable::Failed("连接未打开".into()));
             self.redraw_tree(cx);
@@ -216,9 +253,111 @@ impl AppView {
                         .or_insert(TableTreeDetails {
                             expanded: true,
                             columns: None,
+                            folders: Default::default(),
                         });
                 details.columns = Some(match result {
                     Ok(columns) => Loadable::Loaded(columns),
+                    Err(error) => Loadable::Failed(error.to_string()),
+                });
+                this.redraw_tree(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.redraw_tree(cx);
+        cx.notify();
+    }
+
+    /// A metadata folder under a table row (约束/外键/索引/触发器/分区). The metadata-backed
+    /// folders fetch the table's full schema (`table_schema`) once, shared by all of them; the
+    /// partitions folder reads the already-loaded table list.
+    pub(super) fn toggle_table_folder(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        table_name: String,
+        folder: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let needs_schema =
+            matches!(folder.as_str(), "constraints" | "foreign_keys" | "indexes" | "triggers");
+        // The live connection handle is cloned up front so the node borrow below stays exclusive.
+        let connection = if needs_schema {
+            self.connection_arc(connection_index)
+        } else {
+            None
+        };
+        let Some(Loadable::Loaded(databases)) = self
+            .connections
+            .get_mut(connection_index)
+            .map(|node| &mut node.databases)
+        else {
+            return;
+        };
+        let Some(database) = databases.get_mut(database_index) else {
+            return;
+        };
+        let details =
+            database
+                .table_details
+                .entry(table_name.clone())
+                .or_insert(TableTreeDetails {
+                    expanded: true,
+                    columns: None,
+                    folders: Default::default(),
+                });
+        let opened = if details.folders.open.contains(&folder) {
+            details.folders.open.remove(&folder);
+            false
+        } else {
+            details.folders.open.insert(folder.clone());
+            true
+        };
+        if !opened || !needs_schema || details.folders.schema.is_some() {
+            self.redraw_tree(cx);
+            cx.notify();
+            return;
+        }
+        let Some(connection) = connection else {
+            details.folders.schema = Some(Loadable::Failed("连接未打开".into()));
+            self.redraw_tree(cx);
+            cx.notify();
+            return;
+        };
+        details.folders.schema = Some(Loadable::Loading);
+        let runtime = self.runtime.clone();
+        let database_name = database.name.clone();
+        let query_table = table_name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move { connection.table_schema(&database_name, &query_table).await })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(Loadable::Loaded(databases)) = this
+                    .connections
+                    .get_mut(connection_index)
+                    .map(|node| &mut node.databases)
+                else {
+                    return;
+                };
+                let Some(database) = databases.get_mut(database_index) else {
+                    return;
+                };
+                let details =
+                    database
+                        .table_details
+                        .entry(table_name)
+                        .or_insert(TableTreeDetails {
+                            expanded: true,
+                            columns: None,
+                            folders: Default::default(),
+                        });
+                details.folders.schema = Some(match result {
+                    Ok(schema) => Loadable::Loaded(schema),
                     Err(error) => Loadable::Failed(error.to_string()),
                 });
                 this.redraw_tree(cx);

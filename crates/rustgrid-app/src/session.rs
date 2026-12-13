@@ -71,11 +71,25 @@ pub struct DatabaseNode {
     pub table_details: BTreeMap<String, TableTreeDetails>,
 }
 
-/// A table node's expansion state in the connection tree: whether its column leaves are shown
-/// and, once first expanded, the loaded column list.
+/// A table node's expansion state in the connection tree: whether its branch is open and, once
+/// first expanded, the loaded column list plus the DBeaver-style folder state.
 pub struct TableTreeDetails {
     pub expanded: bool,
     pub columns: Option<Loadable<Vec<ColumnInfo>>>,
+    /// DBeaver-style folders under the table row (列/约束/外键/索引/触发器/分区): which are
+    /// open, plus the table's full metadata, loaded on the first metadata folder expand.
+    pub folders: TableFolderState,
+}
+
+/// Per-table folder state behind the DBeaver-style navigator branches.
+#[derive(Default)]
+pub struct TableFolderState {
+    /// Open folder ids (`columns`, `constraints`, `foreign_keys`, `indexes`, `triggers`,
+    /// `partitions`).
+    pub open: BTreeSet<String>,
+    /// The table's full metadata (`table_schema`), loaded once any metadata folder is first
+    /// opened; the columns folder caches into [`TableTreeDetails::columns`] instead.
+    pub schema: Option<Loadable<rustgrid_core::TableSchema>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
