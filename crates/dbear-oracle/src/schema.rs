@@ -510,13 +510,11 @@ fn table_partitioning(
     let mut method = String::new();
     let mut submethod = String::new();
     let mut interval = String::new();
-    for row in cursor {
-        if let Ok(row) = row {
-            method = string_at(&row, 0);
-            submethod = string_at(&row, 1);
-            interval = string_at(&row, 2);
-        }
-        break;
+    // At most one row per partitioned table; a failed row leaves it unpartitioned.
+    if let Some(Ok(row)) = cursor.into_iter().next() {
+        method = string_at(&row, 0);
+        submethod = string_at(&row, 1);
+        interval = string_at(&row, 2);
     }
     if method.is_empty() {
         return String::new();

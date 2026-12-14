@@ -336,7 +336,12 @@ pub(super) fn connection_transport_matches(
         old.name.clear();
         new.name.clear();
     }
-    format!("{old:?}") == format!("{new:?}") && node.password == *password
+    // A stored empty password (an explicit answer for a server that takes none) and an absent
+    // one behave the same on the wire, so a form save that only changes other fields must not
+    // reconnect just because one side spells it `Some("")`.
+    let same_password =
+        node.password.as_deref().unwrap_or_default() == password.as_deref().unwrap_or_default();
+    format!("{old:?}") == format!("{new:?}") && same_password
 }
 
 /// The required fields of the active tunnel layer that are empty. The window edits a single layer

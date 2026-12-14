@@ -62,7 +62,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "tls-rustls-ring", "chrono"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds80", "rustls", "chrono"] }
 # Oracle's official pure-Rust thin driver (no OCI / Instant Client). Locked to an exact version
-# because it is a pre-release whose API is still changing.
+# because it is a pre-release whose API is still changing. Never go below 26.0.0-beta.6: earlier
+# betas implement only the 12C password verifier, so an account stored with the 11G verifier is
+# rejected with ORA-01017 even when its password is correct.
 oracledb = { version = "=26.0.0-beta.6", default-features = false }
 # Redis: the official redis-rs client. The driver enables only the async, cluster, sentinel and
 # rustls-TLS features it uses, so the tree stays small.

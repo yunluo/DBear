@@ -757,7 +757,10 @@ impl AppView {
                         // retrying with the same rejected value. A login is never retried on its
                         // own — the failure is reported once.
                         if authentication
-                            && view.connections.get(index).is_some_and(|node| !node.password_saved)
+                            && view
+                                .connections
+                                .get(index)
+                                .is_some_and(|node| !node.password_saved)
                             && let Some(node) = view.connections.get_mut(index)
                         {
                             node.password = None;

@@ -2545,7 +2545,7 @@ impl AppView {
         };
         let mut page = div().flex().flex_col().gap_3();
 
-        // 超时与重试: only the timeout / keep-alive controls this engine actually honors.
+        // 超时: only the timeout / keep-alive controls this engine actually honors.
         if advanced.connect_timeout || advanced.query_timeout || advanced.keepalive {
             page = page.child(
                 div()
