@@ -8,7 +8,7 @@
 //! The SSH layer is a real SSH client (password or private-key authentication) using
 //! `direct-tcpip`; the proxy/HTTP layers speak an HTTP `CONNECT` handshake.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -104,19 +104,83 @@ async fn open_stream(layers: &[TunnelLayer], target: (&str, u16)) -> Result<Stre
     Ok(stream)
 }
 
-/// The russh client handler. It accepts any host key; the connection is still encrypted, but the
-/// server identity is not pinned.
-struct Client;
+/// The russh client handler. The server's host key is checked against `known_hosts`: a key that
+/// changed is refused, and an unknown host is recorded on first use (trust on first use) so a
+/// later change is detected. A host key that cannot be recorded is refused rather than accepted.
+struct Client {
+    host: String,
+    port: u16,
+    /// Why the key was refused, so the handshake error can say what happened.
+    refusal: Arc<Mutex<Option<String>>>,
+}
 
 impl russh::client::Handler for Client {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::PublicKeyOrCertificate,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        let key = server_public_key.public_key();
+        match russh::keys::check_known_hosts(&self.host, self.port, &key) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                // Trust on first use needs a writable `~/.ssh/known_hosts`; ssh itself creates the
+                // directory on first use, so do the same before recording the key.
+                let prepared = ensure_ssh_dir();
+                let learned = prepared.and_then(|()| {
+                    russh::keys::known_hosts::learn_known_hosts(&self.host, self.port, &key)
+                        .map_err(|error| error.to_string())
+                });
+                match learned {
+                    Ok(()) => Ok(true),
+                    Err(error) => {
+                        self.refuse(format!(
+                            "the SSH host key of {}:{} is unknown and could not be recorded in \
+                             known_hosts: {error}",
+                            self.host, self.port
+                        ));
+                        Ok(false)
+                    }
+                }
+            }
+            Err(error) => {
+                self.refuse(format!(
+                    "the SSH host key of {}:{} does not match known_hosts ({error}); possible \
+                     man-in-the-middle, refusing to connect",
+                    self.host, self.port
+                ));
+                Ok(false)
+            }
+        }
     }
+}
+
+impl Client {
+    fn refuse(&self, reason: String) {
+        if let Ok(mut slot) = self.refusal.lock() {
+            *slot = Some(reason);
+        }
+    }
+}
+
+/// Create `~/.ssh` (mode 0700 on Unix) so a first-use host key can be recorded in
+/// `known_hosts`, mirroring what the `ssh` client does.
+fn ensure_ssh_dir() -> Result<(), String> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    let home = home.ok_or_else(|| "no home directory to hold known_hosts".to_string())?;
+    let dir = std::path::Path::new(&home).join(".ssh");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
 }
 
 /// A stream produced by an SSH `direct-tcpip` channel. It keeps the session handle alive alongside
@@ -170,9 +234,28 @@ async fn ssh_handshake(
         inactivity_timeout: Some(Duration::from_secs(30)),
         ..Default::default()
     });
-    let mut session = russh::client::connect_stream(config, stream, Client)
-        .await
-        .map_err(|error| format!("SSH handshake failed: {error}"))?;
+    // known_hosts entries use the SSH port; a profile that left it at zero means the default.
+    let ssh_port = if layer.port == 0 { 22 } else { layer.port };
+    let refusal = Arc::new(Mutex::new(None));
+    let mut session = russh::client::connect_stream(
+        config,
+        stream,
+        Client {
+            host: layer.host.clone(),
+            port: ssh_port,
+            refusal: refusal.clone(),
+        },
+    )
+    .await
+    .map_err(|error| {
+        // The handler records why a host key was refused; prefer that over russh's generic
+        // "unknown key" error.
+        refusal
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or_else(|| format!("SSH handshake failed: {error}"))
+    })?;
 
     let auth = if layer.auth == TunnelAuth::KeyFile {
         let key = russh::keys::load_secret_key(layer.key_path.trim(), None)
@@ -221,6 +304,16 @@ async fn http_connect(
     layer: &TunnelLayer,
     target: (&str, u16),
 ) -> Result<Stream, String> {
+    // The target host is interpolated into the request line and the Host header: whitespace or a
+    // control character would let a crafted profile inject headers or another request.
+    if target.0.is_empty()
+        || target
+            .0
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("the proxy target host contains whitespace or control characters".to_string());
+    }
     let authority = format!("{}:{}", target.0, target.1);
     let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
     if !layer.username.is_empty() {
