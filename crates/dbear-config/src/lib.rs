@@ -1,5 +1,11 @@
+mod resources;
 mod secrets;
 pub mod transfer;
+
+pub use resources::{
+    ResourceBookmark, ResourceDashboard, ResourceFolder, ResourceNode, ResourcePaneState,
+    ResourcesFile, safe_component,
+};
 
 use std::collections::BTreeMap;
 use std::fs;
