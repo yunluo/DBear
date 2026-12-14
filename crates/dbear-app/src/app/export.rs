@@ -96,6 +96,7 @@ impl AppView {
             field_combo: None,
             dir_input: Some(dir_input),
             include_header: true,
+            overwrite: false,
             continue_on_error: true,
             running: false,
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -461,6 +462,7 @@ impl AppView {
             field_combo: None,
             dir_input: Some(dir_input),
             include_header: true,
+            overwrite: false,
             continue_on_error: true,
             running: false,
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1091,6 +1093,13 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn export_toggle_overwrite(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(wizard) = self.export_wizard.as_mut() {
+            wizard.overwrite = !wizard.overwrite;
+        }
+        cx.notify();
+    }
+
     pub(super) fn export_toggle_continue_on_error(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(wizard) = self.export_wizard.as_mut() {
             wizard.continue_on_error = !wizard.continue_on_error;
@@ -1163,7 +1172,16 @@ impl AppView {
         let format = wizard.format;
         let options = ExportOptions {
             include_header: wizard.include_header,
+            overwrite: wizard.overwrite,
         };
+        let overwrite = wizard.overwrite;
+        if combined && !overwrite && Path::new(&workbook_path).exists() {
+            self.set_export_error(
+                t!("export.file_exists", name = workbook_path.clone()).to_string(),
+                cx,
+            );
+            return;
+        }
         let continue_on_error = wizard.continue_on_error;
         // A run whose sources are all in memory needs no live connection; only a server-paged
         // table does.
@@ -2137,6 +2155,13 @@ impl AppView {
                 wizard.continue_on_error,
                 theme,
                 cx.listener(|this, _event, _window, cx| this.export_toggle_continue_on_error(cx)),
+            ))
+            .child(export_check_row(
+                "export-opt-overwrite",
+                t!("export.overwrite").to_string(),
+                wizard.overwrite,
+                theme,
+                cx.listener(|this, _event, _window, cx| this.export_toggle_overwrite(cx)),
             ));
 
         let source = wizard

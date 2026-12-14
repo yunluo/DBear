@@ -387,7 +387,10 @@ fn navicat_connection(values: &BTreeMap<String, String>) -> Option<(TransferConn
     let password_failed = !raw_password.trim().is_empty() && password.is_none();
 
     if truthy(pick(values, &["ssl", "usessl"]).as_deref()) {
-        settings.tls.mode = TlsMode::Preferred;
+        // Navicat marks a connection as TLS-protected. `Preferred` would silently fall back to
+        // plaintext when a server (or an active attacker) refuses TLS, so import it as required
+        // encryption without certificate verification (the behaviour Navicat itself provides).
+        settings.tls.mode = TlsMode::Required;
     }
     if let Some(layer) = navicat_tunnel(values) {
         settings.tunnel.push(layer);
@@ -728,7 +731,9 @@ fn dbx_connection(value: &serde_json::Value) -> Option<TransferConnection> {
         options.insert("odbc.connection_string".to_string(), connection_string);
     }
     if object.get("ssl").and_then(serde_json::Value::as_bool) == Some(true) {
-        settings.tls.mode = TlsMode::Preferred;
+        // `Preferred` could be downgraded to plaintext by an active attacker; an exported
+        // "SSL=true" connection becomes required encryption.
+        settings.tls.mode = TlsMode::Required;
     }
     if let Some(layer) = dbx_tunnel(object.get("transport_layers")) {
         settings.tunnel.push(layer);

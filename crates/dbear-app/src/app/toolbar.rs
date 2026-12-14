@@ -746,8 +746,12 @@ fn titlebar_icon_button(
         )
 }
 
-/// Open `url` in the OS default browser.
+/// Open `url` in the OS default browser. Only `http(s)` is accepted: the OS URL handler would
+/// otherwise run other protocol handlers (`file:`, `ms-*`) if a caller ever passes one.
 pub(super) fn open_in_browser(url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("rundll32")

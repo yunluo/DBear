@@ -142,6 +142,7 @@ impl AppView {
             .collect();
         let mut imported = 0usize;
         let mut unsupported = skipped;
+        let mut init_sql_dropped = 0usize;
         // Source profile id -> freshly generated id, so a carried tree layout can be remapped.
         let mut id_map: BTreeMap<String, String> = BTreeMap::new();
         let mut created: Vec<String> = Vec::new();
@@ -161,7 +162,13 @@ impl AppView {
             }
             let name = unique_connection_name(&connection.name, &mut names);
             let id = format!("conn-{}", now_nanos());
-            let profile = transfer::to_profile(&connection, id.clone(), name);
+            let mut profile = transfer::to_profile(&connection, id.clone(), name);
+            // Session init SQL from a file runs on the next connect; treat it as executable code
+            // from an untrusted source, drop it and report it instead of importing it silently.
+            if !profile.settings.init_sql.trim().is_empty() {
+                profile.settings.init_sql.clear();
+                init_sql_dropped += 1;
+            }
             let password = connection
                 .password
                 .clone()
@@ -231,6 +238,13 @@ impl AppView {
             message.push_str(&t!(
                 "connection.import_password_failed",
                 count = passwords_failed
+            ));
+        }
+        if init_sql_dropped > 0 {
+            message.push(' ');
+            message.push_str(&t!(
+                "connection.import_init_sql_ignored",
+                count = init_sql_dropped
             ));
         }
         self.toast(ToastKind::Success, message, cx);

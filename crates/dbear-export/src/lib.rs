@@ -86,12 +86,16 @@ impl ExportFormat {
 pub struct ExportOptions {
     /// Whether the header row (CSV/TXT/XLSX) or column list (SQL) is included.
     pub include_header: bool,
+    /// Whether an existing output file may be replaced. Off by default so a batch export cannot
+    /// silently truncate files left by an earlier run.
+    pub overwrite: bool,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             include_header: true,
+            overwrite: false,
         }
     }
 }
@@ -261,7 +265,13 @@ fn split_iso_datetime(text: &str) -> Option<(String, Option<String>)> {
         (body, Some("+00:00".to_string()))
     } else if let Some(index) = text[10..].find(['+', '-']) {
         let index = index + 10;
-        (&text[..index], Some(text[index..].to_string()))
+        let offset = &text[index..];
+        // The offset is interpolated into a `TO_TIMESTAMP_TZ` literal unquoted; only the exact
+        // `±HH:MM` shape is accepted so no text can close the literal.
+        if !is_timezone_offset(offset) {
+            return None;
+        }
+        (&text[..index], Some(offset.to_string()))
     } else {
         (text, None)
     };
@@ -282,6 +292,18 @@ fn split_iso_datetime(text: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     Some((normalized, offset))
+}
+
+/// Whether `offset` is exactly `±HH:MM`, the only shape accepted for an Oracle time-zone literal.
+fn is_timezone_offset(offset: &str) -> bool {
+    let bytes = offset.as_bytes();
+    bytes.len() == 6
+        && matches!(bytes[0], b'+' | b'-')
+        && bytes[1].is_ascii_digit()
+        && bytes[2].is_ascii_digit()
+        && bytes[3] == b':'
+        && bytes[4].is_ascii_digit()
+        && bytes[5].is_ascii_digit()
 }
 
 /// Escape a string as a PostgreSQL standard-conforming single-quoted literal.
@@ -334,6 +356,13 @@ impl TableWriter {
         options: ExportOptions,
         dialect: SqlDialect,
     ) -> Result<Self> {
+        if !options.overwrite && path.exists() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} already exists", path.display()),
+            )
+            .into());
+        }
         let inner = match format {
             ExportFormat::Xlsx => Inner::Xlsx(Box::new(XlsxSink::create_typed(
                 path,
@@ -1071,9 +1100,44 @@ mod tests {
             ExportFormat::Csv,
             ExportOptions {
                 include_header: false,
+                ..Default::default()
             },
         );
         assert_eq!(text.lines().count(), 2);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn an_existing_file_is_not_replaced_unless_allowed() {
+        let path = temp_file("csv");
+        std::fs::write(&path, "keep").unwrap();
+        let columns = columns();
+        let blocked = TableWriter::create(
+            &path,
+            "users",
+            &columns,
+            &[],
+            ExportFormat::Csv,
+            ExportOptions::default(),
+            SqlDialect::MySql,
+        );
+        assert!(blocked.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
+
+        let writer = TableWriter::create(
+            &path,
+            "users",
+            &columns,
+            &[],
+            ExportFormat::Csv,
+            ExportOptions {
+                overwrite: true,
+                ..Default::default()
+            },
+            SqlDialect::MySql,
+        )
+        .expect("overwrite is allowed");
+        writer.finish().unwrap();
         std::fs::remove_file(&path).ok();
     }
 

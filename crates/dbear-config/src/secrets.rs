@@ -57,7 +57,9 @@ pub(crate) fn save(root: &Path, secrets: &BTreeMap<String, String>) -> ConfigRes
         secrets: encoded,
     };
     let contents = serde_json::to_string_pretty(&file)?;
-    fs::write(root.join(SECRETS_FILE), contents)?;
+    let path = root.join(SECRETS_FILE);
+    fs::write(&path, contents)?;
+    restrict_permissions(&path);
     Ok(())
 }
 
@@ -93,6 +95,9 @@ fn load_or_create_key(root: &Path) -> ConfigResult<Vec<u8>> {
         if bytes.len() != KEY_LEN {
             return Err(ConfigError::Crypto);
         }
+        // Re-apply the mode on every load: a key written by an older build (or copied in) may
+        // still be group/world readable.
+        restrict_permissions(&path);
         return Ok(bytes);
     }
 

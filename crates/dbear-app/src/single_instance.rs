@@ -89,8 +89,10 @@ mod imp {
                         // Another instance owns the mutex: drop our reference and wait for it.
                         let _ = CloseHandle(handle);
                     }
-                    // If the mutex cannot be created for any reason, fail open and let the app run.
-                    Err(_) => return Some(Inner),
+                    // A mutex the process cannot create (typically an existing one with a
+                    // restrictive DACL) means another instance may be running: exit instead of
+                    // racing on the configuration files.
+                    Err(_) => return None,
                 }
             }
             std::thread::sleep(Duration::from_millis(50));

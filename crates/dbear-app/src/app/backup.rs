@@ -1295,6 +1295,11 @@ impl AppView {
         let Some(dir) = old_path.parent() else {
             return;
         };
+        let new_name = new_name.trim();
+        if !is_safe_backup_name(new_name) {
+            self.error_dialog = Some(t!("backup.rename_invalid").to_string());
+            return;
+        }
         let new_path = dir.join(format!("{new_name}.{}", dbear_backup::FILE_EXTENSION));
         if new_path.exists() {
             self.error_dialog = Some(t!("backup.rename_exists", name = new_name).to_string());
@@ -5367,6 +5372,34 @@ fn sanitize_component(value: &str) -> String {
         .collect()
 }
 
+/// Whether `name` can be used as a backup file stem: no path separators or characters Windows
+/// rejects, no `.`/`..`, no trailing dot or space, and not a reserved device name.
+fn is_safe_backup_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.ends_with('.')
+        && !name.ends_with(' ')
+        && !name.chars().any(|character| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+        })
+        && !is_reserved_device_name(name)
+}
+
+/// Whether `name` is one of Windows' reserved device names (`CON`, `NUL`, `COM1`, ...), with or
+/// without an extension.
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 /// Order the restore's selected objects so tables referenced by foreign keys come first.
 ///
 /// New archives store each table's references; older ones are parsed from the DDL. Tables keep the
@@ -5543,5 +5576,39 @@ mod log_selection_tests {
             copied.contains("hello world"),
             "Ctrl+C should copy the selected log text, copied {copied:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod safe_backup_name_tests {
+    use super::is_safe_backup_name;
+
+    #[test]
+    fn a_plain_name_is_safe() {
+        assert!(is_safe_backup_name("nightly-2026-12-14"));
+        assert!(is_safe_backup_name("用户备份"));
+    }
+
+    #[test]
+    fn traversal_and_device_names_are_rejected() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "..\\escape",
+            "C:evil",
+            "a/b",
+            "a\\b",
+            "trailing.",
+            "trailing ",
+            "CON",
+            "nul.db",
+            "COM1",
+            "LPT9",
+            "bad:name",
+        ] {
+            assert!(!is_safe_backup_name(name), "{name:?} must be rejected");
+        }
     }
 }

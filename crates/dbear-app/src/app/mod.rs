@@ -1136,6 +1136,8 @@ struct ExportWizard {
     /// The P2 output-directory field.
     dir_input: Option<Entity<TextInput>>,
     include_header: bool,
+    /// Whether a batch export may replace files that already exist at the target paths.
+    overwrite: bool,
     continue_on_error: bool,
     running: bool,
     /// Set by 停止 to abort the run loop early (checked between tables/pages).

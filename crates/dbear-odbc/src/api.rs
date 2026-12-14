@@ -248,10 +248,21 @@ pub(crate) fn api() -> Result<&'static OdbcApi, String> {
     }
 }
 
-fn candidate_libraries() -> &'static [&'static str] {
+fn candidate_libraries() -> Vec<String> {
     #[cfg(target_os = "windows")]
     {
-        &["odbc32.dll"]
+        // Load the system driver manager by absolute path: a bare `odbc32.dll` follows the DLL
+        // search order and could resolve to a planted copy next to the executable (it is not in
+        // KnownDLLs).
+        let root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        vec![
+            root.join("System32")
+                .join("odbc32.dll")
+                .to_string_lossy()
+                .into_owned(),
+        ]
     }
     #[cfg(target_os = "macos")]
     {
@@ -259,7 +270,7 @@ fn candidate_libraries() -> &'static [&'static str] {
         // is not on the default dyld search path, which is why the bare names are tried first and
         // then the absolute locations (`libodbc` is unixODBC, `libiodbc` is iODBC, whose Homebrew
         // formula is keg-only and therefore only reachable through its opt path).
-        &[
+        [
             "libodbc.2.dylib",
             "libodbc.dylib",
             "/opt/homebrew/lib/libodbc.2.dylib",
@@ -272,12 +283,15 @@ fn candidate_libraries() -> &'static [&'static str] {
             "/usr/local/opt/libiodbc/lib/libiodbc.2.dylib",
             "/usr/local/lib/libiodbc.2.dylib",
         ]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         // A package manager puts unixODBC on the loader's search path, so the bare names normally
         // resolve; the absolute locations cover a manually installed or statically relocated one.
-        &[
+        [
             "libodbc.so.2",
             "libodbc.so",
             "/usr/lib/x86_64-linux-gnu/libodbc.so.2",
@@ -285,10 +299,13 @@ fn candidate_libraries() -> &'static [&'static str] {
             "/usr/lib64/libodbc.so.2",
             "/usr/local/lib/libodbc.so.2",
         ]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
     }
     #[cfg(not(any(target_os = "windows", unix)))]
     {
-        &[]
+        Vec::new()
     }
 }
 
@@ -296,7 +313,7 @@ fn load() -> Result<OdbcApi, String> {
     let mut library = None;
     for name in candidate_libraries() {
         // SAFETY: loading a system library and resolving well-known symbols from it.
-        if let Ok(loaded) = unsafe { libloading::Library::new(*name) } {
+        if let Ok(loaded) = unsafe { libloading::Library::new(&name) } {
             library = Some(loaded);
             break;
         }

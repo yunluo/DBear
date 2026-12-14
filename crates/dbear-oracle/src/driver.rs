@@ -352,9 +352,18 @@ impl Driver for OracleDriver {
         };
 
         let connect_string = connect_string(config, &host, port);
+        let wallet_location = option(config, "oracle.wallet_location");
+        // A TNS alias or connect string carries its own protocol; a TLS-required profile must not
+        // fall back to a plaintext `(PROTOCOL=TCP)` address behind a "Verify Identity" choice.
+        let tls_required = settings.tls.mode != TlsMode::Disabled || wallet_location.is_some();
+        if tls_required && !connect_string_uses_tcps(config, &connect_string) {
+            return Err(Error::Connection(
+                "TLS is required, but the Oracle connect string or TNS alias is not TCPS"
+                    .to_string(),
+            ));
+        }
         let user = config.username.clone();
         let password = config.password.clone().unwrap_or_default();
-        let wallet_location = option(config, "oracle.wallet_location");
         let wallet_password = option(config, "oracle.wallet_password");
         let config_dir = option(config, "oracle.config_dir");
 
@@ -458,6 +467,52 @@ fn connect_pool_config(
 
 /// The Easy Connect string (or TNS alias / full descriptor) for a profile. A profile supplies the
 /// service through `oracle.service_name` or the database field; TCPS is used whenever TLS is on.
+/// Whether the target `connect_string` (an Easy Connect string, a full descriptor or a TNS alias)
+/// uses TCPS for every address. A TLS-required profile must not fall back to a plaintext
+/// descriptor; an alias is resolved through the same `tnsnames.ora` the driver reads, and an
+/// alias that cannot be inspected is treated as not-TCPS.
+fn connect_string_uses_tcps(config: &ConnectionConfig, connect_string: &str) -> bool {
+    let value = connect_string.trim();
+    if value.to_ascii_uppercase().starts_with("TCPS://") {
+        return true;
+    }
+    let descriptor = if value.contains('(') {
+        value.to_string()
+    } else {
+        match tns::resolve(value, option(config, "oracle.config_dir").as_deref()) {
+            Some(entry) => entry.descriptor,
+            None => return false,
+        }
+    };
+    descriptor_addresses_use_tcps(&descriptor)
+}
+
+/// Whether every `PROTOCOL=` in an Oracle connect descriptor names TCPS.
+fn descriptor_addresses_use_tcps(descriptor: &str) -> bool {
+    let upper = descriptor.to_ascii_uppercase();
+    let mut found = false;
+    let mut rest = upper.as_str();
+    while let Some(index) = rest.find("PROTOCOL") {
+        rest = &rest[index + "PROTOCOL".len()..];
+        let Some(after) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let protocol: String = after
+            .trim_start()
+            .chars()
+            .take_while(|character| character.is_ascii_alphanumeric())
+            .collect();
+        if protocol.is_empty() {
+            continue;
+        }
+        if protocol != "TCPS" {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
 fn connect_string(config: &ConnectionConfig, host: &str, port: u16) -> String {
     // The selected 连接类型 owns the target. A value left in a field the mode hides (switching
     // from 连接串 to TNS 别名 keeps the old option in the profile) must not override it. Profiles
@@ -597,6 +652,22 @@ mod tests {
                 ..AdvancedFields::NONE
             }
         );
+    }
+
+    #[test]
+    fn a_tls_required_profile_rejects_a_plaintext_descriptor() {
+        let tcp = "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db)(PORT=1521))\
+                   (CONNECT_DATA=(SERVICE_NAME=ORCL)))";
+        let tcps = "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=db)(PORT=2484))\
+                    (CONNECT_DATA=(SERVICE_NAME=ORCL)))";
+        assert!(!descriptor_addresses_use_tcps(tcp));
+        assert!(descriptor_addresses_use_tcps(tcps));
+        // Mixed addresses: one plaintext address is enough to fail.
+        let mixed = "(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCPS)(HOST=a)(PORT=2484))\
+                     (ADDRESS=(PROTOCOL=TCP)(HOST=b)(PORT=1521)))\
+                     (CONNECT_DATA=(SERVICE_NAME=ORCL)))";
+        assert!(!descriptor_addresses_use_tcps(mixed));
+        assert!(!descriptor_addresses_use_tcps("db.example.com:1521/ORCL"));
     }
 
     #[test]
