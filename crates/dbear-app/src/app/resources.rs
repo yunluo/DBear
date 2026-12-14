@@ -929,11 +929,16 @@ impl AppView {
             return;
         };
         self.open_query_with(None, None, None, cx);
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| rel_path.clone());
         if let Some(active) = self.active_query
             && let Some(tab) = self.queries.get_mut(active)
         {
             tab.sql = sql;
             tab.baseline = tab.sql.clone();
+            tab.name = Some(name);
             tab.saved_path = Some(path);
             tab.caret = tab.sql.len();
             tab.anchor = tab.caret;
@@ -946,13 +951,18 @@ impl AppView {
 
     // -- dashboards ---------------------------------------------------------------------------
 
-    /// Open a dashboard's detail page (read-only; 编辑 toggles the form).
+    /// Open a dashboard's detail page (read-only; 编辑 toggles the form). Like the other
+    /// management pages, it takes over the content pane: open grids/queries/designs are
+    /// deactivated (they keep their tabs).
     pub(super) fn open_resource_dashboard(&mut self, id: u64, cx: &mut Context<'_, Self>) {
         self.dashboard_open = Some(id);
         self.dashboard_editing = false;
         self.dashboard_name_input = None;
         self.dashboard_sql_editor = None;
         self.main_tab = MainTab::Dashboard;
+        self.active_grid = None;
+        self.active_query = None;
+        self.active_design = None;
         cx.notify();
     }
 
@@ -2042,7 +2052,7 @@ impl AppView {
                             .text_color(rgb(theme.text_muted))
                             .border_1()
                             .border_color(rgb(theme.border))
-                            .child(SharedString::from(chart_label(&dashboard).to_string())),
+                            .child(SharedString::from(t!(chart_label(&dashboard)).to_string())),
                     )
                     .child(ui::button(
                         "dashboard-edit",
