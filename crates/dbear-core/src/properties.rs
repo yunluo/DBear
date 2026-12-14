@@ -99,6 +99,10 @@ pub struct PropertyDependency {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PropertyPartition {
     pub name: String,
+    /// The partition or partitioned table this partition belongs to: the edited table for a
+    /// top-level partition, a parent partition for a sub-partition. Empty when the server does not
+    /// report the hierarchy (the page then leaves the 父表 cell blank).
+    pub parent: String,
     pub object_id: String,
     pub owner: String,
     pub extra_options: String,

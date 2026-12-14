@@ -451,14 +451,33 @@ async fn load_dependencies(
 }
 
 async fn load_partitions(pool: &sqlx::PgPool, oid: i64) -> Result<Vec<PropertyPartition>> {
+    // Every descendant partition, depth first: a partition immediately followed by its own
+    // sub-partitions. A multi-level partitioned table must list them all, not just its direct
+    // children (DBeaver's navigator nests them the same way).
     let rows = sqlx::query(
-        "SELECT child.relname, child.oid::text, pg_get_userbyid(child.relowner), \
-                COALESCE(array_to_string(child.reloptions, ', '), ''), \
-                COALESCE(obj_description(child.oid, 'pg_class'), '') \
-         FROM pg_inherits i \
-         JOIN pg_class child ON child.oid = i.inhrelid \
-         WHERE i.inhparent = $1 \
-         ORDER BY child.relname",
+        "WITH RECURSIVE tree AS ( \
+             SELECT child.oid, child.relname, pg_get_userbyid(child.relowner) AS owner, \
+                    COALESCE(array_to_string(child.reloptions, ', '), '') AS options, \
+                    COALESCE(obj_description(child.oid, 'pg_class'), '') AS description, \
+                    parent.relname AS parent_name, \
+                    ARRAY[child.relname] AS path \
+             FROM pg_inherits i \
+             JOIN pg_class child ON child.oid = i.inhrelid \
+             JOIN pg_class parent ON parent.oid = i.inhparent \
+             WHERE i.inhparent = $1 \
+           UNION ALL \
+             SELECT child.oid, child.relname, pg_get_userbyid(child.relowner), \
+                    COALESCE(array_to_string(child.reloptions, ', '), ''), \
+                    COALESCE(obj_description(child.oid, 'pg_class'), ''), \
+                    parent.relname, \
+                    tree.path || child.relname \
+             FROM tree \
+             JOIN pg_inherits i ON i.inhparent = tree.oid \
+             JOIN pg_class child ON child.oid = i.inhrelid \
+             JOIN pg_class parent ON parent.oid = i.inhparent \
+         ) \
+         SELECT relname, oid::text, owner, options, description, parent_name \
+         FROM tree ORDER BY path",
     )
     .bind(oid)
     .fetch_all(pool)
@@ -468,6 +487,7 @@ async fn load_partitions(pool: &sqlx::PgPool, oid: i64) -> Result<Vec<PropertyPa
         .into_iter()
         .map(|row| PropertyPartition {
             name: row.try_get(0).unwrap_or_default(),
+            parent: row.try_get(5).unwrap_or_default(),
             object_id: row.try_get(1).unwrap_or_default(),
             owner: row.try_get(2).unwrap_or_default(),
             extra_options: row.try_get(3).unwrap_or_default(),

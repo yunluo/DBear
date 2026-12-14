@@ -937,6 +937,7 @@ impl AppView {
                     "icons/dbeaver/partition.svg",
                     vec![
                         partition.name.clone(),
+                        partition.parent.clone(),
                         partition.object_id.clone(),
                         partition.owner.clone(),
                         partition.extra_options.clone(),
@@ -949,6 +950,7 @@ impl AppView {
             theme,
             &[
                 (t!("grid.props.col_table").to_string(), 140.0),
+                (t!("grid.props.col_partition_parent").to_string(), 130.0),
                 (t!("grid.props.col_object_id").to_string(), 70.0),
                 (t!("grid.props.col_owner").to_string(), 90.0),
                 (t!("grid.props.col_extra_options").to_string(), 150.0),
