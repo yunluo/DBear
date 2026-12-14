@@ -214,6 +214,9 @@ impl AppView {
             } else if self.main_tab == MainTab::History {
                 main_zoom = true;
                 self.render_history(cx).into_any_element()
+            } else if self.main_tab == MainTab::Dashboard {
+                main_zoom = true;
+                self.render_dashboard_detail(window, cx).into_any_element()
             } else if matches!(self.main_tab, MainTab::Functions | MainTab::Views)
                 && self.object_pane.is_none()
             {
@@ -2518,7 +2521,7 @@ impl AppView {
             MainTab::Backups => self.refresh_selected_backup(cx),
             MainTab::Sync => self.refresh_transfer_configs(cx),
             // The history is a log of what already ran; there is nothing to refresh.
-            MainTab::History => {}
+            MainTab::History | MainTab::Dashboard => {}
             MainTab::Tables | MainTab::Views | MainTab::Functions => {
                 let Some(pane) = self.object_pane.as_ref() else {
                     return;

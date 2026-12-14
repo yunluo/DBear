@@ -406,11 +406,95 @@ impl SidebarHost {
             _subscription: subscription,
         }
     }
+
+    /// The connection tree above and the resources pane below, one kit vertical resizable group
+    /// (the same splitter the query page's editor/result split uses). A collapsed pane keeps
+    /// only its slim header and gives the tree the full height again.
+    fn render_split(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        use gpui_kit::component::{resizable_panel, v_resizable};
+
+        let (theme, tree, resources_height, collapsed) = match self.app.upgrade() {
+            Some(app) => {
+                let app = app.read(cx);
+                (
+                    app.theme,
+                    app.tree_pane.clone(),
+                    app.resources.file.pane.height,
+                    app.resources.file.pane.collapsed,
+                )
+            }
+            None => return div().into_any_element(),
+        };
+        let tree_element = tree.cached(cached_style(|d| {
+            d.flex().flex_col().flex_1().min_h(px(0.0)).w_full()
+        }));
+        let header = match self.app.upgrade() {
+            Some(app) => app.read(cx).render_resources_header(&self.app),
+            None => div(),
+        };
+        if collapsed {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(tree_element)
+                .child(header)
+                .into_any_element();
+        }
+
+        let resources = match self.app.upgrade() {
+            Some(app) => app.read(cx).render_resources_pane(&self.app, cx),
+            None => div().into_any_element(),
+        };
+        let app = self.app.clone();
+        let body = v_resizable("sidebar-split")
+            .on_resize(move |state, _window, cx| {
+                let Some(height) = state.read(cx).sizes().get(1).copied() else {
+                    return;
+                };
+                if let Some(app) = app.upgrade() {
+                    app.update(cx, |view, _cx| {
+                        view.resources.file.pane.height = f32::from(height);
+                        view.persist_resources();
+                    });
+                }
+            })
+            .child(
+                resizable_panel().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .child(tree_element),
+                ),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(resources_height))
+                    .size_range(
+                        px(super::resources::RESOURCES_PANE_MIN_HEIGHT)
+                            ..px(super::resources::RESOURCES_PANE_MAX_HEIGHT),
+                    )
+                    .fixed()
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
+                    .child(resources),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(body)
+            .into_any_element()
+    }
 }
 
 impl Render for SidebarHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let (theme, tree, search) = match self.app.upgrade() {
+        let (theme, _tree, search) = match self.app.upgrade() {
             Some(app) => {
                 let app = app.read(cx);
                 (
@@ -510,9 +594,7 @@ impl Render for SidebarHost {
                             ),
                     ),
             )
-            .child(tree.cached(cached_style(|d| {
-                d.flex().flex_col().flex_1().min_h(px(0.0)).w_full()
-            })))
+            .child(self.render_split(cx))
             .into_any_element()
     }
 }

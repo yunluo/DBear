@@ -2231,6 +2231,23 @@ impl AppView {
                 t!("database.delete_message", name = name.clone()).to_string(),
                 t!("database.delete").to_string(),
             ),
+            Some(DeleteConfirm::ResourceEntry { label, target }) => {
+                use super::resources::ResourceDeleteTarget;
+                let folder = match target {
+                    ResourceDeleteTarget::Folder(_) => true,
+                    ResourceDeleteTarget::Script(path) => !path.to_lowercase().ends_with(".sql"),
+                    _ => false,
+                };
+                (
+                    t!("resources.delete_title").to_string(),
+                    if folder {
+                        t!("resources.delete_folder_confirm", name = label.clone()).to_string()
+                    } else {
+                        t!("resources.delete_confirm", name = label.clone()).to_string()
+                    },
+                    t!("resources.delete_button").to_string(),
+                )
+            }
             None => (String::new(), String::new(), t!("form.ok").to_string()),
         }
     }

@@ -252,6 +252,7 @@ impl AppView {
                 database_index,
                 schema,
             } => self.delete_schema(connection_index, database_index, schema, cx),
+            DeleteConfirm::ResourceEntry { target, .. } => self.delete_resource_entry(target, cx),
         }
         cx.notify();
     }

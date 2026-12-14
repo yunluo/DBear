@@ -1670,6 +1670,15 @@ enum ContextTarget {
         grid_id: u64,
         column: usize,
     },
+    /// A node of the bottom resources tree (bookmark / dashboard / folder, by its global id).
+    ResourceNode { id: u64 },
+    /// A `.sql` file (or folder) in the scripts tree, by its forward-slash path relative to
+    /// `scripts/`.
+    ResourceScript { path: String },
+    /// One of the resources tree's fixed roots (书签 / 看板 / 脚本).
+    ResourceRoot {
+        root: resources::ResourceRootKind,
+    },
 }
 
 #[derive(Clone)]
@@ -2371,6 +2380,11 @@ enum DeleteConfirm {
         database_index: usize,
         schema: String,
     },
+    /// Delete a resources-tree entry (a folder deletes recursively; a script deletes the file).
+    ResourceEntry {
+        label: String,
+        target: resources::ResourceDeleteTarget,
+    },
 }
 
 /// Which designer grid a [`DeleteConfirm::DesignRows`] confirmation applies to.
@@ -2494,6 +2508,8 @@ enum MainTab {
     Sync,
     /// The executed-statement history (DBeaver's Query Manager log).
     History,
+    /// A dashboard entry's detail page (read-only this round; chart rendering comes later).
+    Dashboard,
 }
 
 // The DBeaver-style toolbar's page buttons. 表/视图/函数 are not here — the navigator tree
@@ -2678,6 +2694,23 @@ pub struct AppView {
     next_query_id: u64,
     /// Saved queries, as individual `.sql` files under the config dir's `queries/` tree.
     query_files: Vec<QueryFileInfo>,
+    /// The sidebar's bottom resources pane state (trees, scripts scan, selection, editors).
+    resources: resources::ResourcesState,
+    /// The bookmark parked until its connection finishes connecting (see
+    /// `resources::open_resource_bookmark`).
+    pending_bookmark: Option<dbear_config::ResourceBookmark>,
+    /// The open dashboard's id while `main_tab` is `Dashboard`.
+    dashboard_open: Option<u64>,
+    /// Whether the open dashboard's detail page is in edit mode.
+    dashboard_editing: bool,
+    /// The dashboard edit form's name field (created on first edit).
+    dashboard_name_input: Option<Entity<TextInput>>,
+    /// The dashboard edit form's SQL editor (created on first edit).
+    dashboard_sql_editor: Option<Entity<ui::SqlEditor>>,
+    /// The dashboard edit form's live name text (mirrored from the input's on_change).
+    dashboard_name_draft: String,
+    /// The dashboard edit form's live SQL text (mirrored from the editor's on_change).
+    dashboard_sql_draft: String,
     /// The saved query highlighted in the Queries list, indexed into `query_files`. This is the
     /// single-selection mirror of `query_selection`.
     saved_query_selected: Option<usize>,
@@ -3402,6 +3435,7 @@ mod options;
 mod plan;
 mod privilege_manager;
 mod query;
+mod resources;
 mod query_editor;
 mod query_view;
 pub(crate) mod redis_lex;
@@ -3631,6 +3665,7 @@ impl AppView {
         }
         let _ = config.migrate_legacy_queries();
         let query_files = query::scan_query_files(&config);
+        let resources = resources::ResourcesState::load(&config);
         let backup_configs = config.load_backups().unwrap_or_default();
         let transfer_configs = config.load_transfers().unwrap_or_default();
         let database_cache = config.load_database_cache().unwrap_or_default();
@@ -3805,6 +3840,14 @@ impl AppView {
             active_query: None,
             next_query_id: 0,
             query_files,
+            resources,
+            pending_bookmark: None,
+            dashboard_open: None,
+            dashboard_editing: false,
+            dashboard_name_input: None,
+            dashboard_sql_editor: None,
+            dashboard_name_draft: String::new(),
+            dashboard_sql_draft: String::new(),
             saved_query_selected: None,
             query_selection: ListSelection::default(),
             query_row_rects: std::collections::HashMap::new(),

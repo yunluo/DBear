@@ -754,6 +754,8 @@ impl AppView {
                         view.load_databases(index, cx);
                         // Reopen the last session's tables on this connection.
                         view.restore_session_tables(index, cx);
+                        // Open the resources bookmark that was waiting for this connection.
+                        view.flush_pending_bookmark(index, cx);
                     }
                     Err(error) => {
                         // Only the attempt's own node can be closed: when the connection was

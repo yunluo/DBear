@@ -1081,6 +1081,29 @@ impl AppView {
                         }),
                     ));
                 }
+                // 添加书签 pins the table/view into the sidebar's bottom resources pane.
+                {
+                    let bookmark_name = name.clone();
+                    items = items
+                        .child(PopupMenuItem::separator())
+                        .child(self.context_item(
+                            "table-add-bookmark",
+                            t!("resources.add_bookmark").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                let Some(database) = this.database_name(ci, di) else {
+                                    return;
+                                };
+                                this.add_bookmark_from_table(
+                                    ci,
+                                    database,
+                                    bookmark_name.clone(),
+                                    is_view,
+                                    cx,
+                                );
+                            }),
+                        ));
+                }
             }
             ContextTarget::TableCategory {
                 connection_index,
@@ -1891,6 +1914,195 @@ impl AppView {
                             }),
                         ));
                 }
+            }
+            ContextTarget::ResourceRoot { root } => {
+                use super::resources::ResourceRootKind;
+
+                let root = *root;
+                items = items.child(self.context_item(
+                    "res-new-folder",
+                    t!("resources.new_folder").to_string(),
+                    cx.listener(move |this, _event, window, cx| {
+                        this.context_menu = None;
+                        if root == ResourceRootKind::Scripts {
+                            this.begin_scripts_folder_create(None, window, cx);
+                        } else {
+                            this.begin_resource_folder_create(root, None, window, cx);
+                        }
+                    }),
+                ));
+                if root == ResourceRootKind::Dashboards {
+                    items = items.child(self.context_item(
+                        "res-new-dashboard",
+                        t!("resources.new_dashboard").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.begin_resource_dashboard_create(None, cx);
+                        }),
+                    ));
+                }
+                if root == ResourceRootKind::Scripts {
+                    items = items.child(self.context_item(
+                        "res-new-script",
+                        t!("resources.new_script").to_string(),
+                        cx.listener(move |this, _event, window, cx| {
+                            this.context_menu = None;
+                            this.begin_resource_script_create(None, window, cx);
+                        }),
+                    ));
+                }
+            }
+            ContextTarget::ResourceNode { id } => {
+                use super::resources::{ResourceDeleteTarget, ResourceMoveSource, ResourceRenameTarget, ResourceRootKind};
+
+                let id = *id;
+                let kind = self.node_root(id);
+                let is_folder = self.find_folder(id).is_some();
+                let has_bookmark = self.find_bookmark(id).is_some();
+                let has_dashboard = self.find_dashboard(id).is_some();
+                if let Some(kind) = kind {
+                    if is_folder {
+                        items = items.child(self.context_item(
+                            "res-node-new-folder",
+                            t!("resources.new_folder").to_string(),
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_menu = None;
+                                this.begin_resource_folder_create(kind, Some(id), window, cx);
+                            }),
+                        ));
+                        if kind == ResourceRootKind::Dashboards {
+                            items = items.child(self.context_item(
+                                "res-node-new-dashboard",
+                                t!("resources.new_dashboard").to_string(),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.begin_resource_dashboard_create(Some(id), cx);
+                                }),
+                            ));
+                        }
+                        items = items.child(PopupMenuItem::separator());
+                    }
+                    if has_bookmark {
+                        items = items.child(self.context_item(
+                            "res-node-open",
+                            t!("resources.open").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                if let Some(bookmark) = this.find_bookmark(id) {
+                                    this.open_resource_bookmark(bookmark, cx);
+                                }
+                            }),
+                        ));
+                    }
+                    if has_dashboard {
+                        items = items.child(self.context_item(
+                            "res-node-open",
+                            t!("resources.open").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.open_resource_dashboard(id, cx);
+                            }),
+                        ));
+                    }
+                    let rename_target = if is_folder {
+                        ResourceRenameTarget::Folder(id)
+                    } else if has_bookmark {
+                        ResourceRenameTarget::Bookmark(id)
+                    } else {
+                        ResourceRenameTarget::Dashboard(id)
+                    };
+                    items = items.child(self.context_item(
+                        "res-node-rename",
+                        t!("resources.rename").to_string(),
+                        cx.listener(move |this, _event, window, cx| {
+                            this.context_menu = None;
+                            this.begin_resource_rename(rename_target.clone(), window, cx);
+                        }),
+                    ));
+                    let source = ResourceMoveSource::Node(id);
+                    items = items.child(self.resource_move_menu_item(&source, window, cx));
+                    let delete_target = if is_folder {
+                        ResourceDeleteTarget::Folder(id)
+                    } else if has_bookmark {
+                        ResourceDeleteTarget::Bookmark(id)
+                    } else {
+                        ResourceDeleteTarget::Dashboard(id)
+                    };
+                    items = items.child(self.context_item(
+                        "res-node-delete",
+                        t!("resources.delete").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.request_resource_delete(delete_target.clone(), cx);
+                        }),
+                    ));
+                }
+            }
+            ContextTarget::ResourceScript { path } => {
+                use super::resources::{ResourceDeleteTarget, ResourceMoveSource, ResourceRenameTarget};
+
+                let path = path.clone();
+                let is_dir = self.config.scripts_dir().join(&path).is_dir();
+                if is_dir {
+                    let folder_parent = path.clone();
+                    let script_parent = path.clone();
+                    items = items
+                        .child(self.context_item(
+                            "res-script-new-folder",
+                            t!("resources.new_folder").to_string(),
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_menu = None;
+                                this.begin_scripts_folder_create(Some(folder_parent.clone()), window, cx);
+                            }),
+                        ))
+                        .child(self.context_item(
+                            "res-script-new-script",
+                            t!("resources.new_script").to_string(),
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_menu = None;
+                                this.begin_resource_script_create(Some(script_parent.clone()), window, cx);
+                            }),
+                        ))
+                        .child(PopupMenuItem::separator());
+                } else {
+                    let open_path = path.clone();
+                    items = items.child(self.context_item(
+                        "res-script-open",
+                        t!("resources.open").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_script_file(open_path.clone(), cx);
+                        }),
+                    ));
+                }
+                let script_path = path.clone();
+                items = items.child(self.context_item(
+                    "res-script-rename",
+                    t!("resources.rename").to_string(),
+                    cx.listener(move |this, _event, window, cx| {
+                        this.context_menu = None;
+                        this.begin_resource_rename(
+                            ResourceRenameTarget::Script(script_path.clone()),
+                            window,
+                            cx,
+                        );
+                    }),
+                ));
+                {
+                    let source = ResourceMoveSource::Script(path.clone());
+                    items = items.child(self.resource_move_menu_item(&source, window, cx));
+                }
+                items = items.child(self.context_item(
+                    "res-script-delete",
+                    t!("resources.delete").to_string(),
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        this.request_resource_delete(
+                            ResourceDeleteTarget::Script(path.clone()),
+                            cx,
+                        );
+                    }),
+                ));
             }
         }
 
