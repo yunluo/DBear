@@ -1061,6 +1061,66 @@ pub struct QueryResult {
     pub truncated: bool,
 }
 
+/// Which read-only catalog listing the connection tree's 管理/系统信息 nodes show. Only
+/// engines with the matching server catalogs implement these (PostgreSQL today); the page
+/// layer supplies the localized column headers per kind, so the driver only returns rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CatalogKind {
+    /// `pg_event_trigger`: name, event, enabled.
+    EventTriggers,
+    /// `pg_extension`: name, version, schema, description.
+    Extensions,
+    /// `pg_tablespace`: name, owner, size.
+    Tablespaces,
+    /// `pg_am`: name, type.
+    AccessMethods,
+    /// The server's encodings (derived from `pg_conversion`).
+    Encodings,
+    /// `pg_collation`: name, provider.
+    Collations,
+    /// `pg_language`: name, trusted.
+    Languages,
+    /// `pg_available_extensions`: name, default version, installed version.
+    AvailableExtensions,
+    /// Key/value facts about one database (version, encoding, size, …). Keys are stable
+    /// English strings the page layer translates.
+    DatabaseInfo,
+}
+
+/// One read-only catalog listing: plain-text rows, no column names (the page layer localizes
+/// the headers per [`CatalogKind`]). Boolean-ish cells arrive pre-rendered as `✓` / `—`.
+#[derive(Debug, Clone)]
+pub struct CatalogList {
+    pub rows: Vec<Vec<String>>,
+}
+
+/// One other backend session on the server, for the 会话管理器 page.
+#[derive(Debug, Clone)]
+pub struct SessionInfo {
+    pub pid: u64,
+    pub user: String,
+    pub application: String,
+    pub client: String,
+    pub state: String,
+    pub wait_event: String,
+    /// Backend start time, already rendered by the driver (server-localized text is fine).
+    pub started: String,
+    pub query: String,
+}
+
+/// One row of the lock manager: a lock held or waited for by a backend on the current database.
+#[derive(Debug, Clone)]
+pub struct LockInfo {
+    pub pid: u64,
+    pub lock_type: String,
+    /// The locked target (`relation::regclass`) or an empty string when not a relation lock.
+    pub target: String,
+    pub mode: String,
+    pub granted: bool,
+    pub user: String,
+    pub query: String,
+}
+
 /// Strip the quoting around one dotted identifier segment and lower-case it, so `"public"."users"`,
 /// `[dbo].[users]` and `` `users` `` compare equal to their bare forms.
 fn normalize_object_name(name: &str) -> String {

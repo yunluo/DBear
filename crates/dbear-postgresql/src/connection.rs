@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbear_core::{
-    BackupObjectKind, CellValue, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId,
-    Error, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, ScriptSession, TableInfo, TablePage, TableSchema, TableStatus, UserAccount,
-    UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
+    BackupObjectKind, CatalogKind, CatalogList, CellValue, ColumnInfo, Connection, DatabaseInfo,
+    DatabaseOptions, DriverId, Error, FilterNode, LockInfo, ObjectDump, ObjectKind,
+    ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
+    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, SessionInfo,
+    TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit,
+    UserEditSection, ViewDetails, ViewEdit,
 };
 use futures_util::TryStreamExt;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -250,6 +251,20 @@ impl PostgresConnection {
         }
         let row = query.fetch_one(&pool).await.map_err(map_query_error)?;
         row.try_get::<i64, _>(0).map_err(map_query_error)
+    }
+
+    /// Send `pg_cancel_backend`/`pg_terminate_backend` to one backend. The server answers
+    /// `false` when the pid is gone (the session ended on its own), which is a success here —
+    /// the goal state is already reached.
+    async fn signal_backend(&self, pid: u64, sql: &str) -> Result<()> {
+        let pool = self.pool(None).await?;
+        let row = sqlx::query(AssertSqlSafe(sql.to_string()))
+            .bind(pid as i32)
+            .fetch_one(&pool)
+            .await
+            .map_err(map_query_error)?;
+        row.try_get::<bool, _>(0).map_err(map_query_error)?;
+        Ok(())
     }
 }
 
@@ -848,6 +863,193 @@ impl Connection for PostgresConnection {
         .await
         .map_err(map_query_error)?;
         Ok(row.try_get::<i64, _>(0).unwrap_or(0).max(0) as u64)
+    }
+
+    async fn list_catalog(&self, database: Option<&str>, kind: CatalogKind) -> Result<CatalogList> {
+        // Every listing casts its cells to text (booleans pre-rendered as `✓`/`—`), so one
+        // generic reader covers them all; the page layer owns the localized headers.
+        let (sql, columns) = match kind {
+            CatalogKind::EventTriggers => (
+                "SELECT evtname, evtevent, \
+                        CASE evtenabled WHEN 'O' THEN '✓' ELSE '—' END \
+                 FROM pg_event_trigger ORDER BY 1",
+                3,
+            ),
+            CatalogKind::Extensions => (
+                "SELECT e.extname, e.extversion, n.nspname, COALESCE(d.description, '') \
+                 FROM pg_extension e \
+                 JOIN pg_namespace n ON n.oid = e.extnamespace \
+                 LEFT JOIN pg_description d \
+                        ON d.objoid = e.oid AND d.classoid = 'pg_extension'::regclass \
+                 ORDER BY 1",
+                4,
+            ),
+            CatalogKind::Tablespaces => (
+                "SELECT spcname, pg_get_userbyid(spcowner), \
+                        pg_size_pretty(pg_tablespace_size(oid)) \
+                 FROM pg_tablespace ORDER BY 1",
+                3,
+            ),
+            CatalogKind::AccessMethods => ("SELECT amname, amtype FROM pg_am ORDER BY 1", 2),
+            // `pg_encoding` is not a queryable table on modern servers; the conversion catalog
+            // enumerates every encoding the server knows (41 entries on 16).
+            CatalogKind::Encodings => (
+                "SELECT DISTINCT pg_encoding_to_char(conforencoding) \
+                 FROM pg_conversion ORDER BY 1",
+                1,
+            ),
+            CatalogKind::Collations => (
+                "SELECT collname, collprovider::text FROM pg_collation ORDER BY 1",
+                2,
+            ),
+            CatalogKind::Languages => (
+                "SELECT lanname, CASE lanpltrusted WHEN true THEN '✓' ELSE '—' END \
+                 FROM pg_language WHERE lanispl OR lanname IN ('sql', 'internal', 'c') \
+                 ORDER BY 1",
+                2,
+            ),
+            CatalogKind::AvailableExtensions => (
+                "SELECT name, default_version, COALESCE(installed_version, '') \
+                 FROM pg_available_extensions ORDER BY 1",
+                3,
+            ),
+            CatalogKind::DatabaseInfo => {
+                // Key/value facts about the selected database; the keys are stable English
+                // strings the page layer translates (see `catalog_info_key_label`).
+                let pool = self.pool(database).await?;
+                let row = sqlx::query(
+                    "SELECT version(), current_setting('server_encoding'), d.datcollate, \
+                            pg_size_pretty(pg_database_size(d.oid)), \
+                            pg_get_userbyid(d.datdba), d.datallowconn::text, \
+                            d.datconnlimit::text \
+                     FROM pg_database d WHERE d.datname = current_database()",
+                )
+                .fetch_one(&pool)
+                .await
+                .map_err(map_query_error)?;
+                let value = |index: usize| -> String {
+                    row.try_get::<Option<String>, _>(index)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                };
+                return Ok(CatalogList {
+                    rows: vec![
+                        vec!["Version".into(), value(0)],
+                        vec!["ServerEncoding".into(), value(1)],
+                        vec!["Collation".into(), value(2)],
+                        vec!["Size".into(), value(3)],
+                        vec!["Owner".into(), value(4)],
+                        vec!["AllowConnection".into(), value(5)],
+                        vec!["ConnectionLimit".into(), value(6)],
+                    ],
+                });
+            }
+        };
+        let pool = self.pool(database).await?;
+        let rows = sqlx::query(sql)
+            .fetch_all(&pool)
+            .await
+            .map_err(map_query_error)?;
+        let mut list = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut values = Vec::with_capacity(columns);
+            for index in 0..columns {
+                values.push(
+                    row.try_get::<Option<String>, _>(index)
+                        .map_err(map_query_error)?
+                        .unwrap_or_default(),
+                );
+            }
+            list.push(values);
+        }
+        Ok(CatalogList { rows: list })
+    }
+
+    async fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
+        let pool = self.pool(None).await?;
+        let rows = sqlx::query(
+            "SELECT pid, COALESCE(usename, ''), COALESCE(application_name, ''), \
+                    COALESCE(client_addr::text, ''), COALESCE(state, ''), \
+                    COALESCE(wait_event_type, ''), \
+                    COALESCE(to_char(backend_start, 'YYYY-MM-DD HH24:MI:SS'), ''), \
+                    COALESCE(query, '') \
+             FROM pg_stat_activity WHERE pid <> pg_backend_pid() \
+             ORDER BY backend_start",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(map_query_error)?;
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let text = |index: usize| -> String {
+                row.try_get::<Option<String>, _>(index)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            };
+            sessions.push(SessionInfo {
+                pid: row.try_get::<i32, _>(0).unwrap_or(0).max(0) as u64,
+                user: text(1),
+                application: text(2),
+                client: text(3),
+                state: text(4),
+                wait_event: text(5),
+                started: text(6),
+                query: text(7),
+            });
+        }
+        Ok(sessions)
+    }
+
+    async fn cancel_session(&self, pid: u64) -> Result<()> {
+        self.signal_backend(pid, "SELECT pg_cancel_backend($1)")
+            .await
+    }
+
+    async fn terminate_session(&self, pid: u64) -> Result<()> {
+        self.signal_backend(pid, "SELECT pg_terminate_backend($1)")
+            .await
+    }
+
+    async fn list_locks(&self) -> Result<Vec<LockInfo>> {
+        let pool = self.pool(None).await?;
+        // The relation target resolves through pg_class instead of `::regclass`, whose cast
+        // errors when the locked relation is not visible in the current database (e.g. a lock
+        // left behind by a prepared transaction).
+        let rows = sqlx::query(
+            "SELECT l.pid, l.locktype, \
+                    COALESCE((SELECT n.nspname || '.' || c.relname FROM pg_class c \
+                              JOIN pg_namespace n ON n.oid = c.relnamespace \
+                              WHERE c.oid = l.relation), ''), \
+                    l.mode, l.granted, COALESCE(a.usename, ''), COALESCE(a.query, '') \
+             FROM pg_locks l \
+             LEFT JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE a.datname = current_database() OR a.pid IS NULL \
+             ORDER BY l.granted ASC, l.pid",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(map_query_error)?;
+        let mut locks = Vec::with_capacity(rows.len());
+        for row in rows {
+            let text = |index: usize| -> String {
+                row.try_get::<Option<String>, _>(index)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            };
+            locks.push(LockInfo {
+                pid: row.try_get::<i32, _>(0).unwrap_or(0).max(0) as u64,
+                lock_type: text(1),
+                target: text(2),
+                mode: text(3),
+                granted: row.try_get::<bool, _>(4).unwrap_or(false),
+                user: text(5),
+                query: text(6),
+            });
+        }
+        Ok(locks)
     }
 
     async fn table_status(&self, database: &str, table: &str) -> Result<TableStatus> {

@@ -7,9 +7,10 @@ use crate::descriptor::{ConnectionFormSpec, DriverDescriptor, DriverIconStyle, T
 use crate::dialect::DriverDialect;
 use crate::error::{Error, Result};
 use crate::model::{
-    BackupObjectKind, CollectionDefinition, ColumnInfo, ConnectionConfig, ConnectionProfile,
-    DatabaseInfo, DatabaseOptions, DriverId, FilterNode, ObjectCreate, ObjectDump, ObjectNamespace,
-    PageRequest, QueryResult, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema, TableStatus,
+    BackupObjectKind, CatalogKind, CatalogList, CollectionDefinition, ColumnInfo, ConnectionConfig,
+    ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, FilterNode, LockInfo, ObjectCreate,
+    ObjectDump, ObjectNamespace, PageRequest, QueryResult, RowInsert, RowUpdate, SessionInfo,
+    TableInfo, TablePage, TableSchema, TableStatus,
 };
 use crate::properties::{PrivilegeAction, TableProperties, TablePropertyChanges};
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
@@ -537,6 +538,50 @@ pub trait Connection: Send + Sync {
     /// The number of client sessions currently connected to the server, for the connection info
     /// pane. Engines without a session table may return `0`.
     async fn session_count(&self) -> Result<u64>;
+
+    // ----- Server catalog browser ----------------------------------------------------------------
+    //
+    // The connection tree's 管理/系统信息 nodes read read-only server catalogs here. Only
+    // engines with matching catalogs implement them (PostgreSQL today); the defaults keep every
+    // other driver unchanged. Rows are plain text — the page layer localizes the column headers.
+
+    /// Run one read-only catalog listing (see [`CatalogKind`]). `database` scopes the listing
+    /// (`DatabaseInfo` is per database; the others are server-wide).
+    async fn list_catalog(
+        &self,
+        _database: Option<&str>,
+        _kind: CatalogKind,
+    ) -> Result<CatalogList> {
+        Err(Error::Query(
+            "This engine does not support the catalog browser.".into(),
+        ))
+    }
+
+    /// Every other backend session on this server, for the 会话管理器 page.
+    async fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
+        Err(Error::Query(
+            "This engine does not support sessions.".into(),
+        ))
+    }
+
+    /// Cancel the running query of one backend session (non-destructive).
+    async fn cancel_session(&self, _pid: u64) -> Result<()> {
+        Err(Error::Query(
+            "This engine does not support sessions.".into(),
+        ))
+    }
+
+    /// Disconnect one backend session (destructive: rolls back its transaction).
+    async fn terminate_session(&self, _pid: u64) -> Result<()> {
+        Err(Error::Query(
+            "This engine does not support sessions.".into(),
+        ))
+    }
+
+    /// Every lock held or waited for on the current database, for the 锁管理器 page.
+    async fn list_locks(&self) -> Result<Vec<LockInfo>> {
+        Err(Error::Query("This engine does not support locks.".into()))
+    }
 
     /// A `SHOW TABLE STATUS`-style summary of one table, for the table info pane. Engines without
     /// an equivalent should return [`TableStatus::default`].
