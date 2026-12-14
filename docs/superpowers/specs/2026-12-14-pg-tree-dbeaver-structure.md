@@ -1,7 +1,7 @@
 # PostgreSQL 连接树对齐 DBeaver 26 结构 — 设计稿
 
 日期:2026-12-14
-状态:待用户确认
+状态:已确认(用户更正:管理器第三项为「锁管理器」,非职务管理器)
 参考:原版 DBeaver 26.0.2 连接树截图(用户 2026-12-14 提供);`D:\Python_Work\ref\dbeaver` 源码
 
 ## 目标
@@ -25,7 +25,7 @@ postgres-local                       (连接,现状)
 │     └─ 角色                         [新] → 复用现有「用户」管理页(pg_roles)
 ├─ 管理                               [新] 连接级文件夹
 │  ├─ 会话管理器                      [新] pg_stat_activity 列表 + 取消/终止
-│  └─ 职务管理器                      [新] → 复用现有「用户」管理页
+│  └─ 锁管理器                        [新] pg_locks 关联 pg_stat_activity + 终止
 └─ 系统信息                           [新] 连接级文件夹
    ├─ 访问方法                        [新] pg_am
    ├─ 编码                            [新] pg_encoding
@@ -35,8 +35,7 @@ postgres-local                       (连接,现状)
 ```
 
 不做:**作业**——DBeaver 的作业是它自己的任务调度器,DBear 没有调度器,没有可映射的
-后端;留到以后做调度器时再补。**职务管理器** 在 DBeaver 里也是通用管理器,DBear 先
-映射到现有的用户/角色管理页,后续有独立后端再拆。
+后端;留到以后做调度器时再补。
 
 ## 数据来源(全部只读目录查询)
 
@@ -49,8 +48,9 @@ postgres-local                       (连接,现状)
 | 角色 | 现有 `list_users`(pg 走 `pg_roles`) |
 | 会话管理器 | `SELECT pid, usename, application_name, client_addr::text, state, wait_event_type, backend_start, query FROM pg_stat_activity WHERE pid <> pg_backend_pid()` |
 | 取消/终止 | `pg_cancel_backend(pid)` / `pg_terminate_backend(pid)` |
+| 锁管理器 | `SELECT l.pid, l.locktype, COALESCE(l.relation::regclass::text,''), l.mode, l.granted, COALESCE(a.usename,''), COALESCE(a.query,'') FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.datname = current_database() OR a.pid IS NULL`(2026-12-14 于 postgres-local 实测可用) |
 | 访问方法 | `SELECT amname, amtype FROM pg_am ORDER BY 1` |
-| 编码 | `SELECT oid, pg_encoding_to_char(oid) FROM pg_encoding ORDER BY oid`(实现时实测;不可查则回退到静态编码表) |
+| 编码 | `SELECT DISTINCT pg_encoding_to_char(conforencoding) FROM pg_conversion ORDER BY 1`(pg_encoding 表在现代 PG 已不存在,实测改走 pg_conversion 推导,41 项) |
 | 排序规则 | `SELECT collname, collprovider::text, collisdeterministic FROM pg_collation ORDER BY 1` |
 | 语言 | `SELECT lanname, lanpltrusted FROM pg_language WHERE lanispl OR lanname IN ('sql','internal','c')` |
 | 可用的扩展 | `SELECT name, default_version, installed_version FROM pg_available_extensions ORDER BY 1` |
@@ -85,8 +85,9 @@ async fn terminate_session(&self, pid: u64) -> Result<()>;
    五个叶子行,仅 PostgreSQL(`driver == "postgresql"`)渲染。惰性:首次展开才发目录查询
    (沿用 `Loadable` 模式,挂在 `DatabaseNode` 的新字段 `catalog: BTreeMap<CatalogKind,
    Loadable<CatalogList>>`)。
-4. **连接级 管理/系统信息 文件夹**:仅 PostgreSQL 连接渲染。会话管理器行打开会话页;
-   其余行打开各自目录列表页;职务管理器/角色行打开现有用户管理页(选中该连接)。
+4. **连接级 管理/系统信息 文件夹**:仅 PostgreSQL 连接渲染。会话管理器行打开会话页,
+   锁管理器行打开锁列表页,其余行打开各自目录列表页;库级「角色」行打开现有用户管理页
+   (选中该连接)。
 5. **搜索**:目录行参与树搜索(名字匹配);文件夹层仅作为容器,不产生匹配行。
 6. **id 方案**:沿用现有前缀风格新增 `dbfolder-{conn}`、`schemafolder-{conn}-{db}`、
    `catalog-{conn}-{db}-{kind}`、`admin-{conn}`、`sysinfo-{conn}`,不改动既有
@@ -98,6 +99,8 @@ async fn terminate_session(&self, pid: u64) -> Result<()>;
   行,自适应列),工具栏带 刷新;按 `CatalogKind` 提供列标题与排序。
 - **会话管理器页**:同页复用,额外两列操作按钮(取消查询/终止连接),操作后刷新,
   二次确认用现有 DeleteConfirm 弹窗体系(新增 `CancelSession/TerminateSession` 变体)。
+- **锁管理器页**:同页复用,行内附 终止连接 操作(复用 `terminate_session`,同样走
+  确认弹窗)。
 - **系统信息页**:键值两列(props_grid 复用)。
 - 打开逻辑沿用管理页模式:点目录行 → 清 active_grid/active_query/active_design →
   切到该页并拉取数据;每连接每类缓存一份,刷新按钮重拉。
