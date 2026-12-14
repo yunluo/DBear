@@ -909,6 +909,22 @@ mod tests {
         assert_eq!(quote_identifier("users"), "\"users\"");
     }
 
+    /// An identifier that embeds SQL cannot break out of its quoting: a double quote is doubled,
+    /// so the whole value stays one identifier (Oracle's own rule). A newline is a legal quoted
+    /// identifier character and stays inside the quotes too.
+    #[test]
+    fn an_identifier_cannot_break_out_of_its_quotes() {
+        assert_eq!(
+            quote_identifier("x\"; DROP TABLE users; --"),
+            "\"x\"\"; DROP TABLE users; --\""
+        );
+        assert_eq!(quote_identifier("a\nb"), "\"a\nb\"");
+        assert_eq!(
+            quote_literal("a'; DROP TABLE users; --"),
+            "'a''; DROP TABLE users; --'"
+        );
+    }
+
     #[test]
     fn resolves_qualified_names() {
         assert_eq!(

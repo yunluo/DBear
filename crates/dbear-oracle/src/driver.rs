@@ -217,6 +217,10 @@ impl Driver for OracleDriver {
             database_editor: self.database_editor(),
             connection_form: ConnectionFormSpec {
                 home: ConnectionHomePage::Network,
+                // No opportunistic default: any TLS mode here means "the connect descriptor must
+                // be TCPS", so pre-enabling it would reject every plain TCP connection. The
+                // checkbox on 常规 (or a wallet) turns it on.
+                tls_default: TlsMode::Disabled,
                 // Oracle's TLS is TCPS plus an optional wallet, both carried by the connect
                 // descriptor (TNS alias / connect string) or turned on by the wallet's presence —
                 // like OCI/Navicat, Oracle has no separate SSL tab. So the wallet lives on 高级

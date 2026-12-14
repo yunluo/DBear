@@ -8,6 +8,7 @@
 use crate::capability::DriverCapabilities;
 use crate::driver::DatabaseEditorSpec;
 use crate::model::{ColumnDef, DriverId, IndexDef};
+use crate::options::TlsMode;
 
 /// How a driver's icon is drawn in the connection tree and menus.
 ///
@@ -259,6 +260,13 @@ pub struct ConnectionFormSpec {
     /// password field (and the 保存密码 row) for its file. An encrypted Access database needs one;
     /// a plain SQLite file has no credentials.
     pub file_credentials: bool,
+    /// The TLS mode a *new* connection starts at. The default is
+    /// [`TlsMode::Disabled`](crate::TlsMode::Disabled); an engine whose own client library
+    /// defaults to opportunistic TLS (PostgreSQL's and MySQL's `prefer` mode) sets
+    /// [`TlsMode::Preferred`](crate::TlsMode::Preferred), so TLS is used when the server offers
+    /// it without failing against a server that does not. An existing profile's saved mode is
+    /// never replaced by this.
+    pub tls_default: TlsMode,
     /// Which standard 高级 fields the engine honors; the rest are hidden.
     pub advanced: AdvancedFields,
 }
@@ -279,6 +287,7 @@ impl Default for ConnectionFormSpec {
             optional_fields: Vec::new(),
             options: Vec::new(),
             file_credentials: false,
+            tls_default: TlsMode::Disabled,
             advanced: AdvancedFields::ALL,
         }
     }

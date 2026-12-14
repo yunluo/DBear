@@ -330,6 +330,7 @@ connection.import_done: "Импортировано соединений: %{coun
 connection.import_skipped: "Пропущено записей: %{count}."
 connection.import_password_failed: "Для %{count} соединений не удалось расшифровать пароль; введите его при подключении."
 connection.import_init_sql_ignored: "SQL инициализации %{count} соединений не импортирован (он выполняет код при подключении)."
+connection.import_tunnel_ignored: "Туннель %{count} соединений не импортирован (он направляет подключение через узел, указанный в файле)."
 connection.import_none: "Файл не содержит соединений."
 connection.import_none_supported: "В файле не найдено поддерживаемых соединений."
 connection.import_failed: "Не удалось импортировать файл: %{error}"

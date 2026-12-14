@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbear_core::{
-    AccountKind, AutoIncrementRule, Connection, ConnectionConfig, DatabaseEditorSpec,
-    DefaultSuggestion, DesignerColumnOption, DesignerFieldColumn, DesignerIndexColumn,
-    DesignerIndexKind, DesignerOptionField, DesignerTab, Driver, DriverCapabilities,
-    DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result,
-    TableDesignerSpec, TlsMode, TriggerDefinition, UserEditorSpec,
+    AccountKind, AutoIncrementRule, Connection, ConnectionConfig, ConnectionFormSpec,
+    DatabaseEditorSpec, DefaultSuggestion, DesignerColumnOption, DesignerFieldColumn,
+    DesignerIndexColumn, DesignerIndexKind, DesignerOptionField, DesignerTab, Driver,
+    DriverCapabilities, DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle,
+    DriverId, Error, Result, TableDesignerSpec, TlsMode, TriggerDefinition, UserEditorSpec,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
@@ -202,7 +202,12 @@ impl Driver for PostgresDriver {
                 .with(DriverCapability::Routines)
                 .with(DriverCapability::Schemas),
             database_editor: self.database_editor(),
-            connection_form: Default::default(),
+            // libpq's own default is `sslmode=prefer`: encrypt when the server offers TLS and
+            // connect plainly when it does not. `Require`/`Verify*` are one click away.
+            connection_form: ConnectionFormSpec {
+                tls_default: TlsMode::Preferred,
+                ..Default::default()
+            },
             order: 20,
         }
     }

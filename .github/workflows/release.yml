@@ -31,6 +31,9 @@
 # Linux keeps the packed ELF inside the portable tarball; unpack it with `upx -d DBear` if a
 # security scanner objects. The tag's version must equal the workspace `Cargo.toml` version,
 # otherwise the release job fails.
+#
+# Every third-party action is pinned to a commit SHA (with its release in a comment), so a moved
+# tag or a compromised maintainer account cannot change what the release job executes.
 name: Release
 
 on:
@@ -48,17 +51,33 @@ env:
   UPX_VERSION: "5.3.0"
 
 jobs:
+  # Refuse to build a release whose locked dependency graph carries a known RUSTSEC advisory.
+  # Cargo.lock is committed and every archive is built with `--locked`, so this is exactly the
+  # crate set that ships.
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit the lock file
+        run: cargo audit --file Cargo.lock
+
   # Gate the release on the engine crates' tests: they need no GUI system libraries and cover the
   # drivers, configuration/secrets, export/import and the tunnel.
   test:
     name: Test engine crates
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          # The action derives the channel from its ref, which is a SHA once pinned: state it.
+          toolchain: stable
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: engine-tests
       - name: Run tests
@@ -106,7 +125,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: [fetch-upx, test]
+    needs: [fetch-upx, test, audit]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -133,11 +152,13 @@ jobs:
             target: aarch64-unknown-linux-gnu
             platform: linux-arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          # The action derives the channel from its ref, which is a SHA once pinned: state it.
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       # macOS binaries must run on macOS 12 (Monterey) and later. Both arches use the same floor;
@@ -147,7 +168,7 @@ jobs:
         run: echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
 
@@ -213,7 +234,7 @@ jobs:
       # `fetch-upx` job (see above).
       - name: Download UPX
         if: runner.os != 'macOS'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: upx-tools
           path: upx-tool
@@ -289,7 +310,7 @@ jobs:
           ls -lh "$name"
 
       - name: Upload archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: DBear-${{ matrix.platform }}
           path: DBear-*
@@ -304,7 +325,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Fail early when the tag and the workspace version disagree (they feed the updater).
       - name: Check version matches the tag
@@ -319,7 +340,7 @@ jobs:
           fi
 
       - name: Download archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: DBear-*
           path: dist
@@ -364,7 +385,7 @@ jobs:
           cat release-notes.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/*
           body_path: release-notes.md

@@ -134,6 +134,12 @@ pub enum ConfigError {
     #[error("could not encrypt or decrypt stored credentials")]
     Crypto,
 
+    #[error(
+        "the credential key could not be unlocked: it was created by a different Windows account \
+         or on another machine"
+    )]
+    KeyLocked,
+
     #[error("the target directory already contains \"{0}\"")]
     DataDirConflict(String),
 

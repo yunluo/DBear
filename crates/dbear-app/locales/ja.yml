@@ -330,6 +330,7 @@ connection.import_done: "%{count} 件の接続がインポートされました�
 connection.import_skipped: "%{count} 件のエントリがスキップされました。"
 connection.import_password_failed: "%{count} 件の接続には復号できないパスワードがありました。接続する際に入力してください。"
 connection.import_init_sql_ignored: "%{count} 件の接続の初期化 SQL はインポートされませんでした（接続時にコードを実行します）。"
+connection.import_tunnel_ignored: "%{count} 件の接続のトンネルはインポートされませんでした（ファイルが指定するホスト経由で接続します）。"
 connection.import_none: "ファイルには接続が含まれていませんでした。"
 connection.import_none_supported: "ファイルにサポートされている接続は見つかりませんでした。"
 connection.import_failed: "ファイルをインポートできませんでした: %{error}"

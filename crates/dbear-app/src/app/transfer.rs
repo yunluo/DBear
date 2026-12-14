@@ -143,6 +143,7 @@ impl AppView {
         let mut imported = 0usize;
         let mut unsupported = skipped;
         let mut init_sql_dropped = 0usize;
+        let mut tunnel_dropped = 0usize;
         // Source profile id -> freshly generated id, so a carried tree layout can be remapped.
         let mut id_map: BTreeMap<String, String> = BTreeMap::new();
         let mut created: Vec<String> = Vec::new();
@@ -168,6 +169,13 @@ impl AppView {
             if !profile.settings.init_sql.trim().is_empty() {
                 profile.settings.init_sql.clear();
                 init_sql_dropped += 1;
+            }
+            // A tunnel layer is an executable redirect from an untrusted file: connecting through
+            // it would send the database credentials to whatever jump host the file names. Drop it
+            // and report it; a user who needs the tunnel re-adds their own.
+            if !profile.settings.tunnel.is_empty() {
+                profile.settings.tunnel.clear();
+                tunnel_dropped += 1;
             }
             let password = connection
                 .password
@@ -245,6 +253,13 @@ impl AppView {
             message.push_str(&t!(
                 "connection.import_init_sql_ignored",
                 count = init_sql_dropped
+            ));
+        }
+        if tunnel_dropped > 0 {
+            message.push(' ');
+            message.push_str(&t!(
+                "connection.import_tunnel_ignored",
+                count = tunnel_dropped
             ));
         }
         self.toast(ToastKind::Success, message, cx);

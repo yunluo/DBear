@@ -394,16 +394,24 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         self.editing = None;
-        let (default_port, default_username) = self
+        // The driver decides the pre-filled port, account and TLS mode. A new PostgreSQL/MySQL
+        // connection therefore starts at opportunistic TLS (the engines' own client default)
+        // while every other engine keeps the historical plain start.
+        let (default_port, default_username, tls_default) = self
             .registry
             .get(&driver)
-            .map(|driver| (driver.default_port(), driver.default_username()))
-            .unwrap_or((3306, "root"));
-        self.show_form(
-            ConnectionForm::for_driver(driver, default_port, default_username),
-            window,
-            cx,
-        );
+            .map(|driver| {
+                let descriptor = driver.descriptor();
+                (
+                    descriptor.default_port,
+                    driver.default_username(),
+                    descriptor.connection_form.tls_default,
+                )
+            })
+            .unwrap_or((3306, "root", dbear_core::TlsMode::Disabled));
+        let mut form = ConnectionForm::for_driver(driver, default_port, default_username);
+        form.settings.tls.mode = tls_default;
+        self.show_form(form, window, cx);
     }
 
     pub(super) fn open_edit_form(

@@ -264,6 +264,10 @@ impl Driver for SqlServerDriver {
                 // instance is reached through its real TCP port (the 端口 field). Navicat's Active
                 // Directory modes need an MSAL/OAuth flow tiberius does not provide.
                 home: ConnectionHomePage::Network,
+                // The login is encrypted by default even with TLS off (tiberius' own default), so
+                // the form keeps its historical plain start; `sqlserver.encryption` on 高级 and
+                // the TLS tab upgrade the whole session.
+                tls_default: Default::default(),
                 tabs: vec![
                     ConnectionPage::Databases,
                     ConnectionPage::Tls,

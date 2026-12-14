@@ -1022,6 +1022,18 @@ pub(crate) async fn set_object_privileges(
 mod tests {
     use super::*;
 
+    /// A password can contain any character, including a quote: the quote is doubled, so the
+    /// password stays one quoted token and cannot end the `IDENTIFIED BY` clause early.
+    #[test]
+    fn a_password_cannot_break_out_of_its_quotes() {
+        assert_eq!(quote_password("plain"), "\"plain\"");
+        assert_eq!(
+            quote_password("a\"; DROP USER scott; --"),
+            "\"a\"\"; DROP USER scott; --\""
+        );
+        assert_eq!(quote_password("line\nbreak"), "\"line\nbreak\"");
+    }
+
     #[test]
     fn the_catalog_lists_system_and_object_privileges() {
         let catalog = privilege_catalog();

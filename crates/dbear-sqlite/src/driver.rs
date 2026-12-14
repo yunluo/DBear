@@ -154,6 +154,8 @@ impl Driver for SqliteDriver {
                 // A plain SQLite file has no credentials: the password field and the 保存密码 row
                 // stay off the 常规 page.
                 file_credentials: false,
+                // A local file has no transport, so it never has a TLS default of its own.
+                tls_default: Default::default(),
                 // SQLite reads the connect timeout (as a busy timeout), the read-only flag and the
                 // init SQL; it has no query timeout or keep-alive.
                 advanced: AdvancedFields {

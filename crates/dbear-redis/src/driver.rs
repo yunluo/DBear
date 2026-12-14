@@ -93,6 +93,8 @@ impl Driver for RedisDriver {
             database_editor: Default::default(),
             connection_form: ConnectionFormSpec {
                 home: ConnectionHomePage::Network,
+                // Redis clients default to plain TCP; the TLS tab is opt-in.
+                tls_default: Default::default(),
                 tabs: vec![
                     ConnectionPage::Databases,
                     ConnectionPage::Tls,

@@ -820,6 +820,27 @@ mod tests {
         assert!(!format!("{profile:?}").contains("secret"));
     }
 
+    /// Engines whose own client library defaults to opportunistic TLS start a new connection that
+    /// way; Oracle stays plain, because its driver treats any TLS mode as "TCPS only" and a plain
+    /// TCP descriptor would be rejected.
+    #[test]
+    fn engines_can_prefer_tls_for_a_new_connection() {
+        use dbear_core::{Driver as _, TlsMode};
+
+        let postgres = dbear_postgresql::PostgresDriver::new()
+            .descriptor()
+            .connection_form;
+        assert_eq!(postgres.tls_default, TlsMode::Preferred);
+
+        let mysql = dbear_mysql::MysqlDriver::new().descriptor().connection_form;
+        assert_eq!(mysql.tls_default, TlsMode::Preferred);
+
+        let oracle = dbear_oracle::OracleDriver::new()
+            .descriptor()
+            .connection_form;
+        assert_eq!(oracle.tls_default, TlsMode::Disabled);
+    }
+
     /// The driver's spec is applied to the form: the page list, the 常规 shape, the standard-field
     /// renames, the option placement and the `visible_when` gating.
     #[test]
@@ -841,6 +862,7 @@ mod tests {
             }],
             optional_fields: Vec::new(),
             file_credentials: false,
+            tls_default: TlsMode::Disabled,
             options: vec![
                 ConnectionFieldSpec {
                     key: "test.mode",

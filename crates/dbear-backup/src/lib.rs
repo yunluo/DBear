@@ -43,6 +43,14 @@ pub const FILE_EXTENSION: &str = "dbbak";
 const HEADER_LEN: usize = 20;
 /// Uncompressed bytes accumulated per data chunk before a new one starts.
 pub const DATA_CHUNK_LIMIT: usize = 4 * 1024 * 1024;
+/// Upper bound on a manifest: the DDL of every object in a schema plus its chunk table. A larger
+/// declared length is a damaged or hostile file, not a schema DBear wrote — reading it would
+/// allocate far more memory than the file can hold.
+const MAX_MANIFEST_LEN: u64 = 64 * 1024 * 1024;
+/// Upper bound on one chunk's stored and uncompressed size. A chunk normally holds up to
+/// [`DATA_CHUNK_LIMIT`] bytes (a single huge tuple may make it larger), so this only rejects a
+/// declaration that would make the reader allocate an absurd buffer.
+const MAX_CHUNK_LEN: u64 = 128 * 1024 * 1024;
 /// zstd compression level. 3 is the library default and already much faster than gzip.
 pub const COMPRESSION_LEVEL: i32 = 3;
 
@@ -458,10 +466,33 @@ pub fn read_backup_selected(
 
 /// Read and decompress every chunk of one object, joining them with newlines.
 fn read_object_data(file: &mut File, meta: &BackupObjectMeta) -> Result<String> {
+    let file_len = file.metadata()?.len();
     let mut data = String::new();
     for (index, chunk) in meta.chunks.iter().enumerate() {
+        let compressed_len = u64::from(chunk.compressed_len);
+        let uncompressed_len = u64::from(chunk.uncompressed_len);
+        // Validate the declared bounds before allocating: a chunk must lie inside the file and
+        // its uncompressed size must be one a writer could have produced.
+        if compressed_len == 0 || compressed_len > MAX_CHUNK_LEN || uncompressed_len > MAX_CHUNK_LEN
+        {
+            return Err(BackupError::Format(format!(
+                "invalid chunk size in {}.{}",
+                meta.name, chunk.offset
+            )));
+        }
+        if chunk.offset < HEADER_LEN as u64
+            || chunk
+                .offset
+                .checked_add(compressed_len)
+                .is_none_or(|end| end > file_len)
+        {
+            return Err(BackupError::Format(format!(
+                "chunk outside the file in {}.{}",
+                meta.name, chunk.offset
+            )));
+        }
         file.seek(SeekFrom::Start(chunk.offset))?;
-        let mut compressed = vec![0u8; chunk.compressed_len as usize];
+        let mut compressed = vec![0u8; compressed_len as usize];
         file.read_exact(&mut compressed)?;
         if sha1_hex(&compressed) != chunk.checksum {
             return Err(BackupError::Format(format!(
@@ -469,7 +500,7 @@ fn read_object_data(file: &mut File, meta: &BackupObjectMeta) -> Result<String> 
                 meta.name, chunk.offset
             )));
         }
-        let bytes = decompress(&compressed, chunk.uncompressed_len as usize)?;
+        let bytes = decompress(&compressed, uncompressed_len as usize)?;
         let text = String::from_utf8(bytes)
             .map_err(|_| BackupError::Format(format!("{} data is not UTF-8", meta.name)))?;
         if index > 0 {
@@ -633,6 +664,7 @@ fn object_drop_sql(object: &RestoredObject, dialect: DriverDialect) -> String {
 }
 
 fn read_manifest_from(file: &mut File) -> Result<BackupManifest> {
+    let file_len = file.metadata()?.len();
     file.seek(SeekFrom::Start(0))?;
     let mut header = [0u8; HEADER_LEN];
     file.read_exact(&mut header)?;
@@ -649,11 +681,31 @@ fn read_manifest_from(file: &mut File) -> Result<BackupManifest> {
         header[12], header[13], header[14], header[15], header[16], header[17], header[18],
         header[19],
     ]);
+    // The manifest sits after the header and must fit in the file with its length prefix. Both
+    // bounds are checked before allocating, so a corrupted offset/length cannot make the reader
+    // seek arbitrarily or reserve an enormous buffer.
+    let in_file = |end: u64| end <= file_len;
+    if manifest_offset < HEADER_LEN as u64 || !manifest_offset.checked_add(4).is_some_and(in_file) {
+        return Err(BackupError::Format(
+            "manifest offset is outside the file".to_string(),
+        ));
+    }
 
     file.seek(SeekFrom::Start(manifest_offset))?;
     let mut length = [0u8; 4];
     file.read_exact(&mut length)?;
-    let mut manifest_json = vec![0u8; u32::from_le_bytes(length) as usize];
+    let manifest_len = u64::from(u32::from_le_bytes(length));
+    if manifest_len > MAX_MANIFEST_LEN
+        || !manifest_offset
+            .checked_add(4)
+            .and_then(|start| start.checked_add(manifest_len))
+            .is_some_and(in_file)
+    {
+        return Err(BackupError::Format(format!(
+            "manifest length {manifest_len} exceeds the file"
+        )));
+    }
+    let mut manifest_json = vec![0u8; manifest_len as usize];
     file.read_exact(&mut manifest_json)?;
     Ok(serde_json::from_slice(&manifest_json)?)
 }
@@ -976,5 +1028,87 @@ mod tests {
         std::fs::write(&path, b"not a backup at all........").unwrap();
         assert!(read_manifest(&path).is_err());
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// Write a syntactically valid archive header plus `manifest`, with no data chunks.
+    fn raw_archive(path: &std::path::Path, manifest: &serde_json::Value) {
+        let json = serde_json::to_vec(manifest).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&(HEADER_LEN as u64).to_le_bytes());
+        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&json);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn archive_with_chunk(chunk: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "backup_version": BACKUP_VERSION,
+            "app_version": "test",
+            "schema": "demo",
+            "created_unix": 0,
+            "objects": [{
+                "name": "users",
+                "kind": "table",
+                "ddl": "CREATE TABLE users (id int)",
+                "chunks": [chunk],
+            }],
+        })
+    }
+
+    /// A manifest that points outside the file is rejected instead of being trusted.
+    #[test]
+    fn rejects_a_manifest_outside_the_file() {
+        let path = temp_path();
+        let manifest = archive_with_chunk(serde_json::json!({
+            "offset": 20,
+            "uncompressed_len": 1,
+            "compressed_len": 1,
+            "checksum": "00",
+        }));
+
+        // An offset near `u64::MAX` must not overflow the bounds check (and must not panic).
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(read_manifest(&path).is_err());
+
+        // A declared length larger than the file must not be allocated.
+        raw_archive(&path, &manifest);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let len_start = HEADER_LEN;
+        bytes[len_start..len_start + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(read_manifest(&path).is_err());
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// A chunk's declared sizes and offset are bounds-checked before anything is allocated, so a
+    /// corrupted or hostile archive cannot reserve a huge buffer or read outside the file.
+    #[test]
+    fn rejects_a_chunk_outside_the_file_or_oversized() {
+        let cases = [
+            // Past the end of the file.
+            serde_json::json!({ "offset": 1_000_000, "uncompressed_len": 1, "compressed_len": 1, "checksum": "00" }),
+            // A zero-length chunk cannot be decompressed.
+            serde_json::json!({ "offset": 20, "uncompressed_len": 1, "compressed_len": 0, "checksum": "00" }),
+            // An uncompressed size far above what a writer produces.
+            serde_json::json!({ "offset": 20, "uncompressed_len": u32::MAX, "compressed_len": 1, "checksum": "00" }),
+        ];
+        for chunk in cases {
+            let path = temp_path();
+            raw_archive(&path, &archive_with_chunk(chunk.clone()));
+            let error = read_backup(&path).expect_err("a hostile chunk must be rejected");
+            assert!(
+                matches!(error, BackupError::Format(_)),
+                "unexpected error for {chunk}: {error}"
+            );
+            std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        }
     }
 }
