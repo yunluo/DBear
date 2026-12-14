@@ -41,13 +41,31 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   UPX_VERSION: "5.3.0"
 
 jobs:
+  # Gate the release on the engine crates' tests: they need no GUI system libraries and cover the
+  # drivers, configuration/secrets, export/import and the tunnel.
+  test:
+    name: Test engine crates
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: engine-tests
+      - name: Run tests
+        run: |
+          cargo test --locked -p dbear-core -p dbear-config -p dbear-postgresql \
+            -p dbear-oracle -p dbear-sqlite -p dbear-mysql -p dbear-sqlserver \
+            -p dbear-tunnel -p dbear-export -p dbear-import -p dbear-backup
   # GitHub's release download URL only answers a redirect and that CDN target times out (504) from
   # the runners, while the asset API serves the same file directly, so the binaries are fetched
   # through `api.github.com/.../releases/assets/{id}`. One x64 job does it for every platform: the
@@ -88,7 +106,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: fetch-upx
+    needs: [fetch-upx, test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -189,7 +207,7 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }} -p dbear-app
+        run: cargo build --release --locked --target ${{ matrix.target }} -p dbear-app
 
       # UPX 5.3 compresses every Linux and Windows executable. The binaries come from the
       # `fetch-upx` job (see above).
@@ -283,6 +301,8 @@ jobs:
     # Only publish for version tags; a manual run just produces the downloadable artifacts.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 

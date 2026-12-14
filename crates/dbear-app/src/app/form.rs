@@ -341,7 +341,9 @@ pub(super) fn connection_transport_matches(
     // reconnect just because one side spells it `Some("")`.
     let same_password =
         node.password.as_deref().unwrap_or_default() == password.as_deref().unwrap_or_default();
-    format!("{old:?}") == format!("{new:?}") && same_password
+    // A field comparison, not a `Debug` comparison: the profile can carry secrets (tunnel and
+    // wallet passwords), and formatting it would copy them into a throwaway string.
+    old == new && same_password
 }
 
 /// The required fields of the active tunnel layer that are empty. The window edits a single layer
