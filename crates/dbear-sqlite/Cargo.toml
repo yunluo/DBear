@@ -10,6 +10,8 @@ authors.workspace = true
 [dependencies]
 dbear-core.workspace = true
 async-trait.workspace = true
+# The query path consumes `fetch` row-by-row to stop at the row limit (see `execute_one`).
+futures-util.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
 
 [dev-dependencies]

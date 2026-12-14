@@ -1183,6 +1183,7 @@ impl Connection for OdbcConnection {
             rows_affected: affected.unwrap_or(0),
             has_result_set,
             last_insert_id: None,
+            truncated: false,
         })
     }
 

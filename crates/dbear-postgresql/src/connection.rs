@@ -237,6 +237,7 @@ impl PostgresConnection {
             rows_affected,
             has_result_set: false,
             last_insert_id: None,
+            truncated: false,
         })
     }
 
@@ -280,6 +281,7 @@ impl ScriptSession for PostgresScriptSession {
             rows_affected,
             has_result_set: false,
             last_insert_id: None,
+            truncated: false,
         })
     }
 
@@ -1391,11 +1393,16 @@ async fn collect_results(
     connection: &mut sqlx::PgConnection,
     sql: &str,
 ) -> Result<Vec<QueryResult>> {
+    let limit = dbear_core::query_row_limit();
     let mut stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *connection);
     let mut results: Vec<QueryResult> = Vec::new();
     let mut columns: Vec<ColumnInfo> = Vec::new();
     let mut types: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
+    // The rest of an over-limit result set is still read (the connection must not be left
+    // mid-response for its next user) but its rows are dropped as they arrive, so memory stays
+    // bounded no matter how big the answer is.
+    let mut truncated = false;
     while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
         match item {
             Either::Left(done) => {
@@ -1407,7 +1414,9 @@ async fn collect_results(
                     rows_affected: done.rows_affected(),
                     has_result_set,
                     last_insert_id: None,
+                    truncated,
                 });
+                truncated = false;
                 types.clear();
             }
             Either::Right(row) => {
@@ -1418,6 +1427,10 @@ async fn collect_results(
                         .iter()
                         .map(|column| column.type_info().name().to_ascii_uppercase())
                         .collect();
+                }
+                if limit > 0 && rows.len() >= limit as usize {
+                    truncated = true;
+                    continue;
                 }
                 let values = (0..columns.len())
                     .map(|index| {

@@ -2080,6 +2080,14 @@ impl GridView {
         // Some drivers do not report a total row count; then the "N total" half is omitted rather
         // than shown as a misleading 0.
         let info = match self.state.total_rows {
+            // A query grid cut at the row limit must not present the cap as the full total.
+            Some(total) if self.state.truncated => t!(
+                "grid.page_info_truncated",
+                end = end,
+                total = total,
+                page = self.state.page_index + 1
+            )
+            .to_string(),
             Some(total) => t!(
                 "grid.page_info",
                 end = end,

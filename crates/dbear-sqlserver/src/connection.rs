@@ -730,6 +730,7 @@ impl Connection for SqlServerConnection {
             rows_affected,
             has_result_set: false,
             last_insert_id: None,
+            truncated: false,
         }))
     }
 
@@ -2118,6 +2119,7 @@ fn empty_result(statement: String) -> QueryResult {
         rows_affected: 0,
         has_result_set: false,
         last_insert_id: None,
+        truncated: false,
     }
 }
 
@@ -2148,12 +2150,16 @@ pub(crate) async fn run_statement(
 ) -> Result<QueryResult> {
     let binds: Vec<&dyn ToSql> = params.iter().map(|value| value as &dyn ToSql).collect();
     if returns_result_set(sql) {
+        let limit = dbear_core::query_row_limit();
         let mut stream = client
             .query(Cow::Borrowed(sql), &binds)
             .await
             .map_err(map_query_error)?;
         let mut columns: Option<Vec<ColumnInfo>> = None;
         let mut rows = Vec::new();
+        // Past the limit rows are dropped as they arrive; the response keeps being read so the
+        // connection is never left mid-result for its next user.
+        let mut truncated = false;
         while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
             match item {
                 QueryItem::Metadata(metadata) => {
@@ -2167,7 +2173,11 @@ pub(crate) async fn run_statement(
                 }
                 QueryItem::Row(row) => {
                     if columns.is_some() {
-                        rows.push(decode_row(&row));
+                        if limit > 0 && rows.len() >= limit as usize {
+                            truncated = true;
+                        } else {
+                            rows.push(decode_row(&row));
+                        }
                     }
                 }
             }
@@ -2184,6 +2194,7 @@ pub(crate) async fn run_statement(
             rows_affected: 0,
             has_result_set,
             last_insert_id: None,
+            truncated,
         })
     } else if is_dml(sql) || !params.is_empty() {
         let result = client
@@ -2197,10 +2208,12 @@ pub(crate) async fn run_statement(
             rows_affected: result.total(),
             has_result_set: false,
             last_insert_id: None,
+            truncated: false,
         })
     } else {
         // DDL and other batches: send as one text batch so `CREATE PROCEDURE`/`VIEW`
         // reach the server intact.
+        let limit = dbear_core::query_row_limit();
         let mut stream = client
             .simple_query(Cow::Borrowed(sql))
             .await
@@ -2208,6 +2221,9 @@ pub(crate) async fn run_statement(
         let mut rows = Vec::new();
         let mut columns: Option<Vec<ColumnInfo>> = None;
         let mut later_set = false;
+        // Past the limit rows are dropped as they arrive; the response keeps being read so the
+        // connection is never left mid-result for its next user.
+        let mut truncated = false;
         while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
             match item {
                 QueryItem::Metadata(metadata) => {
@@ -2221,7 +2237,11 @@ pub(crate) async fn run_statement(
                 }
                 QueryItem::Row(row) => {
                     if columns.is_some() && !later_set {
-                        rows.push(decode_row(&row));
+                        if limit > 0 && rows.len() >= limit as usize {
+                            truncated = true;
+                        } else {
+                            rows.push(decode_row(&row));
+                        }
                     }
                 }
             }
@@ -2238,6 +2258,7 @@ pub(crate) async fn run_statement(
             rows_affected: 0,
             has_result_set,
             last_insert_id: None,
+            truncated,
         })
     }
 }
@@ -2255,12 +2276,15 @@ fn needs_single_batch(statements: &[String]) -> bool {
 /// `DONE` row counts are not exposed by the batch path, so DML-only scripts yield a single
 /// empty result.
 async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryResult>> {
+    let limit = dbear_core::query_row_limit();
     let mut stream = client
         .simple_query(Cow::Borrowed(sql))
         .await
         .map_err(map_query_error)?;
     let mut results: Vec<QueryResult> = Vec::new();
     let mut current: Option<QueryResult> = None;
+    // Past the limit rows are dropped as they arrive; the response keeps being read so the
+    // connection is never left mid-result for its next user.
     while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
         match item {
             QueryItem::Metadata(metadata) => {
@@ -2274,11 +2298,16 @@ async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryRe
                     rows_affected: 0,
                     has_result_set: true,
                     last_insert_id: None,
+                    truncated: false,
                 });
             }
             QueryItem::Row(row) => {
                 if let Some(current) = current.as_mut() {
-                    current.rows.push(decode_row(&row));
+                    if limit > 0 && current.rows.len() >= limit as usize {
+                        current.truncated = true;
+                    } else {
+                        current.rows.push(decode_row(&row));
+                    }
                 }
             }
         }

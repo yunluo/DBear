@@ -4014,12 +4014,17 @@ async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Ve
     // surfaces through `fetch_many` as an `Either::Left` boundary between result sets. That is
     // what lets one script return several result sets without us having to split it (the server
     // still parses compound statements like `CREATE PROCEDURE ... BEGIN ...; ... END` itself).
+    let limit = dbear_core::query_row_limit();
     let mut stream =
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).fetch_many(&mut *connection);
     let mut results: Vec<QueryResult> = Vec::new();
     let mut columns: Vec<ColumnInfo> = Vec::new();
     let mut kinds: Vec<CellKind> = Vec::new();
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
+    // The rest of an over-limit result set is still read (the connection must not be left
+    // mid-response for its next user) but its rows are dropped as they arrive, so memory stays
+    // bounded no matter how big the answer is.
+    let mut truncated = false;
     while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
         match item {
             Either::Left(done) => {
@@ -4031,13 +4036,19 @@ async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Ve
                     rows_affected: done.rows_affected(),
                     has_result_set,
                     last_insert_id: Some(done.last_insert_id()).filter(|id| *id != 0),
+                    truncated,
                 });
+                truncated = false;
                 kinds.clear();
             }
             Either::Right(row) => {
                 if columns.is_empty() && rows.is_empty() {
                     columns = columns_from_row(&row);
                     kinds = cell_kinds(&row);
+                }
+                if limit > 0 && rows.len() >= limit as usize {
+                    truncated = true;
+                    continue;
                 }
                 let mut values = Vec::with_capacity(columns.len());
                 for index in 0..columns.len() {
@@ -4082,10 +4093,23 @@ async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Ve
 /// Run one statement (the caller has already selected the database) and decode its single result.
 async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<QueryResult> {
     if returns_result_set(sql) {
-        let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(map_query_error)?;
+        let limit = dbear_core::query_row_limit();
+        let mut stream =
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).fetch_many(&mut *connection);
+        let mut rows: Vec<MySqlRow> = Vec::new();
+        // Past the limit rows are still read (the connection must not be left mid-response for
+        // its next user) but dropped as they arrive, so memory stays bounded.
+        let mut truncated = false;
+        while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
+            if let Either::Right(row) = item {
+                if limit > 0 && rows.len() >= limit as usize {
+                    truncated = true;
+                } else {
+                    rows.push(row);
+                }
+            }
+        }
+        drop(stream);
 
         let columns = match rows.first() {
             Some(first) => columns_from_row(first),
@@ -4113,6 +4137,7 @@ async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<Quer
             rows_affected: 0,
             has_result_set: true,
             last_insert_id: None,
+            truncated,
         })
     } else {
         let result = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
@@ -4126,6 +4151,7 @@ async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<Quer
             rows_affected: result.rows_affected(),
             has_result_set: false,
             last_insert_id: Some(result.last_insert_id()).filter(|id| *id != 0),
+            truncated: false,
         })
     }
 }

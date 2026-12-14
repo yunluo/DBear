@@ -16,6 +16,7 @@ pub(crate) fn reply_result(statement: &str, value: &Value) -> QueryResult {
         rows_affected: 0,
         has_result_set: true,
         last_insert_id: None,
+        truncated: false,
     };
 
     match unwrap_envelope(value) {

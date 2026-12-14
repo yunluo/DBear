@@ -2496,6 +2496,7 @@ impl AppView {
             column_widths: Vec::new(),
             manual_column_widths: false,
             total_rows: None,
+            truncated: false,
             selection: None,
             edits: BTreeMap::new(),
             undo: Vec::new(),

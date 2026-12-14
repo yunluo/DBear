@@ -458,6 +458,7 @@ impl AppView {
                 column_widths,
                 manual_column_widths: false,
                 total_rows: Some(total),
+                truncated: false,
                 selection: None,
                 edits: BTreeMap::new(),
                 undo: Vec::new(),

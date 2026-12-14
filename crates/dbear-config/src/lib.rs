@@ -365,6 +365,10 @@ struct SettingsFile {
     /// The most statements one query run may execute (0: no limit).
     #[serde(default = "default_max_statements")]
     max_statements_per_run: u32,
+    /// The most rows one query-editor result set keeps in memory (0: no limit). A runaway
+    /// `SELECT * FROM big_table` otherwise pulls the whole answer into the process.
+    #[serde(default = "default_query_max_rows")]
+    query_max_rows: u32,
     /// Stop a script at its first failing statement (off: run the rest and report each).
     #[serde(default)]
     stop_on_error: bool,
@@ -448,6 +452,14 @@ fn default_max_statements() -> u32 {
     DEFAULT_MAX_STATEMENTS
 }
 
+/// The default cap on rows one query-editor result set keeps (DBeaver's fetch limit serves the
+/// same purpose). Options → General changes it; 0 removes it.
+pub const DEFAULT_QUERY_MAX_ROWS: u32 = 10_000;
+
+fn default_query_max_rows() -> u32 {
+    DEFAULT_QUERY_MAX_ROWS
+}
+
 #[derive(Debug, Clone)]
 pub struct AppSettings {
     pub theme: ThemeSetting,
@@ -519,6 +531,9 @@ pub struct AppSettings {
     pub single_click_open: bool,
     /// The most statements one query run may execute, against accidents (0: no limit).
     pub max_statements_per_run: u32,
+    /// The most rows one query-editor result set keeps in memory (0: no limit). Drivers drop
+    /// further rows as they stream the answer, so memory stays bounded; the grid notes the cut.
+    pub query_max_rows: u32,
     /// Stop a script at its first failing statement (off: run the rest and report each).
     pub stop_on_error: bool,
 }
@@ -559,6 +574,7 @@ impl Default for AppSettings {
             restore_session: true,
             single_click_open: false,
             max_statements_per_run: DEFAULT_MAX_STATEMENTS,
+            query_max_rows: DEFAULT_QUERY_MAX_ROWS,
             stop_on_error: false,
         }
     }
@@ -1028,6 +1044,7 @@ impl ConfigStore {
             restore_session: file.restore_session,
             single_click_open: file.single_click_open,
             max_statements_per_run: file.max_statements_per_run,
+            query_max_rows: file.query_max_rows,
             stop_on_error: file.stop_on_error,
         })
     }
@@ -1069,6 +1086,7 @@ impl ConfigStore {
             restore_session: settings.restore_session,
             single_click_open: settings.single_click_open,
             max_statements_per_run: settings.max_statements_per_run,
+            query_max_rows: settings.query_max_rows,
             stop_on_error: settings.stop_on_error,
             run_shortcut: None,
             run_selected_shortcut: None,

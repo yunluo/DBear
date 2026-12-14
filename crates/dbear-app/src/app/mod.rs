@@ -1671,10 +1671,14 @@ enum ContextTarget {
         column: usize,
     },
     /// A node of the bottom resources tree (bookmark / dashboard / folder, by its global id).
-    ResourceNode { id: u64 },
+    ResourceNode {
+        id: u64,
+    },
     /// A `.sql` file (or folder) in the scripts tree, by its forward-slash path relative to
     /// `scripts/`.
-    ResourceScript { path: String },
+    ResourceScript {
+        path: String,
+    },
     /// One of the resources tree's fixed roots (书签 / 看板 / 脚本).
     ResourceRoot {
         root: resources::ResourceRootKind,
@@ -2985,6 +2989,9 @@ pub struct AppView {
     single_click_open: bool,
     /// The most statements one query run may execute, 0 for no limit (Options → General).
     max_statements_per_run: u32,
+    /// The most rows one query-editor result set keeps in memory, 0 for no limit (Options →
+    /// General). Mirrored into the drivers' `dbear_core::query_row_limit` whenever it changes.
+    query_max_rows: u32,
     /// Stop a script at its first failing statement (Options → General).
     stop_on_error: bool,
     /// Each query tab's 信息 text, in a read-only editor (select, Shift+arrows, Ctrl+C), by tab id.
@@ -3143,6 +3150,9 @@ pub struct AppView {
     /// The staged 常规 page statement limit (as typed) and stop-on-error toggle, applied on OK.
     options_max_statements: String,
     options_max_statements_input: Option<Entity<TextInput>>,
+    /// The staged 常规 page query-row limit (as typed), applied on OK.
+    options_query_max_rows: String,
+    options_query_max_rows_input: Option<Entity<TextInput>>,
     options_stop_on_error: bool,
     /// The Options window's right-click menu on a setting: where, and the setting's label.
     options_copy_menu: Option<(Point<Pixels>, String)>,
@@ -3435,10 +3445,10 @@ mod options;
 mod plan;
 mod privilege_manager;
 mod query;
-mod resources;
 mod query_editor;
 mod query_view;
 pub(crate) mod redis_lex;
+mod resources;
 mod routine;
 mod routine_view;
 mod runsql;
@@ -3569,6 +3579,9 @@ fn language_from_system_locale(locale: Option<&str>) -> LanguageSetting {
 /// exists) and persisting it. Later launches keep whatever the user last chose.
 pub(crate) fn load_startup_settings(config: &ConfigStore) -> AppSettings {
     let mut settings = config.load_settings().unwrap_or_default();
+    // The row limit lives in the drivers (see `dbear_core::query_row_limit`), so publish it once
+    // before any connection can run; 选项 re-publishes it whenever the value changes.
+    dbear_core::set_query_row_limit(settings.query_max_rows);
     if !config.settings_path().exists() {
         settings.language = detect_system_language();
         let _ = config.save_settings(&settings);
@@ -4029,6 +4042,7 @@ impl AppView {
             restore_session: settings.restore_session,
             single_click_open: settings.single_click_open,
             max_statements_per_run: settings.max_statements_per_run,
+            query_max_rows: settings.query_max_rows,
             stop_on_error: settings.stop_on_error,
             query_info_editors: std::collections::HashMap::new(),
             batch_error_editors: std::collections::HashMap::new(),
@@ -4187,6 +4201,8 @@ impl AppView {
             backup_sort: DetailSort::default(),
             options_max_statements: settings.max_statements_per_run.to_string(),
             options_max_statements_input: None,
+            options_query_max_rows: settings.query_max_rows.to_string(),
+            options_query_max_rows_input: None,
             options_stop_on_error: settings.stop_on_error,
             options_copy_menu: None,
             options_highlight: None,
@@ -4795,6 +4811,7 @@ impl AppView {
             restore_session: self.restore_session,
             single_click_open: self.single_click_open,
             max_statements_per_run: self.max_statements_per_run,
+            query_max_rows: self.query_max_rows,
             stop_on_error: self.stop_on_error,
         }) {
             // Preferences failing to persist is not worth a modal; note it in the log line only.
@@ -5451,12 +5468,7 @@ impl AppView {
             }
         }
         for form in self.grid_props_header.values() {
-            for input in [
-                &form.name,
-                &form.description,
-                &form.tablespace,
-                &form.owner,
-            ] {
+            for input in [&form.name, &form.description, &form.tablespace, &form.owner] {
                 input.update(cx, |input, cx| input.set_theme(theme, cx));
             }
         }

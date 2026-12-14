@@ -1206,6 +1206,10 @@ pub struct GridState {
     /// so paging/refreshing does not snap them back to the auto-fitted values.
     pub manual_column_widths: bool,
     pub total_rows: Option<u64>,
+    /// Whether the query result behind this grid stopped at the row limit (查询行数上限) with
+    /// more rows behind it. The status line then says so instead of presenting the cap as the
+    /// full total. Always false for table grids, which page instead.
+    pub truncated: bool,
     pub selection: Option<CellSelection>,
     pub edits: BTreeMap<(usize, usize), Option<String>>,
     /// Undo history: each entry restores the prior edit value (or lack thereof) for its cells.

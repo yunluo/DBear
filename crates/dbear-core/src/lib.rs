@@ -41,6 +41,7 @@ pub use model::{
     TriggerDef, UniqueKeyDef, profile_secret_fields, reference_order, set_profile_secret_field,
     strip_odbc_password,
 };
+pub use model::{query_row_limit, set_query_row_limit};
 pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};
 pub use portable::{LogicalType, map_schema, map_table_name};
 pub use properties::{

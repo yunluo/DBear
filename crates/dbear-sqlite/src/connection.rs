@@ -8,6 +8,7 @@ use dbear_core::{
     QueryResult, Result, RowInsert, RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage,
     TableSchema, TableStatus, TriggerDef, UniqueKeyDef, ViewDetails, ViewEdit, ViewInfo,
 };
+use futures_util::TryStreamExt;
 use sqlx::error::DatabaseError;
 use sqlx::sqlite::{SqliteColumn, SqliteRow};
 use sqlx::{
@@ -501,6 +502,7 @@ impl Connection for SqliteConnection {
             rows_affected,
             has_result_set: false,
             last_insert_id,
+            truncated: false,
         }))
     }
 
@@ -1143,6 +1145,7 @@ fn empty_result(statement: String) -> QueryResult {
         rows_affected: 0,
         has_result_set: false,
         last_insert_id: None,
+        truncated: false,
     }
 }
 
@@ -1166,10 +1169,21 @@ fn key_clause(keys: &[(String, Option<String>)]) -> String {
 /// result.
 async fn execute_one(connection: &mut sqlx::SqliteConnection, sql: &str) -> Result<QueryResult> {
     if returns_result_set(sql) {
-        let rows = sqlx::query(AssertSqlSafe(sql.to_string()))
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(map_query_error)?;
+        let limit = dbear_core::query_row_limit();
+        let mut stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *connection);
+        let mut rows: Vec<SqliteRow> = Vec::new();
+        // Past the limit rows are still read (dropping the stream mid-query would leave the
+        // connection's statement cursor inconsistent) but dropped as they arrive, so memory
+        // stays bounded.
+        let mut truncated = false;
+        while let Some(row) = stream.try_next().await.map_err(map_query_error)? {
+            if limit > 0 && rows.len() >= limit as usize {
+                truncated = true;
+            } else {
+                rows.push(row);
+            }
+        }
+        drop(stream);
 
         let columns = match rows.first() {
             Some(first) => columns_from_row(first),
@@ -1192,6 +1206,7 @@ async fn execute_one(connection: &mut sqlx::SqliteConnection, sql: &str) -> Resu
             rows_affected: 0,
             has_result_set: true,
             last_insert_id: None,
+            truncated,
         })
     } else {
         let result = sqlx::query(AssertSqlSafe(sql.to_string()))
@@ -1205,6 +1220,7 @@ async fn execute_one(connection: &mut sqlx::SqliteConnection, sql: &str) -> Resu
             rows_affected: result.rows_affected(),
             has_result_set: false,
             last_insert_id: Some(result.last_insert_rowid() as u64).filter(|id| *id != 0),
+            truncated: false,
         })
     }
 }
