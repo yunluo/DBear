@@ -63,7 +63,7 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 tiberius = { version = "0.13", default-features = false, features = ["tds80", "rustls", "chrono"] }
 # Oracle's official pure-Rust thin driver (no OCI / Instant Client). Locked to an exact version
 # because it is a pre-release whose API is still changing.
-oracledb = { version = "=26.0.0-beta.4", default-features = false }
+oracledb = { version = "=26.0.0-beta.6", default-features = false }
 # Redis: the official redis-rs client. The driver enables only the async, cluster, sentinel and
 # rustls-TLS features it uses, so the tree stays small.
 redis = { version = "1", default-features = false }

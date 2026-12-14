@@ -862,11 +862,11 @@ fn render_temporal_literal(value: &OracleTimestamp, data_type: &str) -> String {
         value.nanoseconds()
     );
     if base.contains("TIME ZONE") {
-        let hour = i16::from(value.tz_hour_offset());
-        let (sign, hour) = if hour < 0 { ('-', -hour) } else { ('+', hour) };
-        let minute = value.tz_minute_offset().unsigned_abs();
+        // The driver normalizes TIMESTAMP WITH TIME ZONE wire values to UTC (the
+        // original offset never reaches `OracleTimestamp`), so the replay literal
+        // spells out the same instant as an explicit +00:00 offset.
         format!(
-            "TO_TIMESTAMP_TZ('{datetime} {sign}{hour:02}:{minute:02}', \
+            "TO_TIMESTAMP_TZ('{datetime} +00:00', \
              'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
         )
     } else {
@@ -1088,10 +1088,10 @@ mod tests {
             render_temporal_literal(&timestamp, "TIMESTAMP(6)"),
             "TO_TIMESTAMP('2025-01-02 03:04:05.123456789', 'YYYY-MM-DD HH24:MI:SS.FF9')"
         );
-        let with_tz = OracleTimestamp::new_timestamp_tz(2025, 1, 2, 3, 4, 5, 0, 8, 30);
+        let with_tz = OracleTimestamp::new_utc_timestamp(2025, 1, 2, 3, 4, 5, 0);
         assert_eq!(
             render_temporal_literal(&with_tz, "TIMESTAMP(6) WITH TIME ZONE"),
-            "TO_TIMESTAMP_TZ('2025-01-02 03:04:05.000000000 +08:30', \
+            "TO_TIMESTAMP_TZ('2025-01-02 03:04:05.000000000 +00:00', \
              'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
         );
     }
