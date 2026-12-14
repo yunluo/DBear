@@ -600,16 +600,20 @@ impl AppView {
     }
 
     /// The 列 page: DBeaver's column grid (列名/#/数据类型/标识/排序规则/非空/默认值/注释).
+    /// The widths here must stay in step with the hand-built cells below (unlike the other
+    /// 属性 pages this one does not go through `props_grid`), or every header lands over the
+    /// wrong cell — the header row must not run out before the body does.
     fn render_props_columns_page(&self, properties: &dbear_core::TableProperties) -> AnyElement {
         let theme = self.theme;
         let columns = [
-            (t!("grid.columns.name").to_string(), 150.0),
-            ("#".to_string(), 30.0),
-            (t!("grid.columns.type").to_string(), 110.0),
-            (t!("grid.props.col_identity").to_string(), 42.0),
-            (t!("grid.props.col_collation").to_string(), 70.0),
-            (t!("grid.props.col_not_null").to_string(), 42.0),
-            (t!("grid.props.col_default").to_string(), 120.0),
+            (t!("grid.columns.name").to_string(), 220.0),
+            ("#".to_string(), 36.0),
+            (t!("grid.columns.type").to_string(), 170.0),
+            (t!("grid.props.col_identity").to_string(), 48.0),
+            (t!("grid.props.col_collation").to_string(), 100.0),
+            (t!("grid.props.col_not_null").to_string(), 48.0),
+            // Wide enough for a full `nextval('…'::regclass)` so the value is not cut short.
+            (t!("grid.props.col_default").to_string(), 280.0),
             (t!("grid.columns.comment").to_string(), 0.0),
         ];
         let mut page = div()
@@ -674,7 +678,7 @@ impl AppView {
                     .child(Self::props_cell(
                         theme,
                         column.default.clone(),
-                        180.0,
+                        280.0,
                         false,
                     ))
                     .child(Self::props_cell(theme, column.comment.clone(), 0.0, true)),
