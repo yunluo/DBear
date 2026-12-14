@@ -347,7 +347,7 @@ impl AppView {
             .map(|index| self.driver_dialect(index))
             .unwrap_or_default();
         let source = sql::view_select_for(&tab.sql, dialect)
-            .unwrap_or_else(|| format!("SELECT * FROM {}", quote_identifier(&view.name)));
+            .unwrap_or_else(|| format!("SELECT * FROM {}", dialect.quote_table_name(&view.name)));
         let explain_sql = format!("EXPLAIN\n{source};");
 
         // Re-running 解释 replaces the previous plan.

@@ -98,7 +98,10 @@ pub(crate) async fn table_properties(
         partition_key: header.partition_key,
         object_id: header.oid.to_string(),
         extra_options: header.extra_options,
-        privilege_types: TABLE_PRIVILEGE_TYPES.iter().map(|name| (*name).to_string()).collect(),
+        privilege_types: TABLE_PRIVILEGE_TYPES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
         columns,
         constraints,
         foreign_keys,
@@ -736,7 +739,13 @@ fn privilege_statements(
         return Vec::new();
     }
     let qualified = crate::helpers::qualify(schema, table);
-    let target = crate::helpers::quote_identifier(grantee);
+    // `PUBLIC` is PostgreSQL's pseudo-role for every user; quoting it would name a literal role
+    // called `PUBLIC` (and normally fail), so it stays unquoted.
+    let target = if grantee == "PUBLIC" {
+        "PUBLIC".to_string()
+    } else {
+        crate::helpers::quote_identifier(grantee)
+    };
     let mut granted = Vec::new();
     let mut revoked = Vec::new();
     for (action, privilege) in actions {
@@ -879,5 +888,14 @@ mod tests {
             ]
         );
         assert!(privilege_statements("public", "orders", "app_role", &[]).is_empty());
+        assert_eq!(
+            privilege_statements(
+                "public",
+                "orders",
+                "PUBLIC",
+                &[(PrivilegeAction::Grant, "SELECT")]
+            ),
+            vec!["GRANT SELECT ON TABLE \"public\".\"orders\" TO PUBLIC"]
+        );
     }
 }

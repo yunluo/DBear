@@ -1147,8 +1147,14 @@ impl AppView {
         let header = vec![
             "-- DBear sync script".to_string(),
             format!("-- mode: {}", sync_mode_label(mode)),
-            format!("-- source: {}", self.sync_scope_label(true)),
-            format!("-- target: {}", self.sync_scope_label(false)),
+            format!(
+                "-- source: {}",
+                dbear_core::split::comment_text(&self.sync_scope_label(true))
+            ),
+            format!(
+                "-- target: {}",
+                dbear_core::split::comment_text(&self.sync_scope_label(false))
+            ),
             format!("-- tables: {}", plans.len()),
         ];
         let source = self.connection_arc(source_index);
@@ -6345,7 +6351,10 @@ fn build_migration_script(header: &[String], entries: &[(String, String)]) -> St
     }
     for (name, body) in entries {
         out.push('\n');
-        out.push_str(&format!("-- table: {name}\n"));
+        out.push_str(&format!(
+            "-- table: {}\n",
+            dbear_core::split::comment_text(name)
+        ));
         out.push_str(body);
         if !body.ends_with('\n') {
             out.push('\n');
@@ -6429,11 +6438,17 @@ async fn render_sync_data_sql(
             {
                 Ok(Ok(page)) => page,
                 Ok(Err(error)) => {
-                    out.push_str(&format!("-- error: {error}\n"));
+                    out.push_str(&format!(
+                        "-- error: {}\n",
+                        dbear_core::split::comment_text(&error.to_string())
+                    ));
                     return out;
                 }
                 Err(error) => {
-                    out.push_str(&format!("-- error: {error}\n"));
+                    out.push_str(&format!(
+                        "-- error: {}\n",
+                        dbear_core::split::comment_text(&error.to_string())
+                    ));
                     return out;
                 }
             };

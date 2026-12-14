@@ -115,6 +115,15 @@ impl SqlDialect {
         }
     }
 
+    /// Quote a possibly schema-qualified name part by part: `public.users` becomes
+    /// `"public"."users"`, not one identifier containing a dot.
+    fn quote_table_name(self, name: &str) -> String {
+        name.split('.')
+            .map(|part| self.quote_identifier(part))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
     /// Render one value as a SQL literal. `column_type` is only consulted by the Oracle dialect,
     /// which wraps a temporal value in `TO_DATE`/`TO_TIMESTAMP` so the script does not depend on
     /// the session's NLS settings.
@@ -835,7 +844,10 @@ impl TextSink {
 }
 
 /// RFC 4180 CSV escaping: quote when the field contains the delimiter, a quote or a line break.
+/// A cell that a spreadsheet would treat as a formula is prefixed with `'` first (see
+/// [`spreadsheet_safe`]).
 fn escape_csv(value: &str, delimiter: char) -> String {
+    let value = spreadsheet_safe(value);
     if value.contains(delimiter)
         || value.contains('"')
         || value.contains('\n')
@@ -844,13 +856,29 @@ fn escape_csv(value: &str, delimiter: char) -> String {
         let escaped = value.replace('"', "\"\"");
         format!("\"{escaped}\"")
     } else {
-        value.to_string()
+        value.into_owned()
+    }
+}
+
+/// Protect a cell from spreadsheet formula execution (CWE-1236): a leading `=`, `+`, `@`, tab or
+/// carriage return — and a `-` that does not start a number — is prefixed with `'`, which Excel
+/// and LibreOffice keep as literal text. Negative numbers stay numeric.
+fn spreadsheet_safe(value: &str) -> std::borrow::Cow<'_, str> {
+    let dangerous = match value.chars().next() {
+        Some('=') | Some('+') | Some('@') | Some('\t') | Some('\r') => true,
+        Some('-') => value.parse::<f64>().is_err(),
+        _ => false,
+    };
+    if dangerous {
+        std::borrow::Cow::Owned(format!("'{value}"))
+    } else {
+        std::borrow::Cow::Borrowed(value)
     }
 }
 
 /// Keep one plain-text record on one line by replacing the delimiter and line breaks with spaces.
 fn escape_plain(value: &str) -> String {
-    value.replace(['\t', '\n', '\r'], " ")
+    spreadsheet_safe(value).replace(['\t', '\n', '\r'], " ")
 }
 
 /// The text representation of a cell for CSV/TXT: `NULL` is an empty field, everything else is its
@@ -885,7 +913,13 @@ impl SqlSink {
         dialect: SqlDialect,
     ) -> Result<Self> {
         let mut out = file_writer(path)?;
-        writeln!(out, "-- Table: {table}")?;
+        // Every generated PostgreSQL literal assumes standard-conforming strings; set it in the
+        // script so replaying it in a session configured with `off` cannot interpret a backslash
+        // in a data value as an escape.
+        if dialect == SqlDialect::Postgres {
+            writeln!(out, "SET standard_conforming_strings = on;")?;
+        }
+        writeln!(out, "-- Table: {}", dbear_core::split::comment_text(table))?;
         Ok(Self {
             out,
             table: table.to_string(),
@@ -926,7 +960,7 @@ impl SqlSink {
         if self.batch.is_empty() {
             return Ok(());
         }
-        let target = self.dialect.quote_identifier(&self.table);
+        let target = self.dialect.quote_table_name(&self.table);
         if self.include_columns && !self.columns.is_empty() {
             let columns = self
                 .columns
@@ -1041,6 +1075,27 @@ mod tests {
         );
         assert_eq!(text.lines().count(), 2);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn csv_neutralizes_spreadsheet_formulas() {
+        assert_eq!(escape_csv("=1+1", ','), "'=1+1");
+        assert_eq!(escape_csv("@SUM(A1)", ','), "'@SUM(A1)");
+        // A plain negative number keeps its numeric form; a formula-like one is neutralized.
+        assert_eq!(escape_csv("-5", ','), "-5");
+        assert_eq!(escape_csv("-cmd|' /C calc'!A0", ','), "'-cmd|' /C calc'!A0");
+    }
+
+    #[test]
+    fn a_qualified_table_name_is_quoted_per_part() {
+        assert_eq!(
+            SqlDialect::Postgres.quote_table_name("public.users"),
+            "\"public\".\"users\""
+        );
+        assert_eq!(
+            SqlDialect::MySql.quote_table_name("app.users"),
+            "`app`.`users`"
+        );
     }
 
     #[test]

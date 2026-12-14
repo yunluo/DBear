@@ -37,25 +37,26 @@ pub(super) enum GenSqlKind {
 /// DBeaver-style statement templates over the table's columns: one column per line, `?` value
 /// placeholders for the write forms, and the primary key (falling back to the first column when
 /// the table declares none) in the WHERE of UPDATE/DELETE. Auto-increment and generated columns
-/// stay out of INSERT/UPDATE, like DBeaver's generated statements.
+/// stay out of INSERT/UPDATE, like DBeaver's generated statements. Table and column names are
+/// quoted in the connection's dialect, so a catalog name containing spaces or statement
+/// punctuation stays an identifier.
 pub(super) fn generate_table_sql(
     kind: GenSqlKind,
     table: &str,
     columns: &[dbear_core::ColumnInfo],
+    dialect: dbear_core::DriverDialect,
 ) -> String {
+    let table = dialect.quote_table_name(table);
+    let column_name = |column: &dbear_core::ColumnInfo| dialect.quote_identifier(&column.name);
     let writable: Vec<&dbear_core::ColumnInfo> = columns
         .iter()
         .filter(|column| !column.auto_increment && !column.generated)
         .collect();
     let key_column = columns.iter().find(|column| column.primary_key);
     let key_name = key_column
-        .map(|column| column.name.clone())
-        .unwrap_or_else(|| {
-            columns
-                .first()
-                .map(|column| column.name.clone())
-                .unwrap_or_default()
-        });
+        .map(column_name)
+        .or_else(|| columns.first().map(column_name))
+        .unwrap_or_default();
     match kind {
         GenSqlKind::Select => {
             let mut sql = String::from("SELECT ");
@@ -63,7 +64,7 @@ pub(super) fn generate_table_sql(
                 if position > 0 {
                     sql.push_str(",\n\t");
                 }
-                sql.push_str(&column.name);
+                sql.push_str(&column_name(column));
             }
             sql.push_str(&format!("\nFROM {table};"));
             sql
@@ -71,7 +72,7 @@ pub(super) fn generate_table_sql(
         GenSqlKind::Insert => {
             let names = writable
                 .iter()
-                .map(|column| column.name.as_str())
+                .map(|column| column_name(column))
                 .collect::<Vec<_>>()
                 .join(",\n\t");
             let marks = vec!["?"; writable.len()].join(",\n\t");
@@ -80,7 +81,7 @@ pub(super) fn generate_table_sql(
         GenSqlKind::Update => {
             let sets = writable
                 .iter()
-                .map(|column| format!("{} = ?", column.name))
+                .map(|column| format!("{} = ?", column_name(column)))
                 .collect::<Vec<_>>()
                 .join(",\n\t");
             format!("UPDATE {table}\nSET {sets}\nWHERE {key_name} = ?;")
@@ -353,6 +354,7 @@ impl AppView {
         let Some(connection) = self.connection_arc(connection_index) else {
             return;
         };
+        let dialect = self.driver_dialect(connection_index);
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let result = if kind == GenSqlKind::Ddl {
@@ -391,7 +393,7 @@ impl AppView {
                     Ok(inner) => inner.map_err(|error| error.to_string()),
                     Err(error) => Err(error.to_string()),
                 };
-                columns.map(|columns| generate_table_sql(kind, &table, &columns))
+                columns.map(|columns| generate_table_sql(kind, &table, &columns, dialect))
             };
             let _ = this.update(cx, |this, cx| {
                 // A failed generation still lands in the editor as a comment, so the failure is

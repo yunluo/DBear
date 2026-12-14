@@ -32,6 +32,15 @@ pub(crate) fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Escape a value for a `LIKE` pattern: `\`, `%` and `_` become literals. The generated SQL
+/// appends `ESCAPE '\'`.
+fn like_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 /// A fully qualified `"schema"."object"` name.
 pub(crate) fn qualify(schema: &str, name: &str) -> String {
     format!("{}.{}", quote_identifier(schema), quote_identifier(name))
@@ -616,28 +625,30 @@ fn condition_piece(
             format!("{column} >= {value}")
         }
         FilterOperator::Contains => {
-            let value = bind_placeholder(values, format!("%{}%", condition.value), "");
-            format!("{column} LIKE {value}")
+            let value =
+                bind_placeholder(values, format!("%{}%", like_escape(&condition.value)), "");
+            format!("{column} LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::NotContains => {
-            let value = bind_placeholder(values, format!("%{}%", condition.value), "");
-            format!("{column} NOT LIKE {value}")
+            let value =
+                bind_placeholder(values, format!("%{}%", like_escape(&condition.value)), "");
+            format!("{column} NOT LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::StartsWith => {
-            let value = bind_placeholder(values, format!("{}%", condition.value), "");
-            format!("{column} LIKE {value}")
+            let value = bind_placeholder(values, format!("{}%", like_escape(&condition.value)), "");
+            format!("{column} LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::NotStartsWith => {
-            let value = bind_placeholder(values, format!("{}%", condition.value), "");
-            format!("{column} NOT LIKE {value}")
+            let value = bind_placeholder(values, format!("{}%", like_escape(&condition.value)), "");
+            format!("{column} NOT LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::EndsWith => {
-            let value = bind_placeholder(values, format!("%{}", condition.value), "");
-            format!("{column} LIKE {value}")
+            let value = bind_placeholder(values, format!("%{}", like_escape(&condition.value)), "");
+            format!("{column} LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::NotEndsWith => {
-            let value = bind_placeholder(values, format!("%{}", condition.value), "");
-            format!("{column} NOT LIKE {value}")
+            let value = bind_placeholder(values, format!("%{}", like_escape(&condition.value)), "");
+            format!("{column} NOT LIKE {value} ESCAPE '\\'")
         }
         // Oracle has no empty string: `''` is stored as `NULL`, so "empty" means "null".
         FilterOperator::IsNull | FilterOperator::IsEmpty => format!("{column} IS NULL"),

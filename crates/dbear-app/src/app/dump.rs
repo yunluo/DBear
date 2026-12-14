@@ -335,15 +335,33 @@ impl AppView {
                 return;
             }
         };
-        let mut header =
-            format!("-- DBear SQL dump\n-- Server: {connection_name}\n-- Database: {database}\n");
+        // Every name goes through `comment_text`: PostgreSQL and SQLite quoted identifiers may
+        // contain line breaks, which would otherwise end the `--` comment and turn the rest of
+        // the name into an executable statement.
+        let mut header = format!(
+            "-- DBear SQL dump\n-- Server: {}\n-- Database: {}\n",
+            dbear_core::split::comment_text(&connection_name),
+            dbear_core::split::comment_text(&database)
+        );
         if let Some(schema) = &schema {
-            header.push_str(&format!("-- Schema: {schema}\n"));
+            header.push_str(&format!(
+                "-- Schema: {}\n",
+                dbear_core::split::comment_text(schema)
+            ));
         }
         if let Some((_, name)) = &object {
-            header.push_str(&format!("-- Object: {name}\n"));
+            header.push_str(&format!(
+                "-- Object: {}\n",
+                dbear_core::split::comment_text(name)
+            ));
         }
         header.push_str(&format!("-- Date: {}\n\n", now_timestamp()));
+        // Every generated PostgreSQL literal assumes standard-conforming strings; the script sets
+        // it so replaying it in a session configured with `off` cannot turn a backslash in a data
+        // value into an escape.
+        if dialect == dbear_core::DriverDialect::Postgres {
+            header.push_str("SET standard_conforming_strings = on;\n\n");
+        }
         // The script can load table data in any order and replace existing objects, so
         // foreign-key enforcement is switched off for its duration and back on at the end.
         if let Some(sql) = dialect.session_foreign_keys_sql(false) {

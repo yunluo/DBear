@@ -153,12 +153,14 @@ fn quote_password(password: &str) -> String {
     format!("\"{}\"", password.replace('"', "\"\""))
 }
 
-/// `QUOTA <size> ON <tablespace>`, or `None` when either part is missing. The size is passed
-/// through as typed (`UNLIMITED`, `100M`, ...), which Oracle parses.
+/// `QUOTA <size> ON <tablespace>`, or `None` when either part is missing or the size is not one
+/// Oracle accepts. The size is `UNLIMITED` or an integer with an optional K/M/G/T/P/E suffix;
+/// anything else (a semicolon, a comment, extra tokens) is rejected instead of being concatenated
+/// into the DDL.
 fn quota_clause(tablespace: &str, quota: &str) -> Option<String> {
     let tablespace = tablespace.trim();
     let quota = quota.trim();
-    if tablespace.is_empty() || quota.is_empty() {
+    if tablespace.is_empty() || quota.is_empty() || !valid_quota(quota) {
         return None;
     }
     Some(format!(
@@ -166,6 +168,24 @@ fn quota_clause(tablespace: &str, quota: &str) -> Option<String> {
         quota,
         quote_identifier(tablespace)
     ))
+}
+
+/// Whether `quota` is `UNLIMITED` or a size clause (`100`, `100M`, `2G`, ...), the only forms
+/// Oracle accepts in `QUOTA … ON …`.
+fn valid_quota(quota: &str) -> bool {
+    if quota.eq_ignore_ascii_case("UNLIMITED") {
+        return true;
+    }
+    let mut body = quota;
+    if let Some(last) = quota.chars().last()
+        && last.is_ascii_alphabetic()
+    {
+        if !matches!(last.to_ascii_uppercase(), 'K' | 'M' | 'G' | 'T' | 'P' | 'E') {
+            return false;
+        }
+        body = &quota[..quota.len() - 1];
+    }
+    !body.is_empty() && body.chars().all(|character| character.is_ascii_digit())
 }
 
 /// A user account read from `dba_users` (or `all_users`, which lacks the status columns).
@@ -781,6 +801,14 @@ pub(crate) fn edit_sql(edit: &UserEdit) -> String {
 }
 
 pub(crate) async fn save_user(connection: &OracleConnection, edit: &UserEdit) -> Result<()> {
+    // A quota that is not a size clause never reaches `edit_groups` (which skips it); reject it
+    // here instead of saving the rest and silently dropping it.
+    let quota = edit.account.tablespace_quota.trim();
+    if !quota.is_empty() && !valid_quota(quota) {
+        return Err(Error::Query(format!(
+            "invalid tablespace quota \"{quota}\": use UNLIMITED or a size such as 100M"
+        )));
+    }
     let groups = edit_groups(edit);
     connection
         .with_conn(move |raw| {
@@ -1001,6 +1029,23 @@ mod tests {
         assert!(catalog.is_object(&PrivilegeId::new("SELECT")));
         assert!(!catalog.is_object(&PrivilegeId::new("CREATE SESSION")));
         assert!(catalog.is_server(&PrivilegeId::new("CREATE USER")));
+    }
+
+    #[test]
+    fn only_a_plain_quota_reaches_the_statement() {
+        assert_eq!(
+            quota_clause("USERS", "UNLIMITED").as_deref(),
+            Some("QUOTA UNLIMITED ON \"USERS\"")
+        );
+        assert_eq!(
+            quota_clause("USERS", "100M").as_deref(),
+            Some("QUOTA 100M ON \"USERS\"")
+        );
+        // Anything that could close the value and add a statement is rejected.
+        assert_eq!(quota_clause("USERS", "100M; GRANT DBA TO x"), None);
+        assert_eq!(quota_clause("USERS", "1 -- comment"), None);
+        assert_eq!(quota_clause("USERS", "100 M"), None);
+        assert_eq!(quota_clause("USERS", "100X"), None);
     }
 
     #[test]

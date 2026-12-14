@@ -33,6 +33,15 @@ pub(crate) fn qualify(schema: &str, name: &str) -> String {
     format!("{}.{}", quote_identifier(schema), quote_identifier(name))
 }
 
+/// Escape a value for a `LIKE` pattern: `\`, `%` and `_` become literals. The generated SQL
+/// appends `ESCAPE '\'` (see [`like_escape`]'s call sites).
+fn like_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 /// The positional placeholder for the `index`-th bound parameter (1-based).
 pub(crate) fn placeholder(index: usize) -> String {
     format!("${index}")
@@ -98,12 +107,16 @@ pub(crate) fn returns_result_set(sql: &str) -> bool {
 }
 
 /// Split a SQL script into top-level statements on semicolons, respecting string literals,
-/// quoted identifiers, dollar-quoted strings (`$$...$$`, `$tag$...$tag$`) and comments.
+/// quoted identifiers, dollar-quoted strings (`$$...$$`, `$tag$...$tag$`), comments, escape
+/// strings (`E'...'`, where a backslash escapes the next character) and SQL-standard function
+/// bodies (`BEGIN ATOMIC ... END`, whose statements are separated by semicolons that do not end
+/// the function).
 ///
 /// `BEGIN; INSERT ...; COMMIT;` is split into three statements: a bare `BEGIN` opens a
 /// transaction, not a PL/pgSQL block (those live inside dollar quotes and are covered by the
-/// dollar-quote rule). If a string, identifier or dollar quote is left unterminated the whole
-/// script is returned as one statement.
+/// dollar-quote rule). A `BEGIN ATOMIC` body, however, is kept whole: splitting it would replay
+/// its statements outside the function. If a string, identifier or dollar quote is left
+/// unterminated the whole script is returned as one statement.
 ///
 /// This is only used to pair result sets with their statement text and to prepare zero-row
 /// result sets; execution still hands the whole script to the server.
@@ -113,13 +126,24 @@ pub(crate) fn split_statements(sql: &str) -> Vec<String> {
     let mut start = 0usize;
     let mut i = 0usize;
     let mut balanced = true;
+    // The word before the current one, used to recognize `BEGIN ATOMIC`.
+    let mut previous_word: Option<String> = None;
+    // The first significant word of the current statement (`CREATE` for a function body).
+    let mut first_word: Option<String> = None;
+    // `Some(depth)` while inside a `BEGIN ATOMIC … END` body: `CASE` nests, `END` closes.
+    let mut atomic_depth: Option<usize> = None;
 
     while i < bytes.len() {
         match bytes[i] {
             quote @ (b'\'' | b'"') => {
+                let escaped = quote == b'\'' && is_escape_string(bytes, i);
                 i += 1;
                 let mut closed = false;
                 while i < bytes.len() {
+                    if escaped && bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
                     if bytes[i] == quote {
                         if i + 1 < bytes.len() && bytes[i + 1] == quote {
                             i += 2;
@@ -184,13 +208,51 @@ pub(crate) fn split_statements(sql: &str) -> Vec<String> {
                     i += 1;
                 }
             }
-            b';' => {
+            b';' if atomic_depth.is_none() => {
                 let fragment = sql[start..i].trim();
                 if has_sql_content(fragment) {
                     statements.push(fragment.to_string());
                 }
                 i += 1;
                 start = i;
+                previous_word = None;
+                first_word = None;
+            }
+            byte if byte.is_ascii_alphabetic() => {
+                let word_start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = sql[word_start..i].to_ascii_uppercase();
+                match atomic_depth {
+                    Some(depth) => match word.as_str() {
+                        "CASE" => atomic_depth = Some(depth + 1),
+                        "END" => {
+                            atomic_depth = if depth == 1 { None } else { Some(depth - 1) };
+                            if atomic_depth.is_none() {
+                                previous_word = None;
+                                first_word = None;
+                            }
+                        }
+                        _ => {}
+                    },
+                    None => {
+                        // A `BEGIN ATOMIC` body only exists in a CREATE FUNCTION/PROCEDURE; the
+                        // CREATE guard keeps `SELECT begin, atomic` from being mistaken for one.
+                        if word == "ATOMIC"
+                            && previous_word.as_deref() == Some("BEGIN")
+                            && first_word.as_deref() == Some("CREATE")
+                        {
+                            atomic_depth = Some(1);
+                            previous_word = None;
+                        } else {
+                            if first_word.is_none() {
+                                first_word = Some(word.clone());
+                            }
+                            previous_word = Some(word);
+                        }
+                    }
+                }
             }
             _ => i += 1,
         }
@@ -229,6 +291,14 @@ fn dollar_quote_at(bytes: &[u8], index: usize) -> Option<(String, usize)> {
     } else {
         None
     }
+}
+
+/// Whether the single quote at `index` opens an `E'...'` escape string: the `E` is immediately
+/// before it and is not the tail of a longer identifier.
+fn is_escape_string(bytes: &[u8], index: usize) -> bool {
+    index > 0
+        && matches!(bytes[index - 1], b'E' | b'e')
+        && (index < 2 || !(bytes[index - 2].is_ascii_alphanumeric() || bytes[index - 2] == b'_'))
 }
 
 /// Whether a SQL fragment contains anything besides whitespace and comments.
@@ -446,28 +516,34 @@ fn condition_piece(
             format!("{column} >= {value}")
         }
         FilterOperator::Contains => {
-            let value = cast_placeholder(values, format!("%{}%", condition.value), None);
-            format!("{text_column} LIKE {value}")
+            let value =
+                cast_placeholder(values, format!("%{}%", like_escape(&condition.value)), None);
+            format!("{text_column} LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::NotContains => {
-            let value = cast_placeholder(values, format!("%{}%", condition.value), None);
-            format!("{text_column} NOT LIKE {value}")
+            let value =
+                cast_placeholder(values, format!("%{}%", like_escape(&condition.value)), None);
+            format!("{text_column} NOT LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::StartsWith => {
-            let value = cast_placeholder(values, format!("{}%", condition.value), None);
-            format!("{text_column} LIKE {value}")
+            let value =
+                cast_placeholder(values, format!("{}%", like_escape(&condition.value)), None);
+            format!("{text_column} LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::NotStartsWith => {
-            let value = cast_placeholder(values, format!("{}%", condition.value), None);
-            format!("{text_column} NOT LIKE {value}")
+            let value =
+                cast_placeholder(values, format!("{}%", like_escape(&condition.value)), None);
+            format!("{text_column} NOT LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::EndsWith => {
-            let value = cast_placeholder(values, format!("%{}", condition.value), None);
-            format!("{text_column} LIKE {value}")
+            let value =
+                cast_placeholder(values, format!("%{}", like_escape(&condition.value)), None);
+            format!("{text_column} LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::NotEndsWith => {
-            let value = cast_placeholder(values, format!("%{}", condition.value), None);
-            format!("{text_column} NOT LIKE {value}")
+            let value =
+                cast_placeholder(values, format!("%{}", like_escape(&condition.value)), None);
+            format!("{text_column} NOT LIKE {value} ESCAPE '\\'")
         }
         FilterOperator::IsNull => format!("{column} IS NULL"),
         FilterOperator::IsNotNull => format!("{column} IS NOT NULL"),
@@ -697,6 +773,31 @@ mod tests {
         );
         let tagged = "DO $tag$ BEGIN; PERFORM 1; END; $tag$";
         assert_eq!(split_statements(tagged), vec![tagged]);
+    }
+
+    #[test]
+    fn keeps_a_begin_atomic_function_body_together() {
+        let script = "CREATE FUNCTION f() RETURNS int LANGUAGE SQL BEGIN ATOMIC \
+                      SELECT 1; DELETE FROM t; RETURN 2; END; SELECT 3;";
+        assert_eq!(
+            split_statements(script),
+            vec![
+                "CREATE FUNCTION f() RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT 1; \
+                 DELETE FROM t; RETURN 2; END",
+                "SELECT 3",
+            ]
+        );
+        let with_case = "CREATE FUNCTION f() RETURNS int LANGUAGE SQL BEGIN ATOMIC \
+                         SELECT CASE WHEN x THEN 1 ELSE 2 END; END;";
+        assert_eq!(split_statements(with_case).len(), 1);
+    }
+
+    #[test]
+    fn splits_escape_strings_on_their_escaped_quotes() {
+        assert_eq!(
+            split_statements(r"SELECT E'it\'s; ok'; SELECT 2"),
+            vec![r"SELECT E'it\'s; ok'", "SELECT 2"]
+        );
     }
 
     #[test]

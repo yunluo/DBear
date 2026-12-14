@@ -1019,7 +1019,7 @@ impl Connection for SqliteConnection {
                         // generate yet.
                         statements.push(format!(
                             "-- SQLite cannot alter column {} in place; rebuild the table to change it",
-                            quote_identifier(&column.name)
+                            dbear_core::split::comment_text(&quote_identifier(&column.name))
                         ));
                     }
                 }
@@ -1278,16 +1278,24 @@ fn returns_result_set(sql: &str) -> bool {
 }
 
 /// Split a SQL script into statements on top-level semicolons, respecting string literals, quoted
-/// identifiers and comments. Comment-only and empty fragments are dropped.
+/// identifiers, comments and the `BEGIN … END` body of a `CREATE TRIGGER` (whose statements are
+/// separated by semicolons that do not end the trigger). Comment-only and empty fragments are
+/// dropped.
 ///
-/// SQLite is executed client-side one statement at a time, so scripts must be split here. A
-/// `CREATE TRIGGER ... BEGIN ...; ... END` body contains semicolons the splitter cannot see; run
-/// such a trigger through its own statement (e.g. the backup restore path), which passes it whole.
+/// SQLite is executed client-side one statement at a time, so scripts must be split here. A trigger
+/// body is kept whole: splitting it would replay its `DELETE`/`INSERT` statements outside the
+/// trigger, and the "run SQL file" path continues after an error.
 fn split_statements(sql: &str) -> Vec<String> {
     let bytes = sql.as_bytes();
     let mut statements = Vec::new();
     let mut start = 0usize;
     let mut i = 0usize;
+    // The significant words of the current statement, used to recognize
+    // `CREATE [TEMP|TEMPORARY] TRIGGER`.
+    let mut words: Vec<String> = Vec::new();
+    // `Some(depth)` while inside a trigger body: `BEGIN` opens it, `CASE` nests, `END` closes.
+    let mut trigger_depth: Option<usize> = None;
+
     while i < bytes.len() {
         match bytes[i] {
             quote @ (b'\'' | b'"' | b'`') => {
@@ -1326,13 +1334,37 @@ fn split_statements(sql: &str) -> Vec<String> {
                 }
                 i = (i + 2).min(bytes.len());
             }
-            b';' => {
+            b';' if trigger_depth.is_none() => {
                 let fragment = sql[start..i].trim();
                 if has_sql_content(fragment) {
                     statements.push(fragment.to_string());
                 }
                 i += 1;
                 start = i;
+                words.clear();
+            }
+            byte if byte.is_ascii_alphabetic() => {
+                let word_start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = sql[word_start..i].to_ascii_uppercase();
+                match trigger_depth {
+                    Some(depth) => match word.as_str() {
+                        "BEGIN" | "CASE" => trigger_depth = Some(depth + 1),
+                        "END" => {
+                            trigger_depth = if depth == 1 { None } else { Some(depth - 1) };
+                        }
+                        _ => {}
+                    },
+                    None => {
+                        if word == "BEGIN" && is_trigger_prefix(&words) {
+                            trigger_depth = Some(1);
+                        } else if words.len() < 4 {
+                            words.push(word);
+                        }
+                    }
+                }
             }
             _ => i += 1,
         }
@@ -1342,6 +1374,13 @@ fn split_statements(sql: &str) -> Vec<String> {
         statements.push(fragment.to_string());
     }
     statements
+}
+
+/// Whether the words seen so far start a trigger definition: `CREATE`, an optional
+/// `TEMP`/`TEMPORARY`, then `TRIGGER`.
+fn is_trigger_prefix(words: &[String]) -> bool {
+    words.first().is_some_and(|word| word == "CREATE")
+        && words.iter().take(3).any(|word| word == "TRIGGER")
 }
 
 /// Whether a SQL fragment contains anything besides whitespace and comments.
@@ -1472,6 +1511,15 @@ fn quote_literal(value: &str) -> String {
     out
 }
 
+/// Escape a value for a `LIKE` pattern: `\`, `%` and `_` become literals. The generated SQL
+/// appends `ESCAPE '\'`.
+fn like_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 fn render_literal(value: &CellValue) -> String {
     match value {
         CellValue::Null => "NULL".to_string(),
@@ -1593,28 +1641,28 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
             format!("{column} >= ?")
         }
         FilterOperator::Contains => {
-            binds.push(format!("%{}%", condition.value));
-            format!("{column} LIKE ?")
+            binds.push(format!("%{}%", like_escape(&condition.value)));
+            format!("{column} LIKE ? ESCAPE '\\'")
         }
         FilterOperator::NotContains => {
-            binds.push(format!("%{}%", condition.value));
-            format!("{column} NOT LIKE ?")
+            binds.push(format!("%{}%", like_escape(&condition.value)));
+            format!("{column} NOT LIKE ? ESCAPE '\\'")
         }
         FilterOperator::StartsWith => {
-            binds.push(format!("{}%", condition.value));
-            format!("{column} LIKE ?")
+            binds.push(format!("{}%", like_escape(&condition.value)));
+            format!("{column} LIKE ? ESCAPE '\\'")
         }
         FilterOperator::NotStartsWith => {
-            binds.push(format!("{}%", condition.value));
-            format!("{column} NOT LIKE ?")
+            binds.push(format!("{}%", like_escape(&condition.value)));
+            format!("{column} NOT LIKE ? ESCAPE '\\'")
         }
         FilterOperator::EndsWith => {
-            binds.push(format!("%{}", condition.value));
-            format!("{column} LIKE ?")
+            binds.push(format!("%{}", like_escape(&condition.value)));
+            format!("{column} LIKE ? ESCAPE '\\'")
         }
         FilterOperator::NotEndsWith => {
-            binds.push(format!("%{}", condition.value));
-            format!("{column} NOT LIKE ?")
+            binds.push(format!("%{}", like_escape(&condition.value)));
+            format!("{column} NOT LIKE ? ESCAPE '\\'")
         }
         FilterOperator::IsNull => format!("{column} IS NULL"),
         FilterOperator::IsNotNull => format!("{column} IS NOT NULL"),
@@ -2404,6 +2452,45 @@ mod tests {
         assert_eq!(
             split_statements("SELECT 'it''s'; SELECT \"x;y\""),
             vec!["SELECT 'it''s'", "SELECT \"x;y\""]
+        );
+    }
+
+    #[test]
+    fn a_trigger_body_stays_one_statement() {
+        let statements = split_statements(
+            "CREATE TRIGGER t AFTER INSERT ON x BEGIN \
+             DELETE FROM y; INSERT INTO z VALUES (';'); END; SELECT 1;",
+        );
+        assert_eq!(statements.len(), 2);
+        assert!(statements[0].starts_with("CREATE TRIGGER"));
+        assert!(statements[0].ends_with("END"));
+        assert_eq!(statements[1], "SELECT 1");
+    }
+
+    #[test]
+    fn a_case_inside_a_trigger_body_does_not_end_it() {
+        let statements = split_statements(
+            "CREATE TRIGGER t AFTER UPDATE ON x BEGIN \
+             UPDATE x SET a = CASE WHEN b THEN 1 ELSE 2 END; END;",
+        );
+        assert_eq!(statements.len(), 1);
+        assert!(statements[0].contains("CASE WHEN b THEN 1 ELSE 2 END"));
+    }
+
+    #[test]
+    fn a_temporary_trigger_body_stays_one_statement() {
+        let statements = split_statements(
+            "CREATE TEMP TRIGGER t BEFORE DELETE ON x BEGIN \
+             DELETE FROM y; END;",
+        );
+        assert_eq!(statements.len(), 1);
+    }
+
+    #[test]
+    fn begin_transaction_is_still_split() {
+        assert_eq!(
+            split_statements("BEGIN; SELECT 1; COMMIT;"),
+            vec!["BEGIN", "SELECT 1", "COMMIT"]
         );
     }
 }

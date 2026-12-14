@@ -17,6 +17,24 @@
 //! to their syntax (MySQL, SQLite) override `Connection::split_statements` instead. Keeping the
 //! default depth-free means a `BEGIN;` transaction is never mistaken for the start of a block.
 
+/// Fold text that is embedded in a `--` SQL comment onto one line.
+///
+/// Line breaks and other control characters become spaces, so a catalog name such as
+/// `x\nDROP TABLE t` can never end the comment and turn its tail into a statement when the
+/// generated script is replayed.
+pub fn comment_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
 /// Split `sql` into its individual statements, each trimmed and free of empty/comment-only
 /// fragments.
 pub fn split_statements(sql: &str) -> Vec<String> {
@@ -205,7 +223,14 @@ fn has_sql_content(fragment: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::split_statements;
+    use super::{comment_text, split_statements};
+
+    #[test]
+    fn comment_text_stays_on_one_line() {
+        assert_eq!(comment_text("users"), "users");
+        assert_eq!(comment_text("x\nDROP TABLE t"), "x DROP TABLE t");
+        assert_eq!(comment_text("a\r\nb\tc"), "a  b c");
+    }
 
     #[test]
     fn splits_plain_statements() {
