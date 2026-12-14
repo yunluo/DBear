@@ -3414,6 +3414,7 @@ pub struct AppView {
 }
 
 mod backup;
+mod catalog;
 mod collection;
 mod connection_form;
 mod database;
@@ -3451,7 +3452,6 @@ mod objects;
 mod options;
 mod plan;
 mod privilege_manager;
-mod catalog;
 mod query;
 mod query_editor;
 mod query_view;

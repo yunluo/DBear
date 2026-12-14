@@ -32,7 +32,7 @@ impl CatalogView {
         }
     }
 
-    fn icon(self) -> &'static str {
+    pub(super) fn icon(self) -> &'static str {
         match self {
             CatalogView::Sessions => "icons/monitor.svg",
             CatalogView::Locks => "icons/lock.svg",
@@ -40,7 +40,16 @@ impl CatalogView {
         }
     }
 
-    fn from_id(id: &str) -> Option<Self> {
+    /// The label the tree row shows. The per-database 系统信息 leaf and the connection-level
+    /// 系统信息 folder share the same label, as in DBeaver.
+    pub(super) fn tree_label_key(self) -> &'static str {
+        match self {
+            CatalogView::List(CatalogKind::DatabaseInfo) => "catalog.folder.system",
+            view => view.label_key(),
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Option<Self> {
         match id {
             "sessions" => return Some(CatalogView::Sessions),
             "locks" => return Some(CatalogView::Locks),
@@ -255,10 +264,9 @@ impl AppView {
             let result = runtime
                 .spawn(async move {
                     match view {
-                        CatalogView::Sessions => connection
-                            .list_sessions()
-                            .await
-                            .map(CatalogData::Sessions),
+                        CatalogView::Sessions => {
+                            connection.list_sessions().await.map(CatalogData::Sessions)
+                        }
                         CatalogView::Locks => connection.list_locks().await.map(CatalogData::Locks),
                         CatalogView::List(kind) => connection
                             .list_catalog(task_database.as_deref(), kind)
@@ -291,7 +299,12 @@ impl AppView {
 
     /// Queue the confirm dialog for a session action; the actual signal runs from the confirm
     /// execution (see `DeleteConfirm::BackendAction`).
-    pub(super) fn request_backend_action(&mut self, pid: u64, cancel: bool, cx: &mut Context<'_, Self>) {
+    pub(super) fn request_backend_action(
+        &mut self,
+        pid: u64,
+        cancel: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.delete_confirm = Some(DeleteConfirm::BackendAction { pid, cancel });
         cx.notify();
     }
@@ -332,9 +345,7 @@ impl AppView {
                         app.toast(ToastKind::Success, t!(key).to_string(), cx);
                     }
                     Ok(Err(error)) => app.toast(ToastKind::Error, error.to_string(), cx),
-                    Err(error) => {
-                        app.toast(ToastKind::Error, Error::other(error).to_string(), cx)
-                    }
+                    Err(error) => app.toast(ToastKind::Error, Error::other(error).to_string(), cx),
                 }
                 app.refresh_catalog_page(cx);
             });
@@ -351,7 +362,8 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         let id = format!("catalog-{connection}-{database}-roles");
-        self.tree_pane.update(cx, |tree, cx| tree.select_row(&id, cx));
+        self.tree_pane
+            .update(cx, |tree, cx| tree.select_row(&id, cx));
         self.select_main_tab(MainTab::Users, cx);
         self.active_grid = None;
         self.active_query = None;
@@ -376,22 +388,13 @@ impl AppView {
             .get(page.connection)
             .map(|node| node.profile.name.clone())
             .unwrap_or_default();
-        let title = match page.view {
-            CatalogView::List(CatalogKind::DatabaseInfo) => t!(
-                "catalog.kind.database_info",
-                database = page.database.clone().unwrap_or_default()
-            )
-            .to_string(),
-            view => t!(view.label_key()).to_string(),
-        };
+        let title = t!(page.view.tree_label_key()).to_string();
 
         let body: AnyElement = match &page.data {
-            Loadable::Idle | Loadable::Loading => tree_message(
-                t!("common.loading").to_string(),
-                8.0,
-                theme.text_muted,
-            )
-            .into_any_element(),
+            Loadable::Idle | Loadable::Loading => {
+                tree_message(t!("common.loading").to_string(), 8.0, theme.text_muted)
+                    .into_any_element()
+            }
             Loadable::Failed(error) => {
                 tree_message(error.clone(), 8.0, theme.danger).into_any_element()
             }
@@ -444,11 +447,7 @@ impl AppView {
                             .items_center()
                             .gap_1()
                             .child(tree_img(page.view.icon()))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(title.clone()),
-                            ),
+                            .child(div().font_weight(FontWeight::MEDIUM).child(title.clone())),
                     )
                     .child(
                         div()
@@ -458,7 +457,10 @@ impl AppView {
                             .text_size(px(11.5))
                             .text_color(rgb(theme.text_muted))
                             .child(if page.database.is_some() {
-                                format!("{connection_name} ▸ {}", page.database.clone().unwrap_or_default())
+                                format!(
+                                    "{connection_name} ▸ {}",
+                                    page.database.clone().unwrap_or_default()
+                                )
                             } else {
                                 connection_name.clone()
                             }),
@@ -743,24 +745,19 @@ impl AppView {
             );
             let pid = lock.pid;
             let weak = cx.weak_entity();
-            row = row.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .px_2()
-                    .child(ui::popup_button(
-                        SharedString::from(format!("lock-kill-{pid}")),
-                        t!("catalog.action.terminate").to_string(),
-                        false,
-                        theme,
-                        move |_event, _window, app| {
-                            let _ = weak.update(app, |this, cx| {
-                                this.request_backend_action(pid, false, cx);
-                            });
-                        },
-                    )),
-            );
+            row = row.child(div().flex().flex_none().items_center().px_2().child(
+                ui::popup_button(
+                    SharedString::from(format!("lock-kill-{pid}")),
+                    t!("catalog.action.terminate").to_string(),
+                    false,
+                    theme,
+                    move |_event, _window, app| {
+                        let _ = weak.update(app, |this, cx| {
+                            this.request_backend_action(pid, false, cx);
+                        });
+                    },
+                ),
+            ));
             page = page.child(row);
         }
         page.into_any_element()

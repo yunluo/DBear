@@ -1,3 +1,4 @@
+use super::catalog::CatalogView;
 use super::*;
 use gpui::HitboxBehavior;
 use gpui_kit::component::Sizable;
@@ -34,6 +35,9 @@ struct TreeConnection {
     /// Whether the engine is a document store (MongoDB): collections have no SQL views, so the
     /// Views category is hidden even though the driver lists collection views as tables.
     supports_documents: bool,
+    /// Whether the engine exposes the 管理/系统信息 catalog tree (PostgreSQL): the connection
+    /// gains the 数据库/管理/系统信息 folder layers and each database gains its catalog leaves.
+    supports_catalog: bool,
     status: TreeStatus,
     expanded: bool,
     /// The connection's environment colour, tinting this connection's whole subtree (参考 Navicat).
@@ -503,6 +507,9 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 supports_backups: app.driver_supports_backup(index),
                 supports_key_value: key_value,
                 supports_documents: app.driver_supports(index, DriverCapability::Documents),
+                supports_catalog: descriptor
+                    .as_ref()
+                    .is_some_and(|descriptor| descriptor.id.as_str() == "postgresql"),
                 status,
                 expanded: if searching {
                     connection_matches
@@ -944,6 +951,131 @@ impl TreePane {
         cx.notify();
     }
 
+    /// One folder row of the catalog tree (数据库/模式/管理/系统信息) with its children when
+    /// expanded. `force_open` keeps the folder open while the tree search is active (its
+    /// children remain reachable during a search).
+    fn render_catalog_folder(
+        &self,
+        folder_id: &str,
+        label_key: &'static str,
+        icon: &'static str,
+        force_open: bool,
+        children: Div,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let open = force_open
+            || self
+                .app
+                .upgrade()
+                .is_some_and(|app| app.read(cx).tree_folder_open(folder_id));
+        let selected = self.selected.as_deref() == Some(folder_id);
+        let click_id = folder_id.to_string();
+        let route_id = folder_id.to_string();
+        let row = div()
+            .id(SharedString::from(folder_id.to_string()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(22.0))
+            .pl(px(18.0))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(selected, |style| {
+                style
+                    .bg(rgb(theme.tree_active_bg))
+                    .text_color(rgb(theme.tree_active_text))
+            })
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.commit_pending_rename(cx);
+                this.selected_table = None;
+                window.focus(&this.focus, cx);
+                this.selected = Some(click_id.clone());
+                this.activate_tree_id(&route_id.clone(), cx);
+                cx.notify();
+            }))
+            .child(tree_chevron(open, theme.chevron))
+            .child(tree_img(icon))
+            .child(t!(label_key).to_string());
+        let branch_id = folder_id.to_string();
+        let nav = self.nav_row(
+            row,
+            NavRow::new(folder_id.to_string(), t!(label_key).to_string()).branch(
+                open,
+                Rc::new(move |this, _window, cx| this.activate_tree_id(&branch_id, cx)),
+            ),
+        );
+        let sub = if open {
+            self.nested(|| children)
+        } else {
+            div().flex().flex_col().w_full()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(nav)
+            .child(sub)
+            .into_any_element()
+    }
+
+    /// One leaf row of the catalog tree (a 管理/系统信息 view). The click routes through
+    /// [`Self::activate_tree_id`], whose `catalog-` branch opens the matching page.
+    fn render_catalog_leaf(
+        &self,
+        row_id: &str,
+        label_key: &'static str,
+        icon: &'static str,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let selected = self.selected.as_deref() == Some(row_id);
+        let click_id = row_id.to_string();
+        let route_id = row_id.to_string();
+        let row = div()
+            .id(SharedString::from(row_id.to_string()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(22.0))
+            .pl(px(36.0))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(selected, |style| {
+                style
+                    .bg(rgb(theme.tree_active_bg))
+                    .text_color(rgb(theme.tree_active_text))
+            })
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.commit_pending_rename(cx);
+                this.selected_table = None;
+                window.focus(&this.focus, cx);
+                this.selected = Some(click_id.clone());
+                this.activate_tree_id(&route_id.clone(), cx);
+                cx.notify();
+            }))
+            .child(chevron_spacer())
+            .child(tree_img(icon))
+            .child(t!(label_key).to_string());
+        self.nav_row(
+            row,
+            NavRow::new(row_id.to_string(), t!(label_key).to_string()),
+        )
+        .into_any_element()
+    }
+
     /// Select row `index` from the keyboard: highlight it, keep the multi-selection in step and
     /// scroll it into view.
     fn nav_select(&mut self, index: usize, cx: &mut Context<'_, Self>) {
@@ -1338,6 +1470,48 @@ impl TreePane {
                     app.open_database(connection_index, database_index, cx)
                 });
             }
+        } else if id.starts_with("dbfolder-")
+            || id.starts_with("schemafolder-")
+            || id.starts_with("admin-")
+            || id.starts_with("sysinfo-")
+        {
+            // A catalog folder row: activating it toggles its expansion.
+            app.update(cx, |app, cx| app.toggle_tree_folder(id, cx));
+        } else if let Some(rest) = id.strip_prefix("catalog-") {
+            // `catalog-{conn}-c-{view}` is a connection-level view (管理/系统信息 leaves);
+            // `catalog-{conn}-{db}-{view}` scopes a per-database listing, and `roles` opens the
+            // existing 用户 management page bound to that connection.
+            let mut parts = rest.splitn(3, '-');
+            let connection_index = parts.next().and_then(|value| value.parse::<usize>().ok());
+            let Some(connection_index) = connection_index else {
+                cx.notify();
+                return;
+            };
+            let scope = parts.next().unwrap_or_default();
+            let tail = parts.next().unwrap_or_default();
+            app.update(cx, |app, cx| {
+                if scope == "c" {
+                    if let Some(view) = CatalogView::from_id(tail) {
+                        app.open_catalog_view(connection_index, None, view, cx);
+                    }
+                } else if let Ok(database_index) = scope.parse::<usize>() {
+                    if tail == "roles" {
+                        app.open_catalog_roles(connection_index, database_index, cx);
+                    } else if let Some(view) = CatalogView::from_id(tail) {
+                        let database = match app
+                            .connections
+                            .get(connection_index)
+                            .map(|node| &node.databases)
+                        {
+                            Some(Loadable::Loaded(databases)) => databases
+                                .get(database_index)
+                                .map(|database| database.name.clone()),
+                            _ => None,
+                        };
+                        app.open_catalog_view(connection_index, database, view, cx);
+                    }
+                }
+            });
         }
         cx.notify();
     }
@@ -1580,16 +1754,23 @@ impl TreePane {
         let mut sub = div().flex().flex_col().w_full();
 
         if connection.expanded {
-            match &connection.databases {
-                Loadable::Idle | Loadable::Loading => {}
-                Loadable::Failed(error) => {
-                    sub = sub.child(tree_message(error.clone(), 26.0, theme.danger));
-                }
-                Loadable::Loaded(databases) => {
-                    sub = self.nested(|| {
-                        let mut sub = sub;
+            if connection.supports_catalog {
+                // PostgreSQL's DBeaver-style structure: the databases sit under a 数据库 folder,
+                // and the 管理 / 系统信息 folders follow at the connection level. While the tree
+                // search is active the admin folders hide (they hold no search targets) and the
+                // 数据库 folder stays open so its databases remain reachable.
+                let searching = self.searching;
+                let databases_body = match &connection.databases {
+                    Loadable::Idle | Loadable::Loading => div().flex().flex_col().w_full(),
+                    Loadable::Failed(error) => div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .child(tree_message(error.clone(), 26.0, theme.danger)),
+                    Loadable::Loaded(databases) => self.nested(|| {
+                        let mut rows = div().flex().flex_col().w_full();
                         for database in databases {
-                            sub = sub.child(self.render_database(
+                            rows = rows.child(self.render_database(
                                 index,
                                 database,
                                 &connection.saved_queries,
@@ -1599,11 +1780,100 @@ impl TreePane {
                                 connection.supports_backups,
                                 connection.supports_key_value,
                                 connection.supports_documents,
+                                connection.supports_catalog,
                                 cx,
                             ));
                         }
-                        sub
+                        rows
+                    }),
+                };
+                sub = sub.child(self.render_catalog_folder(
+                    &format!("dbfolder-{index}"),
+                    "catalog.folder.databases",
+                    "icons/dbeaver/folder_database.svg",
+                    searching,
+                    databases_body,
+                    cx,
+                ));
+                if !searching {
+                    let admin = self.nested(|| {
+                        let mut rows = div().flex().flex_col().w_full();
+                        rows = rows.child(self.render_catalog_leaf(
+                            &format!("catalog-{index}-c-sessions"),
+                            "catalog.sessions",
+                            "icons/monitor.svg",
+                            cx,
+                        ));
+                        rows = rows.child(self.render_catalog_leaf(
+                            &format!("catalog-{index}-c-locks"),
+                            "catalog.locks",
+                            "icons/lock.svg",
+                            cx,
+                        ));
+                        rows
                     });
+                    sub = sub.child(self.render_catalog_folder(
+                        &format!("admin-{index}"),
+                        "catalog.folder.admin",
+                        "icons/dbeaver/folder.svg",
+                        false,
+                        admin,
+                        cx,
+                    ));
+                    let sysinfo = self.nested(|| {
+                        let mut rows = div().flex().flex_col().w_full();
+                        for view in [
+                            CatalogView::List(CatalogKind::AccessMethods),
+                            CatalogView::List(CatalogKind::Encodings),
+                            CatalogView::List(CatalogKind::Collations),
+                            CatalogView::List(CatalogKind::Languages),
+                            CatalogView::List(CatalogKind::AvailableExtensions),
+                        ] {
+                            rows = rows.child(self.render_catalog_leaf(
+                                &format!("catalog-{index}-c-{}", view.id()),
+                                view.tree_label_key(),
+                                view.icon(),
+                                cx,
+                            ));
+                        }
+                        rows
+                    });
+                    sub = sub.child(self.render_catalog_folder(
+                        &format!("sysinfo-{index}"),
+                        "catalog.folder.system",
+                        "icons/dbeaver/folder_info.svg",
+                        false,
+                        sysinfo,
+                        cx,
+                    ));
+                }
+            } else {
+                match &connection.databases {
+                    Loadable::Idle | Loadable::Loading => {}
+                    Loadable::Failed(error) => {
+                        sub = sub.child(tree_message(error.clone(), 26.0, theme.danger));
+                    }
+                    Loadable::Loaded(databases) => {
+                        sub = self.nested(|| {
+                            let mut sub = sub;
+                            for database in databases {
+                                sub = sub.child(self.render_database(
+                                    index,
+                                    database,
+                                    &connection.saved_queries,
+                                    &connection.backups,
+                                    connection.supports_routines,
+                                    connection.supports_schemas,
+                                    connection.supports_backups,
+                                    connection.supports_key_value,
+                                    connection.supports_documents,
+                                    connection.supports_catalog,
+                                    cx,
+                                ));
+                            }
+                            sub
+                        });
+                    }
                 }
             }
         }
@@ -1623,6 +1893,7 @@ impl TreePane {
         supports_backups: bool,
         supports_key_value: bool,
         supports_documents: bool,
+        supports_catalog: bool,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -1854,6 +2125,67 @@ impl TreePane {
                                     supports_key_value,
                                     cx,
                                 ));
+                            }
+                        } else if supports_catalog {
+                            // DBeaver's per-database layout: the schemas sit under a 模式 folder,
+                            // followed by the read-only catalog leaves (事件触发器/扩展/存储/
+                            // 系统信息/角色). While searching the folder stays open and the
+                            // catalog leaves hide — they hold no search targets.
+                            let schemas = self.nested(|| {
+                                let mut rows = div().flex().flex_col().w_full();
+                                for schema in &database.schemas {
+                                    rows = rows.child(self.render_schema(
+                                        connection_index,
+                                        database_index,
+                                        database,
+                                        schema,
+                                        saved_queries,
+                                        backups,
+                                        supports_routines,
+                                        supports_backups,
+                                        cx,
+                                    ));
+                                }
+                                rows
+                            });
+                            sub = sub.child(self.render_catalog_folder(
+                                &format!("schemafolder-{connection_index}-{database_index}"),
+                                "catalog.folder.schemas",
+                                "icons/dbeaver/folder_schema.svg",
+                                database.searching,
+                                schemas,
+                                cx,
+                            ));
+                            if !database.searching {
+                                let leaves = self.nested(|| {
+                                    let mut rows = div().flex().flex_col().w_full();
+                                    for view in [
+                                        CatalogView::List(CatalogKind::EventTriggers),
+                                        CatalogView::List(CatalogKind::Extensions),
+                                        CatalogView::List(CatalogKind::Tablespaces),
+                                        CatalogView::List(CatalogKind::DatabaseInfo),
+                                    ] {
+                                        rows = rows.child(self.render_catalog_leaf(
+                                            &format!(
+                                                "catalog-{connection_index}-{database_index}-{}",
+                                                view.id()
+                                            ),
+                                            view.tree_label_key(),
+                                            view.icon(),
+                                            cx,
+                                        ));
+                                    }
+                                    rows = rows.child(self.render_catalog_leaf(
+                                        &format!(
+                                            "catalog-{connection_index}-{database_index}-roles"
+                                        ),
+                                        "catalog.kind.roles",
+                                        "icons/dbeaver/user.svg",
+                                        cx,
+                                    ));
+                                    rows
+                                });
+                                sub = sub.child(leaves);
                             }
                         } else {
                             for schema in &database.schemas {
