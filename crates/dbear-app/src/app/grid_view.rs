@@ -363,6 +363,7 @@ impl Render for GridView {
         let mut scrolling_cells: Vec<AnyElement> = Vec::new();
         for (index, column) in self.state.columns.iter().enumerate().take(visible_count) {
             let width = widths.get(index).copied().unwrap_or(GRID_COLUMN_WIDTH);
+            let align = grid_column_alignment(&column.data_type);
             let sort_descending = self
                 .state
                 .sort_rules
@@ -475,6 +476,7 @@ impl Render for GridView {
                         width,
                         show_types,
                         show_comments,
+                        align,
                         theme,
                     )
                 })
@@ -652,6 +654,13 @@ impl Render for GridView {
             .filter(|editor| editor.cells.len() > 1)
             .map(|editor| (editor.cells.clone(), editor.value.clone()));
         let widths = Arc::new(widths);
+        let column_aligns: Arc<Vec<GridColumnAlign>> = Arc::new(
+            self.state
+                .columns
+                .iter()
+                .map(|column| grid_column_alignment(&column.data_type))
+                .collect(),
+        );
         let list = uniform_list(
             SharedString::from(format!("grid-rows-{}", self.state.id)),
             data_rows + inserts.len(),
@@ -695,14 +704,25 @@ impl Render for GridView {
                             .h(px(GRID_ROW_HEIGHT))
                             .when(frozen_split > 0, |row| row.w_full())
                             .when(!key_page, |row| {
+                                // DBeaver's row-number column: 1-based numbers hug the right
+                                // edge, the current row keeps its marker and a coloured number,
+                                // and clicking anywhere in the gutter selects the whole row.
+                                let gutter_select = action_weak.clone();
                                 row.child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "grid-gutter-{}-{}",
+                                            grid_id, row_index
+                                        )))
                                         .flex()
                                         .items_center()
-                                        .justify_center()
                                         .h(px(GRID_ROW_HEIGHT))
-                                        .w(px(GRID_GUTTER_WIDTH))
+                                        .w(px(gutter_width))
                                         .flex_none()
+                                        .pl(px(4.0))
+                                        .pr(px(5.0))
+                                        .gap_1()
+                                        .cursor_pointer()
                                         .bg(rgb(if row_selected {
                                             theme.grid_selection_bg
                                         } else if insert.is_some() {
@@ -710,26 +730,34 @@ impl Render for GridView {
                                         } else {
                                             base_background
                                         }))
+                                        .hover(move |style| {
+                                            style.bg(rgb(if row_selected {
+                                                theme.grid_selection_bg
+                                            } else {
+                                                theme.tree_hover_bg
+                                            }))
+                                        })
                                         .border_r_1()
                                         .border_color(rgb(theme.border))
-                                        .when(insert.is_none() && current_row, move |gutter| {
-                                            gutter.child(
-                                                svg()
-                                                    .path("icons/row_marker.svg")
-                                                    .w(px(7.0))
-                                                    .h(px(7.0))
-                                                    .flex_none()
-                                                    .text_color(rgb(if row_selected {
-                                                        theme.grid_selection_text
-                                                    } else {
-                                                        theme.primary
-                                                    })),
-                                            )
+                                        .on_click(move |_event, window, cx| {
+                                            let _ = gutter_select.update(cx, |grid, cx| {
+                                                let columns = grid.state.visible_columns;
+                                                if columns > 0 {
+                                                    grid.state.selection =
+                                                        Some(CellSelection::single(
+                                                            (row_index, columns - 1),
+                                                            (row_index, 0),
+                                                        ));
+                                                }
+                                                window.focus(&grid.focus, cx);
+                                                cx.notify();
+                                            });
                                         })
-                                        .when(insert.is_some(), move |gutter| {
+                                        .when(insert.is_some(), |gutter| {
                                             gutter.child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .flex_1()
+                                                    .text_size(px(11.0))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(rgb(if row_selected {
                                                         theme.grid_selection_text
@@ -738,6 +766,39 @@ impl Render for GridView {
                                                     }))
                                                     .child("*"),
                                             )
+                                        })
+                                        .when(insert.is_none(), |gutter| {
+                                            gutter
+                                                .when(current_row, |gutter| {
+                                                    gutter.child(
+                                                        svg()
+                                                            .path("icons/row_marker.svg")
+                                                            .w(px(7.0))
+                                                            .h(px(7.0))
+                                                            .flex_none()
+                                                            .text_color(rgb(if row_selected {
+                                                                theme.grid_selection_text
+                                                            } else {
+                                                                theme.primary
+                                                            })),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .flex()
+                                                        .justify_end()
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(if row_selected {
+                                                            theme.grid_selection_text
+                                                        } else if current_row {
+                                                            theme.primary
+                                                        } else {
+                                                            theme.text_muted
+                                                        }))
+                                                        .child((row_index + 1).to_string()),
+                                                )
                                         }),
                                 )
                             });
@@ -794,12 +855,14 @@ impl Render for GridView {
                                     (None, None) => matches!(cell, Some(CellValue::Null)),
                                 }
                             };
+
+                            // A NULL is a blank cell (DBeaver's default); only a pending
+                            // insert's untouched column still shows what the server would store
+                            // (the default, `(Auto)`...), muted until something is typed.
                             let display = if insert.is_some() {
                                 match staged {
                                     Some(Some(value)) => value.clone(),
-                                    Some(None) => "(Null)".to_string(),
-                                    // Untouched: what the server will store (the default,
-                                    // (Auto)...), muted like NULL until something is typed.
+                                    Some(None) => String::new(),
                                     None => column_names
                                         .get(index)
                                         .and_then(|name| {
@@ -813,10 +876,10 @@ impl Render for GridView {
                             } else {
                                 match edited {
                                     Some(Some(value)) => value.clone(),
-                                    Some(None) => "(Null)".to_string(),
+                                    Some(None) => String::new(),
                                     None => {
                                         if is_null {
-                                            "(Null)".to_string()
+                                            String::new()
                                         } else {
                                             data_row
                                                 .and_then(|data| {
@@ -839,6 +902,16 @@ impl Render for GridView {
                             } else {
                                 display
                             };
+                            let align = column_aligns
+                                .get(index)
+                                .copied()
+                                .unwrap_or(GridColumnAlign::Left);
+                            // A boolean column's true/false renders as a centered checkbox
+                            // (DBeaver's grid); the in-place editor keeps the text behaviour.
+                            let bool_glyph = matches!(align, GridColumnAlign::Center)
+                                && !editing_here
+                                && !pressing_here
+                                && matches!(display.as_str(), "true" | "false");
                             let mut cell_element = div()
                                 .flex()
                                 .items_center()
@@ -981,16 +1054,51 @@ impl Render for GridView {
                                     cell_element = cell_element.child(input.clone());
                                 }
                                 _ => {
-                                    // Constrain the value to the cell's padded content box: gpui's
-                                    // overflow clip is the border box, so an unconstrained child
-                                    // would still run into the right padding and touch the divider.
-                                    cell_element = cell_element.child(
-                                        div()
-                                            .w_full()
-                                            .min_w(px(0.0))
-                                            .overflow_hidden()
-                                            .child(display),
-                                    );
+                                    if bool_glyph {
+                                        let checked = display == "true";
+                                        cell_element = cell_element.justify_center().child(
+                                            div()
+                                                .w(px(12.0))
+                                                .h(px(12.0))
+                                                .flex_none()
+                                                .rounded(px(2.0))
+                                                .border_1()
+                                                .border_color(rgb(theme.button_border))
+                                                .bg(rgb(theme.input_bg))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(checked, |box_| {
+                                                    box_.child(
+                                                        svg()
+                                                            .path("icons/check.svg")
+                                                            .w(px(9.0))
+                                                            .h(px(9.0))
+                                                            .flex_none()
+                                                            .text_color(rgb(theme.primary)),
+                                                    )
+                                                }),
+                                        );
+                                    } else if matches!(align, GridColumnAlign::Right) {
+                                        // A numeric cell hugs the right edge: the outer cell's
+                                        // overflow clip then cuts an over-long number at its LEFT,
+                                        // keeping the digits that matter (DBeaver's behaviour).
+                                        cell_element = cell_element
+                                            .justify_end()
+                                            .child(div().flex_none().child(display));
+                                    } else {
+                                        // Constrain the value to the cell's padded content box:
+                                        // gpui's overflow clip is the border box, so an
+                                        // unconstrained child would still run into the right
+                                        // padding and touch the divider.
+                                        cell_element = cell_element.child(
+                                            div()
+                                                .w_full()
+                                                .min_w(px(0.0))
+                                                .overflow_hidden()
+                                                .child(display),
+                                        );
+                                    }
                                 }
                             }
                             // Excel's fill handle has no visible marker: the bottom-right
@@ -1628,6 +1736,7 @@ fn header_cell_text(
     width: f32,
     show_types: bool,
     show_comments: bool,
+    align: GridColumnAlign,
     theme: Theme,
 ) -> AnyElement {
     let name = column.name.clone();
@@ -1674,6 +1783,12 @@ fn header_cell_text(
             .flex()
             .flex_col()
             .justify_center()
+            .when(matches!(align, GridColumnAlign::Right), |lines| {
+                lines.items_end()
+            })
+            .when(matches!(align, GridColumnAlign::Center), |lines| {
+                lines.items_center()
+            })
             .w_full()
             .min_w(px(0.0))
             .child(
@@ -1702,13 +1817,34 @@ fn header_cell_text(
         }
         lines.into_any_element()
     } else {
-        div()
-            .w_full()
-            .min_w(px(0.0))
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(name)
-            .into_any_element()
+        // A right-aligned header hugs the right edge; an over-long name clips at its left so the
+        // visible tail keeps matching the clipped numeric values below it.
+        let name_line = || div().font_weight(FontWeight::SEMIBOLD).child(name.clone());
+        match align {
+            GridColumnAlign::Right => div()
+                .w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .justify_end()
+                .child(name_line())
+                .into_any_element(),
+            GridColumnAlign::Center => div()
+                .w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .justify_center()
+                .child(name_line())
+                .into_any_element(),
+            GridColumnAlign::Left => div()
+                .w_full()
+                .min_w(px(0.0))
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name)
+                .into_any_element(),
+        }
     };
     container.child(text).into_any_element()
 }

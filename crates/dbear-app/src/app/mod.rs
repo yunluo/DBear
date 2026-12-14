@@ -6586,6 +6586,72 @@ fn temporal_has_time(data_type: &str) -> bool {
     base.starts_with("datetime") || base.starts_with("timestamp") || base == "smalldatetime"
 }
 
+/// A data grid column's value alignment (DBeaver's rule): numbers, dates and times hug the
+/// right edge, booleans sit centered, everything else (text) hugs the left.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GridColumnAlign {
+    Left,
+    Right,
+    Center,
+}
+
+/// The alignment of one grid column, from the engine's data type name. The base name (before
+/// any parenthesis or qualifier) decides: `character varying(50)` is a text column, `timestamp
+/// with time zone` is temporal.
+pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
+    let base = data_type
+        .split(['(', ' ', '\t'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if base == "boolean" || base == "bool" {
+        return GridColumnAlign::Center;
+    }
+    let numeric = matches!(
+        base.as_str(),
+        "integer"
+            | "int"
+            | "int2"
+            | "int4"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "smallint"
+            | "tinyint"
+            | "mediumint"
+            | "bigint"
+            | "decimal"
+            | "numeric"
+            | "real"
+            | "double"
+            | "float"
+            | "float4"
+            | "float8"
+            | "serial"
+            | "bigserial"
+            | "smallserial"
+            | "serial2"
+            | "serial4"
+            | "serial8"
+            | "money"
+            | "number"
+            | "year"
+    );
+    if numeric
+        || is_temporal_type(data_type)
+        || base.starts_with("time")
+        || base.starts_with("date")
+    {
+        return GridColumnAlign::Right;
+    }
+    GridColumnAlign::Left
+}
+
 fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
     let value = value.trim();
     if value.is_empty() {

@@ -27,14 +27,15 @@ impl GridView {
         self.key_page_kind().is_some()
     }
 
-    /// The width of the row-selection gutter. A key page has no `#` column, so its cells start at
-    /// the pane's left edge; SQL tables keep the 16px gutter.
+    /// The width of the row-number gutter. A key page has no `#` column, so its cells start at
+    /// the pane's left edge; SQL tables fit the row numbers: each extra digit adds room, like
+    /// DBeaver's row column growing with the page size.
     pub(super) fn gutter_width(&self) -> f32 {
         if self.is_key_page() {
-            0.0
-        } else {
-            GRID_GUTTER_WIDTH
+            return 0.0;
         }
+        let digits = self.display_row_count().max(1).to_string().len();
+        (GRID_GUTTER_WIDTH + digits as f32 * 7.0).max(GRID_GUTTER_WIDTH)
     }
 
     /// A string/ReJSON key uses the page's text editor instead of the field/member table.
