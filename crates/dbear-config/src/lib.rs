@@ -191,7 +191,7 @@ pub enum ThemeSetting {
     System,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum LanguageSetting {
     #[serde(rename = "en")]
     En,
@@ -199,14 +199,6 @@ pub enum LanguageSetting {
     #[default]
     #[serde(rename = "zh-CN")]
     ZhCn,
-    #[serde(rename = "zh-TW")]
-    ZhTw,
-    #[serde(rename = "ru")]
-    Ru,
-    #[serde(rename = "ja")]
-    Ja,
-    #[serde(rename = "ko")]
-    Ko,
 }
 
 impl LanguageSetting {
@@ -214,11 +206,23 @@ impl LanguageSetting {
         match self {
             LanguageSetting::En => "en",
             LanguageSetting::ZhCn => "zh-CN",
-            LanguageSetting::ZhTw => "zh-TW",
-            LanguageSetting::Ru => "ru",
-            LanguageSetting::Ja => "ja",
-            LanguageSetting::Ko => "ko",
         }
+    }
+}
+
+// The UI ships two languages; an older settings.json that still names one of the removed
+// ones (zh-TW/ja/ko/ru) must not fail the whole settings load, so unknown names fall back
+// to English.
+impl<'de> Deserialize<'de> for LanguageSetting {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            "zh-CN" => LanguageSetting::ZhCn,
+            _ => LanguageSetting::En,
+        })
     }
 }
 

@@ -3555,30 +3555,14 @@ fn detect_system_language() -> LanguageSetting {
 }
 
 /// The mapping behind [`detect_system_language`], split out so it can be tested without depending
-/// on the machine's actual locale.
+/// on the machine's actual locale. The UI ships two languages: every other OS locale (including
+/// zh-Hant regions, Japanese, Korean, Russian) falls back to English.
 fn language_from_system_locale(locale: Option<&str>) -> LanguageSetting {
     let Some(locale) = locale else {
         return LanguageSetting::En;
     };
-    let locale = locale.to_ascii_lowercase().replace('_', "-");
-    if locale.starts_with("zh") {
-        let traditional = locale.contains("hant")
-            || (!locale.contains("hans")
-                && (locale.contains("-tw") || locale.contains("-hk") || locale.contains("-mo")));
-        return if traditional {
-            LanguageSetting::ZhTw
-        } else {
-            LanguageSetting::ZhCn
-        };
-    }
-    if locale.starts_with("ja") {
-        return LanguageSetting::Ja;
-    }
-    if locale.starts_with("ko") {
-        return LanguageSetting::Ko;
-    }
-    if locale.starts_with("ru") {
-        return LanguageSetting::Ru;
+    if locale.to_ascii_lowercase().replace('_', "-").starts_with("zh") {
+        return LanguageSetting::ZhCn;
     }
     LanguageSetting::En
 }
@@ -6796,19 +6780,19 @@ mod tests {
         );
         assert_eq!(
             language_from_system_locale(Some("zh-TW")),
-            LanguageSetting::ZhTw
+            LanguageSetting::ZhCn
         );
         assert_eq!(
             language_from_system_locale(Some("zh-HK")),
-            LanguageSetting::ZhTw
+            LanguageSetting::ZhCn
         );
         assert_eq!(
             language_from_system_locale(Some("zh-Hant-HK")),
-            LanguageSetting::ZhTw
+            LanguageSetting::ZhCn
         );
         assert_eq!(
             language_from_system_locale(Some("zh_MO")),
-            LanguageSetting::ZhTw
+            LanguageSetting::ZhCn
         );
         assert_eq!(
             language_from_system_locale(Some("zh-Hans-TW")),
@@ -6816,15 +6800,15 @@ mod tests {
         );
         assert_eq!(
             language_from_system_locale(Some("ja-JP")),
-            LanguageSetting::Ja
+            LanguageSetting::En
         );
         assert_eq!(
             language_from_system_locale(Some("ko-KR")),
-            LanguageSetting::Ko
+            LanguageSetting::En
         );
         assert_eq!(
             language_from_system_locale(Some("ru-RU")),
-            LanguageSetting::Ru
+            LanguageSetting::En
         );
         assert_eq!(
             language_from_system_locale(Some("de-DE")),
@@ -6852,7 +6836,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
         let english = std::fs::read_to_string(dir.join("en.yml")).expect("en.yml is readable");
         let english = keys(&english);
-        for name in ["zh-CN.yml", "zh-TW.yml", "ja.yml", "ko.yml", "ru.yml"] {
+        for name in ["zh-CN.yml"] {
             let text = std::fs::read_to_string(dir.join(name)).expect("locale file is readable");
             let locale = keys(&text);
             let missing: Vec<_> = english.difference(&locale).collect();
