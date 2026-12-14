@@ -19,7 +19,7 @@ members = [
     "tools/dbbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
-exclude = ["vendor/sqlx-mysql", "vendor/libsqlite3-sys", "vendor/mongodb"]
+exclude = ["vendor/sqlx-mysql", "vendor/mongodb"]
 
 [workspace.package]
 version = "0.1.23"
@@ -145,10 +145,6 @@ windows = { version = "0.101", features = [
 # older than 5.5 accept the login. Drop this once an upstream sqlx release carries them.
 [patch.crates-io]
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
-# libsqlite3-sys 0.37.0 (the version sqlx-sqlite 0.9 accepts) builds SQLCipher only against
-# OpenSSL. This patched copy builds it with libtomcrypt, so SQLCipher support needs no Perl or
-# OpenSSL toolchain. See `vendor/libsqlite3-sys/DBEAR_PATCHES.md`.
-libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 # mongodb 3.10.2 with MongoDB 4.2 support restored (3.9 dropped it) and the pre-4.4 SCRAM final
 # round. 3.10.2 is the newest 3.10 with its security patches. See
 # `vendor/mongodb/DBEAR_PATCHES.md`.

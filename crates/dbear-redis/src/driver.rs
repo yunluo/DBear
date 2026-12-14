@@ -195,6 +195,7 @@ impl Driver for RedisDriver {
                         required: false,
                     },
                 ],
+                file_credentials: false,
                 advanced: AdvancedFields {
                     connect_timeout: true,
                     query_timeout: true,

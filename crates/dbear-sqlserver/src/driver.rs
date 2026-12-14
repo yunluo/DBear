@@ -323,6 +323,7 @@ impl Driver for SqlServerDriver {
                         required: false,
                     },
                 ],
+                file_credentials: false,
                 // SQL Server honors every standard 高级 field.
                 advanced: AdvancedFields::ALL,
             },

@@ -13,7 +13,7 @@
 ![新建 MySQL 连接的常规页](./assets/zh/new-connection.png)
 
 - **记住密码** 会把密码存入加密密钥库。不勾选时每次打开连接都会询问密码，密码永远不会写进 `connections.json`。
-- 引擎自己的字段位于常规页：Oracle 的服务名 / SID / TNS 别名、SQL Server 的验证方式和应用程序名、SQLite 的文件路径和 SQLCipher 模式、Redis 的键列表上限，以及 ODBC 驱动或连接字符串。
+- 引擎自己的字段位于常规页：Oracle 的服务名 / SID / TNS 别名、SQL Server 的验证方式和应用程序名、SQLite 的文件路径、Redis 的键列表上限，以及 ODBC 驱动或连接字符串。
 - 用户名默认使用引擎自己的账户（`root`、`postgres`、`sa`），没有惯用账户的引擎则留空。
 
 ## TLS 与隧道

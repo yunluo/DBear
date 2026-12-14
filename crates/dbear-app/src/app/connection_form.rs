@@ -739,10 +739,10 @@ impl AppView {
             page = page.child(option);
         }
 
-        // A file-based engine normally has no credentials, but one that encrypts its file (SQLite
-        // with SQLCipher) shows the standard password field as its key. It follows the engine
-        // option that turns encryption on, and hides again when that option is off.
+        // A file-based engine normally has no credentials; one that takes a file password (an
+        // encrypted Access database) opts in and shows the standard password field.
         if form.home == ConnectionHomePage::File
+            && form.file_credentials
             && form.standard_field_visible(ConnectionStandardField::Password)
         {
             page = page.child(form_field(
@@ -782,9 +782,10 @@ impl AppView {
         }
 
         // 记住密码: the network and ODBC layouts both carry credentials; a file engine does only
-        // when its password field is shown (SQLCipher's key).
+        // when it takes a file password.
         if form.home != ConnectionHomePage::File
-            || form.standard_field_visible(ConnectionStandardField::Password)
+            || (form.file_credentials
+                && form.standard_field_visible(ConnectionStandardField::Password))
         {
             page = page.child(self.save_password_row(form, theme, cx));
         }

@@ -13,7 +13,7 @@ The connection tree on the left is where everything starts. Connect, group and c
 ![The General page of a new MySQL connection](./assets/en/new-connection.png)
 
 - **Remember password** stores the password in the encrypted secret store. Without it, DBear prompts each time the connection opens, and never writes the password into `connections.json`.
-- Engine-specific fields sit on the General page: Oracle's service name / SID / TNS alias, SQL Server authentication and application name, SQLite's file path and SQLCipher mode, Redis's key limit, and the ODBC driver or connection string.
+- Engine-specific fields sit on the General page: Oracle's service name / SID / TNS alias, SQL Server authentication and application name, SQLite's file path, Redis's key limit, and the ODBC driver or connection string.
 - The username starts with the engine's own default (`root`, `postgres`, `sa`) or stays empty where there is no conventional account.
 
 ## TLS and tunnels

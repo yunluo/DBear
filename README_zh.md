@@ -58,7 +58,7 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 | -------------------------- | --------------------------------- | --------------------------------- |
 | MySQL                      | 5.1+                              | 已支持                            |
 | MariaDB                    | 10.0+                             | 已支持                            |
-| SQLite / SQLCipher         | SQLite 3.x；SQLCipher 3/4         | 已支持（SQLCipher 3/4 加密）      |
+| SQLite                     | SQLite 3.x                        | 已支持                            |
 | SQL Server                 | 2016+                             | 已支持                            |
 | PostgreSQL                 | 9.3+                              | 已支持                            |
 | Oracle                     | 19c+                              | 已支持（已测试 19c / 21c / 26ai） |

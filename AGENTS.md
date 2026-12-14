@@ -27,24 +27,9 @@ not a later refactor.
 - `crates/dbear-sqlite` — the file-based **SQLite** driver. One database is one file: the
   profile's `database` holds the path and there is no server/user/password (see `Driver::is_file_based`).
   Browsing, paging, editing, arbitrary SQL, table DDL and backup/restore are implemented; SQLite has
-  no stored routines or events, so those trait methods return empty. Its 常规 page also offers
-  **SQLCipher** encryption (`sqlite.encryption` = `none` / `sqlcipher4` / `sqlcipher3`, default
-  `none`); `sqlcipher3` applies `PRAGMA cipher_compatibility = 3` after the key and before the first
-  read, so databases created by SQLCipher 3 open too. The key is the **standard password field**
-  (relabelled `form.sqlite.encryption_key`, `visible_when` a SQLCipher mode), so it is stored in the
-  encrypted secret store rather than `connections.json`. The driver applies `PRAGMA key` to every
-  pooled connection (via `after_connect`, because sqlx's `SqliteConnectOptions::pragma` order is not
-  enough), verifies it with one probe connection (a wrong key is `Error::Authentication`, which
-  opens the password prompt, and must not become the pool's 30-second `PoolTimedOut`), and opens the
-  same build for plain SQLite files (SQLCipher only encrypts once a key is set). The key is rendered
-  as a SQL string literal with `''` escaping, never bound as a parameter (PRAGMA takes none).
-- `vendor/libsqlite3-sys` — the published `libsqlite3-sys` 0.37 API surface (the version sqlx-sqlite
-  0.9 accepts), patched to build **SQLCipher with libtomcrypt** (`sqlcipher-src`) instead of
-  SQLite/OpenSSL. Upstream's `bundled-sqlcipher` needs OpenSSL (Perl/NASM/`make` on Windows), which
-  the project does not otherwise require; this keeps SQLCipher support in every build without new
-  native tooling. `build.rs` compiles SQLCipher and the minimal libtomcrypt provider, and
-  `src/bindings.rs` is included directly. See `vendor/libsqlite3-sys/DBEAR_PATCHES.md`; remove it
-  once upstream (or an sqlx release) builds SQLCipher with libtomcrypt.
+  no stored routines or events, so those trait methods return empty. The 常规 page has no credential
+  field (`ConnectionFormSpec::file_credentials = false`); the 高级 page keeps the busy timeout
+  (relabelled 连接超时), the read-only flag and the init SQL.
 - `vendor/sqlx-mysql` — the published `sqlx-mysql` 0.9.0 (the version sqlx 0.9 drives MySQL with),
   patched through `[patch.crates-io]`. The older fixes let MySQL before 5.5 log in; the current
   ones make it match **MariaDB Connector/C**, which Navicat uses, on MySQL-protocol middlewares:
@@ -230,14 +215,16 @@ not a later refactor.
   line to a git dependency on the Zed monorepo.
 - MySQL: **sqlx 0.9**, `default-features = false`, only features
   `runtime-tokio`, `mysql`, `tls-rustls-ring`, `chrono`.
-- SQLite: the same **sqlx 0.9** with its `sqlite` feature added by `dbear-sqlite` (this
-  statically bundles **SQLCipher** through the patched `vendor/libsqlite3-sys`, so a C compiler is
-  required — `gcc` on Windows, see Gotchas — but no OpenSSL/Perl toolchain: libtomcrypt is compiled
-  from `sqlcipher-src`'s C sources). The same library opens plain SQLite files.
+- SQLite: the same **sqlx 0.9** with its `sqlite` feature added by `dbear-sqlite`. The feature
+  builds the crate's **plain bundled SQLite** (`libsqlite3-sys` `bundled`), so a C compiler is
+  required — `gcc` on Windows, see Gotchas — and no OpenSSL/Perl toolchain is involved. SQLCipher is
+  deliberately not supported.
 - PostgreSQL: the same **sqlx 0.9** with its `postgres` feature added by `dbear-postgresql`
   (TLS via the workspace's `tls-rustls-ring`, so no new native dependency).
-- Oracle: **`oracledb = "=26.0.0-beta.4"`** (Oracle's official pure-Rust thin driver, `default-features
-  = false`; **pinned exactly** because it is a pre-release whose API is still changing). It needs no
+- Oracle: **`oracledb = "=26.0.0-beta.6"`** (Oracle's official pure-Rust thin driver, `default-features
+  = false`; **pinned exactly** because it is a pre-release whose API is still changing; never go
+  below beta.6 — earlier betas implement only the 12C password verifier, so 11G-verifier accounts
+  are rejected with ORA-01017 even for a correct password). It needs no
   OCI / Instant Client; TLS reuses the workspace's `rustls 0.23` (already in the lock file), so it
   adds no native compilation. Its API is **synchronous**, so the driver bridges through
   `tokio::task::spawn_blocking` (see the `dbear-oracle` bullet).
@@ -1572,18 +1559,11 @@ make more engines cheap later — do not build those features early.
 - Stored passwords are encrypted with XChaCha20-Poly1305 (`dbear-config/src/secrets.rs`);
   `secrets.json` holds ciphertext keyed by profile `id` and `secret.key` holds the key. The
   profile JSON must stay password-free (a test asserts the plaintext never hits disk).
-- **SQLCipher replaces the SQLite library; it is not an attachable extension.** The workspace
-  patches `libsqlite3-sys` 0.37 (`vendor/libsqlite3-sys`) to compile SQLCipher + libtomcrypt from
-  `sqlcipher-src`, so there is no OpenSSL/Perl dependency. Its key is the **connection password**
-  (the standard field, stored encrypted), applied as `PRAGMA key` in `after_connect`; never put the
-  key in `profile.options`. Order matters: `PRAGMA cipher_compatibility = 3` comes **after** the key
-  and before the first read, or a SQLCipher 3 database looks like a wrong password. A wrong key
-  reports SQLITE_NOTADB (26); `driver.rs` maps it to `Error::Authentication` so the app's password
-  prompt appears. Do not verify the key inside the pool's `after_connect`: sqlx retries that until
-  `acquire_timeout` and reports `PoolTimedOut`, hiding the cause — the driver probes one connection
-  first. A pool connection re-applies only the key (and the init SQL). Plain SQLite files keep
-  working because SQLCipher writes plaintext until a key is set. Do not switch the patch to
-  `bundled-sqlcipher-vendored-openssl`; it needs Perl/NASM/`make` on Windows.
+- **SQLite is the plain bundled SQLite; SQLCipher is not supported.** `vendor/libsqlite3-sys` and
+  its `[patch.crates-io]` entry were removed, so sqlx-sqlite's `bundled` feature builds upstream
+  `libsqlite3-sys` with the SQLite amalgamation (no OpenSSL, no libtomcrypt, no extra C tooling on
+  top of the usual C compiler). Do not reintroduce a SQLCipher mode: encrypted files are reported
+  as "not a SQLite database".
 - **Windows needs a linker and a C compiler** (sqlx's `ring`). On this machine the MSVC
   `link.exe` is **not** installed, so always build with the GNU toolchain by prepending
   `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu`,

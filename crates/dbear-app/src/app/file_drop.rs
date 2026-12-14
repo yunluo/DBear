@@ -30,9 +30,9 @@ enum DroppedFile {
 }
 
 /// Whether `path` carries one of SQLite's conventional extensions. The header is authoritative for
-/// a normal database, but an encrypted SQLite file (SQLCipher) or a database still being copied has
-/// no readable header at drop time; the extension still says what the user meant to open, and the
-/// connection attempt reports a useful error instead of "unsupported".
+/// a normal database, but a database still being copied has no readable header at drop time; the
+/// extension still says what the user meant to open, and the connection attempt reports a useful
+/// error instead of "unsupported".
 fn has_sqlite_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -470,13 +470,13 @@ mod tests {
 
     #[test]
     fn a_non_empty_file_with_a_sqlite_extension_is_still_offered_to_sqlite() {
-        // An encrypted (SQLCipher) database or a file still being copied has no readable header;
-        // its extension still says the user meant a SQLite database, so the connect attempt must
-        // report the real error instead of "unsupported file type".
+        // A file still being copied has no readable header; its extension still says the user
+        // meant a SQLite database, so the connect attempt must report the real error instead of
+        // "unsupported file type".
         let dir =
             std::env::temp_dir().join(format!("dbear-sqlite-drop-{}", crate::form::now_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("encrypted.sqlite");
+        let file = dir.join("partial.sqlite");
         std::fs::write(&file, b"not a plain sqlite header").unwrap();
         assert!(matches!(
             classify_dropped_file(&file),

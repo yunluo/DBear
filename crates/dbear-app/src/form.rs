@@ -45,6 +45,10 @@ pub struct ConnectionForm {
     /// Whether the engine is file-based (SQLite): the 常规 page then edits a single database file
     /// path instead of host/port/username/password. Derived from the driver's home page.
     pub file_based: bool,
+    /// Whether a file-based engine takes a password (an encrypted Access database): the 常规 page
+    /// then shows the standard password field and the 保存密码 row for its file. Derived from the
+    /// driver's spec; a plain SQLite file has no credentials.
+    pub file_credentials: bool,
     pub name: String,
     pub host: String,
     pub port: String,
@@ -90,6 +94,7 @@ impl Default for ConnectionForm {
         Self {
             driver: DriverId::new("mysql"),
             file_based: false,
+            file_credentials: false,
             name: String::new(),
             host: "127.0.0.1".to_string(),
             port: "3306".to_string(),
@@ -160,6 +165,7 @@ impl ConnectionForm {
         Self {
             driver: profile.driver.clone(),
             file_based: false,
+            file_credentials: false,
             name: profile.name.clone(),
             host: profile.host.clone(),
             port: profile.port.to_string(),
@@ -216,6 +222,7 @@ impl ConnectionForm {
     pub fn apply_spec(&mut self, spec: &ConnectionFormSpec) {
         self.home = spec.home;
         self.file_based = spec.home == ConnectionHomePage::File;
+        self.file_credentials = spec.file_credentials;
         self.odbc = spec.home == ConnectionHomePage::Odbc;
         self.labels = spec.labels.clone();
         self.optional_fields = spec.optional_fields.clone();
@@ -781,35 +788,35 @@ mod tests {
         );
     }
 
-    /// A SQLite form only shows its password field while a SQLCipher encryption mode is chosen,
-    /// because the standard password field carries the database key and goes to the secret store.
+    /// A plain SQLite file has no credentials, while an encrypted Access database takes a file
+    /// password: the form's file-credential flag comes from the driver spec, and the password
+    /// never reaches the profile (it goes to the separate secret store).
     #[test]
-    fn sqlite_exposes_the_sqlcipher_key_as_the_password_field() {
+    fn file_engines_declare_whether_they_take_a_password() {
         use dbear_core::Driver as _;
-        use dbear_sqlite::SqliteDriver;
 
-        let mut form = ConnectionForm::for_driver(DriverId::new("sqlite"), 0, "");
-        form.apply_spec(&SqliteDriver::new().descriptor().connection_form);
-        assert!(form.file_based);
-        assert!(!form.standard_field_visible(ConnectionStandardField::Password));
-
-        form.set_option("sqlite.encryption", "sqlcipher4".to_string());
-        assert!(form.standard_field_visible(ConnectionStandardField::Password));
-        assert_eq!(
-            form.label_override(ConnectionStandardField::Password)
-                .map(|label| label.label_key),
-            Some("form.sqlite.encryption_key")
+        let mut sqlite = ConnectionForm::for_driver(DriverId::new("sqlite"), 0, "");
+        sqlite.apply_spec(
+            &dbear_sqlite::SqliteDriver::new()
+                .descriptor()
+                .connection_form,
         );
+        assert!(sqlite.file_based);
+        assert!(!sqlite.file_credentials);
 
-        // The selection survives into the profile options (the key itself never does).
-        form.set_value(FormField::Name, "encrypted".to_string());
-        form.set_value(FormField::Database, "C:/data/app.db".to_string());
-        form.set_value(FormField::Password, "secret".to_string());
-        let profile = form.to_profile();
-        assert_eq!(
-            profile.options.get("sqlite.encryption").map(String::as_str),
-            Some("sqlcipher4")
+        let mut access = ConnectionForm::for_driver(DriverId::new("access"), 0, "");
+        access.apply_spec(
+            &dbear_access::AccessDriver::new()
+                .descriptor()
+                .connection_form,
         );
+        assert!(access.file_based);
+        assert!(access.file_credentials);
+
+        access.set_value(FormField::Name, "encrypted".to_string());
+        access.set_value(FormField::Database, "C:/data/app.accdb".to_string());
+        access.set_value(FormField::Password, "secret".to_string());
+        let profile = access.to_profile();
         assert!(!format!("{profile:?}").contains("secret"));
     }
 
@@ -833,6 +840,7 @@ mod tests {
                 required: false,
             }],
             optional_fields: Vec::new(),
+            file_credentials: false,
             options: vec![
                 ConnectionFieldSpec {
                     key: "test.mode",

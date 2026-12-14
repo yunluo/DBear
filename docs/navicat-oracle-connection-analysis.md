@@ -302,5 +302,5 @@ TNS 别名 *     [...........................]
 - `cargo test -p dbear-oracle`：33 个单元测试通过（含新表单 spec 和旧模式迁移）。
 - `cargo test -p dbear-app`：247 个测试通过（含新增的 Oracle 模式切换测试）。
 - `cargo test -p dbear-core -p dbear-sqlserver -p dbear-sqlite -p dbear-redis -p dbear-mongodb -p dbear-mysql` 通过。
-- `cargo test --workspace` 通过（SQLCipher 测试会打印 `sqlcipher_codec_ctx_set_error` 日志，但测试结果为成功）。
+- `cargo test --workspace` 通过。
 - `cargo build` 通过（Windows GNU 工具链；链接器会打印一条既有的 `.rsrc merge failure: multiple non-default manifests` 警告，不影响产物）。

@@ -255,6 +255,10 @@ pub struct ConnectionFormSpec {
     pub optional_fields: Vec<ConnectionStandardField>,
     /// Engine-specific option fields, each placed on a page.
     pub options: Vec<ConnectionFieldSpec>,
+    /// Whether a file-based engine takes a password: the 常规 page then shows the standard
+    /// password field (and the 保存密码 row) for its file. An encrypted Access database needs one;
+    /// a plain SQLite file has no credentials.
+    pub file_credentials: bool,
     /// Which standard 高级 fields the engine honors; the rest are hidden.
     pub advanced: AdvancedFields,
 }
@@ -274,6 +278,7 @@ impl Default for ConnectionFormSpec {
             labels: Vec::new(),
             optional_fields: Vec::new(),
             options: Vec::new(),
+            file_credentials: false,
             advanced: AdvancedFields::ALL,
         }
     }

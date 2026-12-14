@@ -316,6 +316,7 @@ impl Driver for OracleDriver {
                         required: false,
                     },
                 ],
+                file_credentials: false,
                 // Oracle honors the query timeout and the session init SQL; it has no connect
                 // timeout, keep-alive or read-only session setting in this driver.
                 advanced: AdvancedFields {

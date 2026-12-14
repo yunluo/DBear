@@ -92,13 +92,15 @@ impl Driver for AccessDriver {
             database_editor: DatabaseEditorSpec::default(),
             // A file-based engine: the 常规 page edits one database file. Access has no extra
             // options — the ACE driver reads everything from the connection string — so there is
-            // no 高级 tab either.
+            // no 高级 tab either. An encrypted `.accdb` takes a password, so the 常规 page keeps
+            // the standard password field.
             connection_form: ConnectionFormSpec {
                 home: ConnectionHomePage::File,
                 tabs: Vec::new(),
                 optional_fields: Vec::new(),
                 labels: Vec::new(),
                 options: Vec::new(),
+                file_credentials: true,
                 advanced: Default::default(),
             },
             order: 45,
