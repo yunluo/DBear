@@ -1681,7 +1681,23 @@ impl GridView {
                     .child(t!("grid.read_only").to_string()),
             );
         }
-        actions = actions
+
+        // DBeaver packs the whole footer on one row, left to right: refresh first, then the edit
+        // actions, the pager, the row count, the selection stats and the fetch status last.
+        let divider = || {
+            div()
+                .w(px(1.0))
+                .h(px(14.0))
+                .mx_1()
+                .flex_none()
+                .bg(rgb(theme.border))
+        };
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_none()
             .child(self.grid_icon_button(
                 "grid-refresh",
                 "icons/refresh.svg",
@@ -1691,39 +1707,6 @@ impl GridView {
                 Some(&GridRefresh),
                 cx.listener(|this, _event, _window, cx| this.refresh(cx)),
             ))
-            .when_some(selection_info, |row, text| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .ml_2()
-                        .text_size(px(11.0))
-                        .text_color(rgb(muted))
-                        .whitespace_nowrap()
-                        .child(text),
-                )
-            })
-            .when_some(sum, |row, sum| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.0))
-                        .text_color(rgb(theme.danger))
-                        .whitespace_nowrap()
-                        .child(t!("grid.selection_sum", sum = sum).to_string()),
-                )
-            });
-
-        let mut controls = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .px_2()
-            .h(px(30.0))
-            .flex_none()
-            .bg(rgb(theme.toolbar_bg))
-            .border_t_1()
-            .border_color(rgb(theme.border))
             .child(actions);
 
         let pager = self.state.sql.is_none().then(|| {
@@ -1784,34 +1767,103 @@ impl GridView {
                 ))
                 .child(self.render_form_toggle(cx))
         });
-        // Navicat's grid shows the last fetch's duration next to the pager; the 耗时 label sits
-        // just left of it so the eye finds the time and the page controls together.
-        let timing = self.state.elapsed.map(|elapsed| {
-            t!(
-                "grid.query_time",
-                seconds = format!("{:.3}", elapsed.as_secs_f64())
-            )
-            .to_string()
-        });
-        if timing.is_some() || pager.is_some() {
-            let mut right = div().flex().flex_row().items_center().gap_2();
-            if let Some(timing) = timing {
-                // A very small font step down, so it reads as a status annotation, not a control.
-                right = right.child(
+        // The pager sits where DBeaver's navigation toolbar does, right after the edit actions.
+        if let Some(pager) = pager {
+            bar = bar.child(divider()).child(pager);
+        }
+
+        // DBeaver's row-count slot: thousands-grouped, `+` while the fetch was cut short or the
+        // total is unknown, 没有数据 before rows arrive.
+        let row_count = if self.state.rows.is_empty() {
+            t!("grid.row_count_no_data").to_string()
+        } else {
+            let count = self
+                .state
+                .total_rows
+                .unwrap_or(self.state.rows.len() as u64);
+            let plus = self.state.truncated || self.state.total_rows.is_none();
+            if plus {
+                format!("{}+", format_row_count(count))
+            } else {
+                format_row_count(count)
+            }
+        };
+        bar = bar.child(
+            div()
+                .id("grid-row-count")
+                .flex_none()
+                .text_size(px(12.0))
+                .text_color(rgb(active))
+                .whitespace_nowrap()
+                .tooltip(ui::text_tooltip(t!("grid.row_count_tooltip").to_string()))
+                .child(row_count),
+        );
+        // DBeaver's selection stats and the Excel-style sum follow the count.
+        if let Some(text) = selection_info {
+            bar = bar.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(rgb(muted))
+                    .whitespace_nowrap()
+                    .child(text),
+            );
+        }
+        if let Some(sum) = sum {
+            bar = bar.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.danger))
+                    .whitespace_nowrap()
+                    .child(t!("grid.selection_sum", sum = sum).to_string()),
+            );
+        }
+        // A fetch on a grid without a toolbar (SQL results) spins here, next to its status.
+        if (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar {
+            bar = bar.child(self.render_loading_spinner());
+        }
+        // The fetch status fills the rest of the row — DBeaver's status label.
+        let status = if self.state.rows.is_empty() {
+            if self.state.all_columns.is_empty() {
+                t!("grid.status_empty").to_string()
+            } else {
+                t!("grid.status_no_data").to_string()
+            }
+        } else {
+            match self.state.elapsed {
+                Some(elapsed) => t!(
+                    "grid.status_fetched",
+                    rows = self.state.rows.len(),
+                    seconds = format!("{:.3}", elapsed.as_secs_f64())
+                )
+                .to_string(),
+                None => t!("grid.status_fetched_only", rows = self.state.rows.len()).to_string(),
+            }
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(28.0))
+            .flex_none()
+            .overflow_hidden()
+            .bg(rgb(theme.toolbar_bg))
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .child(
+                bar.child(
                     div()
-                        .flex_none()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_size(px(11.0))
                         .text_color(rgb(muted))
-                        .whitespace_nowrap()
-                        .child(timing),
-                );
-            }
-            if let Some(pager) = pager {
-                right = right.child(pager);
-            }
-            controls = controls.child(right);
-        }
-        controls
+                        .child(status),
+                ),
+            )
     }
 
     /// The footer's 编辑表单 toggle, right of the page-size gear. It only lights up (and is only
@@ -2072,44 +2124,6 @@ impl GridView {
 
     pub(super) fn render_grid_status(&mut self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
-        let end = self
-            .state
-            .page_index
-            .saturating_mul(self.state.page_size)
-            .saturating_add(self.state.rows.len() as u64);
-        // Some drivers do not report a total row count; then the "N total" half is omitted rather
-        // than shown as a misleading 0.
-        let info = match self.state.total_rows {
-            // A query grid cut at the row limit must not present the cap as the full total.
-            Some(total) if self.state.truncated => t!(
-                "grid.page_info_truncated",
-                end = end,
-                total = total,
-                page = self.state.page_index + 1
-            )
-            .to_string(),
-            Some(total) => t!(
-                "grid.page_info",
-                end = end,
-                total = total,
-                page = self.state.page_index + 1
-            )
-            .to_string(),
-            // A page with an unknown total may have a count in flight; say so instead of
-            // looking like the total is simply unavailable.
-            None if self.counting_filter.is_some() => t!(
-                "grid.page_info_counting",
-                end = end,
-                page = self.state.page_index + 1
-            )
-            .to_string(),
-            None => t!(
-                "grid.page_info_unknown",
-                end = end,
-                page = self.state.page_index + 1
-            )
-            .to_string(),
-        };
         // The SQL the grid ran: a hand-selectable line (drag, double-click to select all, Ctrl+C)
         // so the user can copy the exact statement from the status bar. It stays visible while
         // cells are selected — a freshly loaded page selects its first record, which used to hide
@@ -2139,8 +2153,6 @@ impl GridView {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .gap_4()
             .px_2()
             .h(px(24.0))
             .flex_none()
@@ -2165,43 +2177,22 @@ impl GridView {
                     })
                     .child(message),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_4()
-                    .flex_none()
-                    // Grids without a toolbar (SQL results) report the fetch here instead.
-                    .when(
-                        (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar,
-                        |right| right.child(self.render_loading_spinner()),
-                    )
-                    .child(info),
-            )
     }
 
-    /// The `已选 N 行, M 列` annotation for the current selection, if any. It lives in the record
-    /// toolbar above the status line, so the line below is free for the whole SQL statement.
+    /// DBeaver's selection stats: `行数: X, 列数: Y, 单元格数: Z` for the current selection.
     fn selection_info_text(&self) -> Option<String> {
         let selection = self.state.selection.as_ref()?;
-        let (start_row, end_row) = selection.rows();
-        let (start_col, end_col) = selection.cols();
-        Some(if selection.ranges.len() > 1 {
-            t!(
-                "grid.selection_info",
-                rows = selection.row_indices().len(),
-                cols = selection.col_indices().len()
-            )
-            .to_string()
-        } else {
-            t!(
-                "grid.selection_info",
-                rows = end_row - start_row + 1,
-                cols = end_col - start_col + 1
-            )
-            .to_string()
-        })
+        let rows = selection.row_indices().len();
+        let cols = selection.col_indices().len();
+        if rows == 0 || cols == 0 {
+            return None;
+        }
+        Some(format!(
+            "{}, {}, {}",
+            t!("grid.selection_stat_rows", rows = rows).to_string(),
+            t!("grid.selection_stat_columns", cols = cols).to_string(),
+            t!("grid.selection_stat_cells", cells = rows * cols).to_string()
+        ))
     }
 
     /// The status bar's SQL line, hand-selectable: drag to select, double-click to select the whole
@@ -2661,4 +2652,17 @@ mod tests {
         let sum = NumericSum::default();
         assert!(sum.render().is_none());
     }
+}
+
+/// 12,345 — DBeaver's row-count grouping (#,##0).
+fn format_row_count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }

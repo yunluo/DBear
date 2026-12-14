@@ -1660,9 +1660,11 @@ impl Render for GridView {
         if key_page {
             root = root.child(self.render_key_page_footer(theme, cx));
         } else if self.state.show_footer {
-            root = root
-                .child(self.render_grid_controls(cx))
-                .child(self.render_grid_status(cx));
+            root = root.child(self.render_grid_controls(cx));
+            // The SQL strip is a query-result-only row; table grids keep a single footer row.
+            if !self.state.sql().is_empty() {
+                root = root.child(self.render_grid_status(cx));
+            }
         }
 
         root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
