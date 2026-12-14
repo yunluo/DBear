@@ -35,9 +35,11 @@ pub use model::{
     ConnectionConfig, ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, ExcludeDef,
     FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator, ForeignKeyDef,
     IndexColumnDef, IndexDef, ObjectCreate, ObjectDump, ObjectKind, ObjectNamespace, PageRequest,
-    QueryResult, RowInsert, RowUpdate, RuleDef, SavedBackup, SavedBackupSelection, SavedQuery,
-    SavedTransfer, SortColumn, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
-    TransferMode, TriggerDef, UniqueKeyDef, reference_order,
+    QueryResult, RowInsert, RowUpdate, RuleDef, SECRET_ODBC_CONNECTION_STRING,
+    SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection, SavedQuery, SavedTransfer,
+    SortColumn, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TransferMode,
+    TriggerDef, UniqueKeyDef, profile_secret_fields, reference_order, set_profile_secret_field,
+    strip_odbc_password,
 };
 pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};
 pub use portable::{LogicalType, map_schema, map_table_name};

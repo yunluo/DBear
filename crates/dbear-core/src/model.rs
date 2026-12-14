@@ -64,6 +64,102 @@ pub struct ConnectionConfig {
     pub settings: ConnectionOptions,
 }
 
+/// The profile option holding the Oracle wallet password.
+pub const SECRET_WALLET_PASSWORD: &str = "oracle.wallet_password";
+/// The profile option holding a raw ODBC connection string, which may embed `PWD=`.
+pub const SECRET_ODBC_CONNECTION_STRING: &str = "odbc.connection_string";
+
+/// Every value in `profile` that must not be written to `connections.json` in plain text: tunnel
+/// and proxy passwords, the Oracle wallet password, and the ODBC connection string (it may embed
+/// `PWD=`). The keys are stable; the at-rest encryption and the export format address fields by
+/// them.
+pub fn profile_secret_fields(profile: &ConnectionProfile) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    for (index, layer) in profile.settings.tunnel.iter().enumerate() {
+        if !layer.password.is_empty() {
+            fields.push((format!("tunnel.{index}.password"), layer.password.clone()));
+        }
+    }
+    for key in [SECRET_WALLET_PASSWORD, SECRET_ODBC_CONNECTION_STRING] {
+        if let Some(value) = profile.options.get(key).filter(|value| !value.is_empty()) {
+            fields.push((key.to_string(), value.clone()));
+        }
+    }
+    fields
+}
+
+/// Write one secret field back into `profile`; `None` or an empty value removes it.
+pub fn set_profile_secret_field(profile: &mut ConnectionProfile, key: &str, value: Option<String>) {
+    if let Some(index) = key
+        .strip_prefix("tunnel.")
+        .and_then(|rest| rest.strip_suffix(".password"))
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        if let Some(layer) = profile.settings.tunnel.get_mut(index) {
+            layer.password = value.unwrap_or_default();
+        }
+        return;
+    }
+    if key == SECRET_WALLET_PASSWORD || key == SECRET_ODBC_CONNECTION_STRING {
+        match value {
+            Some(value) if !value.is_empty() => {
+                profile.options.insert(key.to_string(), value);
+            }
+            _ => {
+                profile.options.remove(key);
+            }
+        }
+    }
+}
+
+/// Remove the `PWD`/`Password` attributes from an ODBC connection string, keeping every other
+/// attribute. A `{…}` value may contain semicolons, and `}}` inside braces is a literal brace.
+pub fn strip_odbc_password(connection_string: &str) -> String {
+    let mut attributes: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_braces = false;
+    let mut chars = connection_string.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '{' if !in_braces => {
+                in_braces = true;
+                current.push(character);
+            }
+            '}' if in_braces => {
+                current.push(character);
+                if chars.peek() == Some(&'}') {
+                    current.push('}');
+                    let _ = chars.next();
+                } else {
+                    in_braces = false;
+                }
+            }
+            ';' if !in_braces => {
+                push_odbc_attribute(&mut attributes, &current);
+                current.clear();
+            }
+            _ => current.push(character),
+        }
+    }
+    push_odbc_attribute(&mut attributes, &current);
+    attributes.join(";")
+}
+
+fn push_odbc_attribute(attributes: &mut Vec<String>, attribute: &str) {
+    let attribute = attribute.trim();
+    if attribute.is_empty() {
+        return;
+    }
+    let key = attribute
+        .split_once('=')
+        .map(|(key, _)| key.trim())
+        .unwrap_or(attribute);
+    if key.eq_ignore_ascii_case("pwd") || key.eq_ignore_ascii_case("password") {
+        return;
+    }
+    attributes.push(attribute.to_string());
+}
+
 /// A named SQL query saved by the user. Queries are filed under a connection (by profile id, so
 /// they survive reordering/renaming the connection) and a database name, optionally narrowed to a
 /// schema (SQL Server/PostgreSQL).
@@ -1059,5 +1155,87 @@ mod reference_order_tests {
             ("[dbo].[users]".to_string(), Vec::new()),
         ];
         assert_eq!(reference_order(&tables), vec![1, 0]);
+    }
+}
+
+#[cfg(test)]
+mod secret_field_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::options::{ConnectionOptions, TunnelAuth, TunnelKind, TunnelLayer};
+
+    fn profile() -> ConnectionProfile {
+        ConnectionProfile {
+            id: "conn-1".to_string(),
+            name: "test".to_string(),
+            driver: DriverId::new("postgresql"),
+            host: String::new(),
+            port: 5432,
+            username: String::new(),
+            database: None,
+            options: BTreeMap::new(),
+            settings: ConnectionOptions::default(),
+        }
+    }
+
+    #[test]
+    fn collects_and_restores_every_secret_field() {
+        let mut profile = profile();
+        profile.settings.tunnel = vec![TunnelLayer {
+            kind: TunnelKind::Ssh,
+            host: "jump.example.com".to_string(),
+            port: 22,
+            username: "u".to_string(),
+            password: "ssh-secret".to_string(),
+            key_path: String::new(),
+            auth: TunnelAuth::Password,
+        }];
+        profile
+            .options
+            .insert(SECRET_WALLET_PASSWORD.to_string(), "wallet".to_string());
+        profile.options.insert(
+            SECRET_ODBC_CONNECTION_STRING.to_string(),
+            "DSN=erp;PWD=x".to_string(),
+        );
+
+        let fields = profile_secret_fields(&profile);
+        assert_eq!(fields.len(), 3);
+        assert!(
+            fields
+                .iter()
+                .any(|(key, value)| key == "tunnel.0.password" && value == "ssh-secret")
+        );
+
+        for (key, value) in &fields {
+            set_profile_secret_field(&mut profile, key, Some(value.clone()));
+        }
+        assert_eq!(profile.settings.tunnel[0].password, "ssh-secret");
+        assert_eq!(
+            profile
+                .options
+                .get(SECRET_WALLET_PASSWORD)
+                .map(String::as_str),
+            Some("wallet")
+        );
+
+        for (key, _) in &fields {
+            set_profile_secret_field(&mut profile, key, None);
+        }
+        assert!(profile_secret_fields(&profile).is_empty());
+    }
+
+    #[test]
+    fn odbc_strings_lose_only_the_password_attribute() {
+        assert_eq!(
+            strip_odbc_password("DSN=erp;UID=root;PWD=secret;Encrypt=yes"),
+            "DSN=erp;UID=root;Encrypt=yes"
+        );
+        assert_eq!(
+            strip_odbc_password("Driver={ODBC Driver 18};PWD={p;a}ss;Server=db"),
+            "Driver={ODBC Driver 18};Server=db"
+        );
+        assert_eq!(strip_odbc_password("password=x;DSN=erp"), "DSN=erp");
+        assert_eq!(strip_odbc_password("DSN=erp"), "DSN=erp");
     }
 }

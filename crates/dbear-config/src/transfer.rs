@@ -80,6 +80,12 @@ pub struct TransferConnection {
     /// the export left it out or the source could not be decrypted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Tunnel/proxy passwords, the Oracle wallet password and the ODBC connection string. They
+    /// never appear in `options`/`settings` of an export: when the export carries passwords they
+    /// travel here, protected by the bundle's key; otherwise they are omitted (the ODBC string may
+    /// keep its non-password attributes).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_fields: BTreeMap<String, String>,
     /// The optional environment colour id (`red`/`yellow`/`green`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -175,6 +181,12 @@ pub fn serialize_dbear(file: &ConnectionsFile) -> Result<String, TransferError> 
             connection.password = Some(encrypt_password(&password)?);
             encrypted = true;
         }
+        for value in connection.secret_fields.values_mut() {
+            if !value.is_empty() {
+                *value = encrypt_password(value)?;
+                encrypted = true;
+            }
+        }
     }
     if encrypted {
         file.password_protection = PasswordProtection::Builtin;
@@ -185,7 +197,7 @@ pub fn serialize_dbear(file: &ConnectionsFile) -> Result<String, TransferError> 
 /// Build a [`ConnectionProfile`] from a transfer entry, generating a fresh id. `name` is the
 /// already-deduplicated name the caller chose.
 pub fn to_profile(connection: &TransferConnection, id: String, name: String) -> ConnectionProfile {
-    ConnectionProfile {
+    let mut profile = ConnectionProfile {
         id,
         name,
         driver: dbear_core::DriverId::new(connection.driver.clone()),
@@ -195,7 +207,12 @@ pub fn to_profile(connection: &TransferConnection, id: String, name: String) -> 
         database: connection.database.clone(),
         options: connection.options.clone(),
         settings: connection.settings.clone(),
+    };
+    // Only the known secret-bearing keys are restored; anything else in the file is ignored.
+    for (key, value) in &connection.secret_fields {
+        dbear_core::set_profile_secret_field(&mut profile, key, Some(value.clone()));
     }
+    profile
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -220,6 +237,16 @@ fn parse_dbear(content: &str) -> Result<ParsedConnections, TransferError> {
                     None => passwords_failed += 1,
                 }
             }
+            let mut secret_fields = BTreeMap::new();
+            for (key, token) in std::mem::take(&mut connection.secret_fields) {
+                match decrypt_password(&token) {
+                    Some(value) => {
+                        secret_fields.insert(key, value);
+                    }
+                    None => passwords_failed += 1,
+                }
+            }
+            connection.secret_fields = secret_fields;
         }
     }
     Ok(ParsedConnections {
@@ -378,6 +405,7 @@ fn navicat_connection(values: &BTreeMap<String, String>) -> Option<(TransferConn
             options,
             settings,
             password,
+            secret_fields: BTreeMap::new(),
             color: None,
         },
         password_failed,
@@ -717,6 +745,7 @@ fn dbx_connection(value: &serde_json::Value) -> Option<TransferConnection> {
         options,
         settings,
         password: get_str(object, "password").filter(|value| !value.is_empty()),
+        secret_fields: BTreeMap::new(),
         color: get_str(object, "color").filter(|value| !value.is_empty()),
     })
 }
@@ -959,6 +988,7 @@ fn dbeaver_connection(id: &str, entry: &serde_json::Value) -> Option<TransferCon
         options: BTreeMap::new(),
         settings,
         password: None,
+        secret_fields: BTreeMap::new(),
         color: None,
     })
 }
@@ -1151,6 +1181,7 @@ mod tests {
                     options: BTreeMap::from([("mysql.ssl".to_string(), "x".to_string())]),
                     settings: ConnectionOptions::default(),
                     password: Some("secret".to_string()),
+                    secret_fields: BTreeMap::new(),
                     color: Some("red".to_string()),
                 },
                 TransferConnection {
@@ -1164,6 +1195,7 @@ mod tests {
                     options: BTreeMap::new(),
                     settings: ConnectionOptions::default(),
                     password: None,
+                    secret_fields: BTreeMap::new(),
                     color: None,
                 },
                 TransferConnection {
@@ -1177,6 +1209,7 @@ mod tests {
                     options: BTreeMap::new(),
                     settings: ConnectionOptions::default(),
                     password: None,
+                    secret_fields: BTreeMap::new(),
                     color: None,
                 },
             ],
@@ -1196,6 +1229,57 @@ mod tests {
     }
 
     #[test]
+    fn dbear_protects_and_restores_the_extra_secret_fields() {
+        let mut secret_fields = BTreeMap::new();
+        secret_fields.insert("tunnel.0.password".to_string(), "jump-secret".to_string());
+        secret_fields.insert(
+            dbear_core::SECRET_WALLET_PASSWORD.to_string(),
+            "wallet-secret".to_string(),
+        );
+        let file = build_dbear_file(
+            vec![TransferConnection {
+                id: None,
+                name: "A".to_string(),
+                driver: "oracle".to_string(),
+                host: "db".to_string(),
+                port: 1521,
+                username: "scott".to_string(),
+                database: None,
+                options: BTreeMap::new(),
+                settings: ConnectionOptions::default(),
+                password: None,
+                secret_fields: secret_fields.clone(),
+                color: None,
+            }],
+            Vec::new(),
+        );
+        let text = serialize_dbear(&file).unwrap();
+        assert!(
+            !text.contains("jump-secret"),
+            "tunnel password must not be plaintext"
+        );
+        assert!(
+            !text.contains("wallet-secret"),
+            "wallet password must not be plaintext"
+        );
+        assert!(text.contains("\"builtin\""));
+
+        let parsed = parse(&text, SourceFormat::DBear).unwrap();
+        assert_eq!(parsed.connections[0].secret_fields, secret_fields);
+        let profile = to_profile(
+            &parsed.connections[0],
+            "conn-1".to_string(),
+            "A".to_string(),
+        );
+        assert!(
+            dbear_core::profile_secret_fields(&profile)
+                .iter()
+                .any(|(key, value)| key == dbear_core::SECRET_WALLET_PASSWORD
+                    && value == "wallet-secret")
+        );
+    }
+
+    #[test]
     fn dbear_without_password_stays_password_free() {
         let file = build_dbear_file(
             vec![TransferConnection {
@@ -1209,6 +1293,7 @@ mod tests {
                 options: BTreeMap::new(),
                 settings: ConnectionOptions::default(),
                 password: None,
+                secret_fields: BTreeMap::new(),
                 color: None,
             }],
             Vec::new(),

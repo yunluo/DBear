@@ -3565,7 +3565,25 @@ impl AppView {
             .load_profiles()
             .unwrap_or_default()
             .into_iter()
-            .map(|profile| {
+            .map(|mut profile| {
+                // Tunnel/proxy passwords, the Oracle wallet password and the ODBC connection
+                // string are stored encrypted in `connections.json`. A protected value that cannot
+                // be decrypted (a lost key) is cleared instead of being used as a password.
+                for (key, value) in dbear_core::profile_secret_fields(&profile) {
+                    match config.unprotect_secret(&value) {
+                        Ok(Some(plaintext)) => {
+                            dbear_core::set_profile_secret_field(
+                                &mut profile,
+                                &key,
+                                Some(plaintext),
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            dbear_core::set_profile_secret_field(&mut profile, &key, None);
+                        }
+                    }
+                }
                 let password = secrets.get(&profile.id).cloned();
                 let password_saved = password.is_some();
                 let expanded =

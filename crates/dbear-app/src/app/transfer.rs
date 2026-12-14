@@ -367,6 +367,29 @@ impl AppView {
             let Some(node) = self.connections.get(*index) else {
                 continue;
             };
+            // Tunnel/wallet/ODBC secrets never go into `options`/`settings` of an export: they
+            // travel in the protected `secret_fields` section when the export carries passwords,
+            // and are omitted otherwise (the ODBC string keeps its non-password attributes).
+            let mut sanitized = node.profile.clone();
+            let secret_fields: std::collections::BTreeMap<String, String> = if include_passwords {
+                dbear_core::profile_secret_fields(&sanitized)
+                    .into_iter()
+                    .collect()
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            for (key, _) in dbear_core::profile_secret_fields(&sanitized) {
+                if !include_passwords && key == dbear_core::SECRET_ODBC_CONNECTION_STRING {
+                    let stripped = sanitized
+                        .options
+                        .get(&key)
+                        .map(|value| dbear_core::strip_odbc_password(value))
+                        .unwrap_or_default();
+                    dbear_core::set_profile_secret_field(&mut sanitized, &key, Some(stripped));
+                } else {
+                    dbear_core::set_profile_secret_field(&mut sanitized, &key, None);
+                }
+            }
             connections.push(TransferConnection {
                 id: Some(node.profile.id.clone()),
                 name: node.profile.name.clone(),
@@ -375,13 +398,14 @@ impl AppView {
                 port: node.profile.port,
                 username: node.profile.username.clone(),
                 database: node.profile.database.clone(),
-                options: node.profile.options.clone(),
-                settings: node.profile.settings.clone(),
+                options: sanitized.options,
+                settings: sanitized.settings,
                 password: if include_passwords {
                     node.password.clone()
                 } else {
                     None
                 },
+                secret_fields,
                 color: self.connection_colors.get(&node.profile.id).cloned(),
             });
         }

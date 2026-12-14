@@ -959,6 +959,17 @@ impl ConfigStore {
         secrets::save(&self.root, secrets)
     }
 
+    /// Encrypt one profile field before `connections.json` is written.
+    pub fn protect_secret(&self, plaintext: &str) -> ConfigResult<String> {
+        secrets::protect_field(&self.root, plaintext)
+    }
+
+    /// Decrypt one profile field read from `connections.json`: `Ok(None)` for a plain legacy
+    /// value, an error when a protected value cannot be decrypted.
+    pub fn unprotect_secret(&self, value: &str) -> ConfigResult<Option<String>> {
+        secrets::unprotect_field(&self.root, value)
+    }
+
     pub fn load_settings(&self) -> ConfigResult<AppSettings> {
         let path = self.settings_path();
         if !path.exists() {

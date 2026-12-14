@@ -61,6 +61,26 @@ pub(crate) fn save(root: &Path, secrets: &BTreeMap<String, String>) -> ConfigRes
     Ok(())
 }
 
+/// Prefix marking a protected profile field stored in `connections.json`.
+pub(crate) const FIELD_PREFIX: &str = "enc:v1:";
+
+/// Encrypt one profile field (a tunnel password, the wallet password, an ODBC connection string)
+/// before it is written to `connections.json`.
+pub(crate) fn protect_field(root: &Path, plaintext: &str) -> ConfigResult<String> {
+    let cipher = cipher_for(root)?;
+    Ok(format!("{FIELD_PREFIX}{}", encrypt(&cipher, plaintext)?))
+}
+
+/// Decrypt one profile field. `Ok(None)` when the value is plain (a legacy profile); an error when
+/// it carries the prefix but cannot be decrypted (a lost key or a damaged file).
+pub(crate) fn unprotect_field(root: &Path, value: &str) -> ConfigResult<Option<String>> {
+    let Some(token) = value.strip_prefix(FIELD_PREFIX) else {
+        return Ok(None);
+    };
+    let cipher = cipher_for(root)?;
+    decrypt(&cipher, token).map(Some).ok_or(ConfigError::Crypto)
+}
+
 fn cipher_for(root: &Path) -> ConfigResult<XChaCha20Poly1305> {
     let key = load_or_create_key(root)?;
     XChaCha20Poly1305::new_from_slice(&key).map_err(|_| ConfigError::Crypto)
@@ -133,6 +153,26 @@ mod tests {
 
         let loaded = load(&root).expect("load");
         assert_eq!(loaded, secrets);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_profile_fields_round_trip_and_are_marked() {
+        let root = std::env::temp_dir().join(format!("dbear-fields-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        let token = protect_field(&root, "wallet-pass").expect("protect");
+        assert!(token.starts_with(FIELD_PREFIX));
+        assert!(!token.contains("wallet-pass"));
+        assert_eq!(
+            unprotect_field(&root, &token)
+                .expect("unprotect")
+                .as_deref(),
+            Some("wallet-pass")
+        );
+        // A legacy plain value is not treated as protected.
+        assert_eq!(unprotect_field(&root, "plain").expect("plain"), None);
 
         let _ = fs::remove_dir_all(&root);
     }

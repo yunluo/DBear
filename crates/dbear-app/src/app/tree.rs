@@ -624,14 +624,8 @@ impl AppView {
             }
         }
 
-        let profiles: Vec<_> = self
-            .connections
-            .iter()
-            .map(|node| node.profile.clone())
-            .collect();
-        if let Err(error) = self.config.save_profiles(&profiles) {
-            self.warn_persist("connections", error, cx);
-        }
+        // Through `persist_profiles`, which encrypts the profile's secret fields first.
+        self.persist_profiles(cx);
         self.persist_secrets(cx);
         self.persist_settings();
 
@@ -643,11 +637,33 @@ impl AppView {
 
     /// Persist the connection profiles, reporting a write failure instead of dropping it.
     pub(super) fn persist_profiles(&mut self, cx: &mut Context<'_, Self>) {
-        let profiles: Vec<_> = self
-            .connections
-            .iter()
-            .map(|node| node.profile.clone())
-            .collect();
+        // Tunnel/proxy passwords, the Oracle wallet password and the ODBC connection string never
+        // reach `connections.json` in plain text: each is encrypted with the local key first.
+        let mut profiles = Vec::with_capacity(self.connections.len());
+        let mut failure = None;
+        for node in &self.connections {
+            let mut profile = node.profile.clone();
+            for (key, value) in dbear_core::profile_secret_fields(&profile) {
+                match self.config.protect_secret(&value) {
+                    Ok(token) => {
+                        dbear_core::set_profile_secret_field(&mut profile, &key, Some(token));
+                    }
+                    Err(error) => {
+                        // Never fall back to writing the secret in plain text.
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+            profiles.push(profile);
+        }
+        if let Some(error) = failure {
+            self.warn_persist("passwords", error, cx);
+            return;
+        }
         if let Err(error) = self.config.save_profiles(&profiles) {
             self.warn_persist("connections", error, cx);
         }
