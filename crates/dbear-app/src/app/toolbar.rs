@@ -597,6 +597,8 @@ impl AppView {
             return;
         }
         self.main_tab = tab;
+        // A management tab replaces any open 管理/系统信息 catalog page.
+        self.catalog_page = None;
         // Clicking a main tab clears that list's own search even while 保留对象搜索 is on (the
         // setting keeps searches across database/connection switches, not a re-entry into the tab).
         self.clear_main_tab_search(tab, cx);

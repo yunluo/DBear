@@ -253,6 +253,9 @@ impl AppView {
                 schema,
             } => self.delete_schema(connection_index, database_index, schema, cx),
             DeleteConfirm::ResourceEntry { target, .. } => self.delete_resource_entry(target, cx),
+            DeleteConfirm::BackendAction { pid, cancel } => {
+                self.catalog_backend_action(pid, cancel, cx)
+            }
         }
         cx.notify();
     }

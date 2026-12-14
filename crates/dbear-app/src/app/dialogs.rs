@@ -2248,6 +2248,29 @@ impl AppView {
                     t!("resources.delete_button").to_string(),
                 )
             }
+            Some(DeleteConfirm::BackendAction { pid, cancel }) => (
+                t!(if *cancel {
+                    "catalog.confirm.cancel_title"
+                } else {
+                    "catalog.confirm.terminate_title"
+                })
+                .to_string(),
+                t!(
+                    if *cancel {
+                        "catalog.confirm.cancel_message"
+                    } else {
+                        "catalog.confirm.terminate_message"
+                    },
+                    pid = *pid
+                )
+                .to_string(),
+                t!(if *cancel {
+                    "catalog.action.cancel_query"
+                } else {
+                    "catalog.action.terminate"
+                })
+                .to_string(),
+            ),
             None => (String::new(), String::new(), t!("form.ok").to_string()),
         }
     }

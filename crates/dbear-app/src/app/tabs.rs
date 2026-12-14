@@ -217,6 +217,9 @@ impl AppView {
             } else if self.main_tab == MainTab::Dashboard {
                 main_zoom = true;
                 self.render_dashboard_detail(window, cx).into_any_element()
+            } else if self.catalog_page.is_some() {
+                main_zoom = true;
+                self.render_catalog_page(window, cx)
             } else if matches!(self.main_tab, MainTab::Functions | MainTab::Views)
                 && self.object_pane.is_none()
             {

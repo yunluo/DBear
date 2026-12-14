@@ -937,6 +937,13 @@ impl TreePane {
         Some((parent_id, selectable))
     }
 
+    /// Select a row by id without navigating (e.g. the 角色 catalog row pointing the Users page
+    /// at its connection). The row itself is only highlighted if it is on screen.
+    pub(super) fn select_row(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        self.selected = Some(id.to_string());
+        cx.notify();
+    }
+
     /// Select row `index` from the keyboard: highlight it, keep the multi-selection in step and
     /// scroll it into view.
     fn nav_select(&mut self, index: usize, cx: &mut Context<'_, Self>) {

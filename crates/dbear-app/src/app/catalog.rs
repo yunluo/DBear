@@ -1,0 +1,813 @@
+//! The 管理/系统信息 catalog pages opened from the connection tree's PostgreSQL nodes:
+//! the session manager (会话管理器), the lock manager (锁管理器) and the read-only catalog
+//! listings (事件触发器/扩展/存储/访问方法/编码/排序规则/语言/可用的扩展/库信息). The tree
+//! rows themselves are static labels; a page's data loads lazily the first time it opens.
+
+use super::*;
+
+/// Which server view a catalog page shows. `List` covers the plain read-only listings; the
+/// sessions and locks pages add per-row actions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CatalogView {
+    Sessions,
+    Locks,
+    List(CatalogKind),
+}
+
+impl CatalogView {
+    /// The stable id used in tree row ids (`catalog-{conn}-{db}-{id}`).
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            CatalogView::Sessions => "sessions",
+            CatalogView::Locks => "locks",
+            CatalogView::List(kind) => catalog_kind_id(kind),
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            CatalogView::Sessions => "catalog.sessions",
+            CatalogView::Locks => "catalog.locks",
+            CatalogView::List(kind) => catalog_kind_label_key(kind),
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            CatalogView::Sessions => "icons/monitor.svg",
+            CatalogView::Locks => "icons/lock.svg",
+            CatalogView::List(kind) => catalog_kind_icon(kind),
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "sessions" => return Some(CatalogView::Sessions),
+            "locks" => return Some(CatalogView::Locks),
+            _ => {}
+        }
+        catalog_kind_from_id(id).map(CatalogView::List)
+    }
+
+    /// The localized column headers of the view (plain listings only).
+    fn columns(self) -> &'static [&'static str] {
+        match self {
+            CatalogView::List(kind) => catalog_kind_columns(kind),
+            _ => &[],
+        }
+    }
+
+    /// The relative cell widths of the view's columns (plain listings only).
+    fn widths(self) -> &'static [f32] {
+        match self {
+            CatalogView::List(kind) => catalog_kind_widths(kind),
+            _ => &[],
+        }
+    }
+}
+
+pub(super) fn catalog_kind_id(kind: CatalogKind) -> &'static str {
+    match kind {
+        CatalogKind::EventTriggers => "event-triggers",
+        CatalogKind::Extensions => "extensions",
+        CatalogKind::Tablespaces => "tablespaces",
+        CatalogKind::AccessMethods => "access-methods",
+        CatalogKind::Encodings => "encodings",
+        CatalogKind::Collations => "collations",
+        CatalogKind::Languages => "languages",
+        CatalogKind::AvailableExtensions => "available-extensions",
+        CatalogKind::DatabaseInfo => "database-info",
+    }
+}
+
+pub(super) fn catalog_kind_from_id(id: &str) -> Option<CatalogKind> {
+    let kind = match id {
+        "event-triggers" => CatalogKind::EventTriggers,
+        "extensions" => CatalogKind::Extensions,
+        "tablespaces" => CatalogKind::Tablespaces,
+        "access-methods" => CatalogKind::AccessMethods,
+        "encodings" => CatalogKind::Encodings,
+        "collations" => CatalogKind::Collations,
+        "languages" => CatalogKind::Languages,
+        "available-extensions" => CatalogKind::AvailableExtensions,
+        "database-info" => CatalogKind::DatabaseInfo,
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// The tree row's label key (also the page title's).
+pub(super) fn catalog_kind_label_key(kind: CatalogKind) -> &'static str {
+    match kind {
+        CatalogKind::EventTriggers => "catalog.kind.event_triggers",
+        CatalogKind::Extensions => "catalog.kind.extensions",
+        CatalogKind::Tablespaces => "catalog.kind.tablespaces",
+        CatalogKind::AccessMethods => "catalog.kind.access_methods",
+        CatalogKind::Encodings => "catalog.kind.encodings",
+        CatalogKind::Collations => "catalog.kind.collations",
+        CatalogKind::Languages => "catalog.kind.languages",
+        CatalogKind::AvailableExtensions => "catalog.kind.available_extensions",
+        CatalogKind::DatabaseInfo => "catalog.kind.database_info",
+    }
+}
+
+pub(super) fn catalog_kind_icon(kind: CatalogKind) -> &'static str {
+    match kind {
+        CatalogKind::EventTriggers => "icons/dbeaver/trigger.svg",
+        CatalogKind::Extensions => "icons/dbeaver/package.svg",
+        CatalogKind::Tablespaces => "icons/dbeaver/tablespace.svg",
+        CatalogKind::AccessMethods => "icons/dbeaver/index.svg",
+        CatalogKind::Encodings => "icons/text.svg",
+        CatalogKind::Collations => "icons/sort.svg",
+        CatalogKind::Languages => "icons/code.svg",
+        CatalogKind::AvailableExtensions => "icons/dbeaver/package.svg",
+        CatalogKind::DatabaseInfo => "icons/info.svg",
+    }
+}
+
+/// The localized column headers of a listing, in row-cell order.
+fn catalog_kind_columns(kind: CatalogKind) -> &'static [&'static str] {
+    match kind {
+        CatalogKind::EventTriggers => &[
+            "catalog.col.name",
+            "catalog.col.event",
+            "catalog.col.enabled",
+        ],
+        CatalogKind::Extensions => &[
+            "catalog.col.name",
+            "catalog.col.version",
+            "catalog.col.schema",
+            "catalog.col.description",
+        ],
+        CatalogKind::Tablespaces => &["catalog.col.name", "catalog.col.owner", "catalog.col.size"],
+        CatalogKind::AccessMethods => &["catalog.col.name", "catalog.col.type"],
+        CatalogKind::Encodings => &["catalog.col.encoding"],
+        CatalogKind::Collations => &["catalog.col.name", "catalog.col.provider"],
+        CatalogKind::Languages => &["catalog.col.name", "catalog.col.trusted"],
+        CatalogKind::AvailableExtensions => &[
+            "catalog.col.name",
+            "catalog.col.default_version",
+            "catalog.col.installed",
+        ],
+        // The key/value page supplies its own two headers (键/值).
+        CatalogKind::DatabaseInfo => &["catalog.col.key", "catalog.col.value"],
+    }
+}
+
+/// Relative cell widths of a listing's columns (`0.0` = stretch), matching `catalog_kind_columns`.
+fn catalog_kind_widths(kind: CatalogKind) -> &'static [f32] {
+    match kind {
+        CatalogKind::EventTriggers => &[240.0, 160.0, 80.0],
+        CatalogKind::Extensions => &[200.0, 110.0, 150.0, 0.0],
+        CatalogKind::Tablespaces => &[220.0, 160.0, 0.0],
+        CatalogKind::AccessMethods => &[240.0, 80.0],
+        CatalogKind::Encodings => &[0.0],
+        CatalogKind::Collations => &[280.0, 0.0],
+        CatalogKind::Languages => &[240.0, 90.0],
+        CatalogKind::AvailableExtensions => &[220.0, 130.0, 130.0],
+        CatalogKind::DatabaseInfo => &[200.0, 0.0],
+    }
+}
+
+/// The state of the 管理/系统信息 page currently shown in the main area. `None` when no
+/// catalog page is open (opening any object/tab hides it, like the dashboard page).
+#[derive(Clone)]
+pub(super) struct CatalogPageState {
+    pub(super) connection: usize,
+    /// The database a per-database listing is scoped to (`None` for connection-level views).
+    pub(super) database: Option<String>,
+    pub(super) view: CatalogView,
+    pub(super) data: Loadable<CatalogData>,
+}
+
+/// The fetched payload behind one catalog page.
+#[derive(Clone)]
+pub(super) enum CatalogData {
+    List(CatalogList),
+    Sessions(Vec<SessionInfo>),
+    Locks(Vec<LockInfo>),
+}
+
+impl AppView {
+    /// Whether a tree folder row (数据库/模式/管理/系统信息) is expanded. Folders start
+    /// expanded; the set holds the ones the user collapsed. In-memory only — like the resource
+    /// pane's roots, the state resets on the next launch.
+    pub(super) fn tree_folder_open(&self, id: &str) -> bool {
+        !self.tree_folder_collapsed.contains(id)
+    }
+
+    pub(super) fn toggle_tree_folder(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        if !self.tree_folder_collapsed.remove(id) {
+            self.tree_folder_collapsed.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Open one 管理/系统信息 view in the main area and fetch its data. Like the dashboard
+    /// page, an open catalog page hides the object grid/query/design it replaced.
+    pub(super) fn open_catalog_view(
+        &mut self,
+        connection: usize,
+        database: Option<String>,
+        view: CatalogView,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.active_grid = None;
+        self.active_query = None;
+        self.active_design = None;
+        self.main_tab = MainTab::Tables;
+        self.catalog_page = Some(CatalogPageState {
+            connection,
+            database: database.clone(),
+            view,
+            data: Loadable::Loading,
+        });
+        self.fetch_catalog(cx);
+        cx.notify();
+    }
+
+    /// Re-fetch the open catalog page's data (刷新 button, or after a session action).
+    pub(super) fn refresh_catalog_page(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(page) = self.catalog_page.as_mut() {
+            page.data = Loadable::Loading;
+        }
+        self.fetch_catalog(cx);
+        cx.notify();
+    }
+
+    fn fetch_catalog(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(page) = self.catalog_page.as_ref() else {
+            return;
+        };
+        let connection_index = page.connection;
+        let database = page.database.clone();
+        let view = page.view;
+        let Some(connection) = self.connection_arc(connection_index) else {
+            if let Some(page) = self.catalog_page.as_mut() {
+                page.data = Loadable::Failed(t!("info.not_connected").to_string());
+            }
+            cx.notify();
+            return;
+        };
+        let runtime = self.runtime.clone();
+        let task_database = database.clone();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    match view {
+                        CatalogView::Sessions => connection
+                            .list_sessions()
+                            .await
+                            .map(CatalogData::Sessions),
+                        CatalogView::Locks => connection.list_locks().await.map(CatalogData::Locks),
+                        CatalogView::List(kind) => connection
+                            .list_catalog(task_database.as_deref(), kind)
+                            .await
+                            .map(CatalogData::List),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(page) = app.catalog_page.as_mut() else {
+                    return;
+                };
+                // Another open replaced this page while the fetch was in flight: drop the result.
+                if page.connection != connection_index
+                    || page.database != database
+                    || page.view != view
+                {
+                    return;
+                }
+                page.data = match result {
+                    Ok(Ok(data)) => Loadable::Loaded(data),
+                    Ok(Err(error)) => Loadable::Failed(error.to_string()),
+                    Err(error) => Loadable::Failed(Error::other(error).to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Queue the confirm dialog for a session action; the actual signal runs from the confirm
+    /// execution (see `DeleteConfirm::BackendAction`).
+    pub(super) fn request_backend_action(&mut self, pid: u64, cancel: bool, cx: &mut Context<'_, Self>) {
+        self.delete_confirm = Some(DeleteConfirm::BackendAction { pid, cancel });
+        cx.notify();
+    }
+
+    /// Cancel or terminate one backend session from the sessions/locks page. The page refreshes
+    /// afterwards, so the row disappears (or the failure shows as a toast).
+    pub(super) fn catalog_backend_action(
+        &mut self,
+        pid: u64,
+        cancel: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(page) = self.catalog_page.as_ref() else {
+            return;
+        };
+        let Some(connection) = self.connection_arc(page.connection) else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    if cancel {
+                        connection.cancel_session(pid).await
+                    } else {
+                        connection.terminate_session(pid).await
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(())) => {
+                        let key = if cancel {
+                            "catalog.toast.cancelled"
+                        } else {
+                            "catalog.toast.terminated"
+                        };
+                        app.toast(ToastKind::Success, t!(key).to_string(), cx);
+                    }
+                    Ok(Err(error)) => app.toast(ToastKind::Error, error.to_string(), cx),
+                    Err(error) => {
+                        app.toast(ToastKind::Error, Error::other(error).to_string(), cx)
+                    }
+                }
+                app.refresh_catalog_page(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The 库级「角色」row: open the existing 用户 management page bound to that connection by
+    /// selecting the tree row it hangs under, so `users_connection_index` resolves to it.
+    pub(super) fn open_catalog_roles(
+        &mut self,
+        connection: usize,
+        database: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let id = format!("catalog-{connection}-{database}-roles");
+        self.tree_pane.update(cx, |tree, cx| tree.select_row(&id, cx));
+        self.select_main_tab(MainTab::Users, cx);
+        self.active_grid = None;
+        self.active_query = None;
+        self.active_design = None;
+        cx.notify();
+    }
+
+    // ----- Rendering -------------------------------------------------------------------------
+
+    /// The main-area page behind the tree's 管理/系统信息 nodes.
+    pub(super) fn render_catalog_page(
+        &self,
+        _window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let Some(page) = self.catalog_page.as_ref() else {
+            return div().into_any_element();
+        };
+        let connection_name = self
+            .connections
+            .get(page.connection)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let title = match page.view {
+            CatalogView::List(CatalogKind::DatabaseInfo) => t!(
+                "catalog.kind.database_info",
+                database = page.database.clone().unwrap_or_default()
+            )
+            .to_string(),
+            view => t!(view.label_key()).to_string(),
+        };
+
+        let body: AnyElement = match &page.data {
+            Loadable::Idle | Loadable::Loading => tree_message(
+                t!("common.loading").to_string(),
+                8.0,
+                theme.text_muted,
+            )
+            .into_any_element(),
+            Loadable::Failed(error) => {
+                tree_message(error.clone(), 8.0, theme.danger).into_any_element()
+            }
+            Loadable::Loaded(data) => match data {
+                CatalogData::List(list) => {
+                    if page.view == CatalogView::List(CatalogKind::DatabaseInfo) {
+                        Self::render_catalog_rows(
+                            theme,
+                            &["catalog.col.key", "catalog.col.value"],
+                            &[200.0, 0.0],
+                            &list.rows,
+                            &|text| catalog_info_key_label(text),
+                        )
+                    } else {
+                        Self::render_catalog_rows(
+                            theme,
+                            page.view.columns(),
+                            page.view.widths(),
+                            &list.rows,
+                            &|text| text.to_string(),
+                        )
+                    }
+                }
+                CatalogData::Sessions(sessions) => Self::render_sessions_table(theme, sessions, cx),
+                CatalogData::Locks(locks) => Self::render_locks_table(theme, locks, cx),
+            },
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_none()
+                    .h(px(40.0))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(tree_img(page.view.icon()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.text_muted))
+                            .child(if page.database.is_some() {
+                                format!("{connection_name} ▸ {}", page.database.clone().unwrap_or_default())
+                            } else {
+                                connection_name.clone()
+                            }),
+                    )
+                    .child(ui::button(
+                        "catalog-refresh",
+                        t!("catalog.action.refresh").to_string(),
+                        ui::ButtonKind::Normal,
+                        theme,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.refresh_catalog_page(cx);
+                        }),
+                    )),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The generic read-only listing: a header row plus one text row per entry. `translate_cell`
+    /// post-processes a cell before display (the key/value page localizes the key column).
+    fn render_catalog_rows(
+        theme: Theme,
+        column_keys: &[&'static str],
+        widths: &[f32],
+        rows: &[Vec<String>],
+        translate_cell: &dyn Fn(&str) -> String,
+    ) -> AnyElement {
+        let mut page = div()
+            .id("catalog-rows")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .overflow_x_scroll()
+            .text_size(px(12.0));
+        page = page.child(Self::catalog_header_row(theme, column_keys, widths));
+        if rows.is_empty() {
+            return page
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .py_8()
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("grid.no_rows").to_string()),
+                )
+                .into_any_element();
+        }
+        for row in rows {
+            let mut row_element = div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .h(px(24.0))
+                .items_center()
+                .border_b_1()
+                .border_color(rgb(theme.grid_line))
+                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)));
+            for (index, width) in widths.iter().enumerate() {
+                let text = row
+                    .get(index)
+                    .map(|text| translate_cell(text))
+                    .unwrap_or_default();
+                row_element = row_element.child(catalog_cell(text, *width, index != 0));
+            }
+            page = page.child(row_element);
+        }
+        page.into_any_element()
+    }
+
+    fn catalog_header_row(theme: Theme, column_keys: &[&'static str], widths: &[f32]) -> Div {
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h(px(26.0))
+            .items_center()
+            .bg(rgb(theme.header_bg))
+            .text_color(rgb(theme.text_muted))
+            .border_b_1()
+            .border_color(rgb(theme.border));
+        for (index, key) in column_keys.iter().enumerate() {
+            let width = widths.get(index).copied().unwrap_or(0.0);
+            header = header.child(
+                catalog_cell_width(width)
+                    .text_size(px(11.5))
+                    .child(t!(*key).to_string()),
+            );
+        }
+        header
+    }
+
+    /// The 会话管理器 table: one row per other backend, with 取消查询/终止连接 actions.
+    fn render_sessions_table(
+        theme: Theme,
+        sessions: &[SessionInfo],
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let column_keys: &[&'static str] = &[
+            "catalog.col.pid",
+            "catalog.col.user",
+            "catalog.col.application",
+            "catalog.col.client",
+            "catalog.col.state",
+            "catalog.col.wait",
+            "catalog.col.started",
+            "catalog.col.query",
+        ];
+        let widths = [70.0, 100.0, 170.0, 120.0, 80.0, 80.0, 150.0, 0.0];
+        let mut page = div()
+            .id("catalog-sessions")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .overflow_x_scroll()
+            .text_size(px(12.0));
+        page = page.child(Self::catalog_header_row(theme, column_keys, &widths));
+        if sessions.is_empty() {
+            return page
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .py_8()
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("catalog.no_sessions").to_string()),
+                )
+                .into_any_element();
+        }
+        for session in sessions {
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .h(px(26.0))
+                .items_center()
+                .border_b_1()
+                .border_color(rgb(theme.grid_line))
+                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                .child(catalog_cell(session.pid.to_string(), widths[0], false))
+                .child(catalog_cell(session.user.clone(), widths[1], true))
+                .child(catalog_cell(session.application.clone(), widths[2], true))
+                .child(catalog_cell(session.client.clone(), widths[3], true))
+                .child(catalog_cell(
+                    catalog_state_label(&session.state),
+                    widths[4],
+                    true,
+                ))
+                .child(catalog_cell(session.wait_event.clone(), widths[5], true))
+                .child(catalog_cell(session.started.clone(), widths[6], true));
+            row = row.child(
+                catalog_cell_width(widths[7])
+                    .truncate()
+                    .when(session.query.is_empty(), |cell| {
+                        cell.text_color(rgb(theme.text_muted))
+                    })
+                    .child(session.query.clone()),
+            );
+            let pid = session.pid;
+            let weak = cx.weak_entity();
+            let cancel_weak = weak.clone();
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .when(session.state == "active", |actions| {
+                        actions.child(ui::popup_button(
+                            SharedString::from(format!("session-cancel-{pid}")),
+                            t!("catalog.action.cancel_query").to_string(),
+                            false,
+                            theme,
+                            move |_event, _window, app| {
+                                let _ = cancel_weak.update(app, |this, cx| {
+                                    this.request_backend_action(pid, true, cx);
+                                });
+                            },
+                        ))
+                    })
+                    .child(ui::popup_button(
+                        SharedString::from(format!("session-kill-{pid}")),
+                        t!("catalog.action.terminate").to_string(),
+                        false,
+                        theme,
+                        move |_event, _window, app| {
+                            let _ = weak.update(app, |this, cx| {
+                                this.request_backend_action(pid, false, cx);
+                            });
+                        },
+                    )),
+            );
+            page = page.child(row);
+        }
+        page.into_any_element()
+    }
+
+    /// The 锁管理器 table: one row per lock, waiters first, with a 终止连接 action.
+    fn render_locks_table(
+        theme: Theme,
+        locks: &[LockInfo],
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let column_keys: &[&'static str] = &[
+            "catalog.col.pid",
+            "catalog.col.lock_type",
+            "catalog.col.target",
+            "catalog.col.mode",
+            "catalog.col.granted",
+            "catalog.col.user",
+            "catalog.col.query",
+        ];
+        let widths = [70.0, 110.0, 220.0, 150.0, 90.0, 100.0, 0.0];
+        let _ = cx;
+        let mut page = div()
+            .id("catalog-locks")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .overflow_x_scroll()
+            .text_size(px(12.0));
+        page = page.child(Self::catalog_header_row(theme, column_keys, &widths));
+        if locks.is_empty() {
+            return page
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .py_8()
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("catalog.no_locks").to_string()),
+                )
+                .into_any_element();
+        }
+        for lock in locks {
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .h(px(26.0))
+                .items_center()
+                .border_b_1()
+                .border_color(rgb(theme.grid_line))
+                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                .child(catalog_cell(lock.pid.to_string(), widths[0], false))
+                .child(catalog_cell(lock.lock_type.clone(), widths[1], true))
+                .child(catalog_cell(lock.target.clone(), widths[2], true))
+                .child(catalog_cell(lock.mode.clone(), widths[3], true))
+                .child(catalog_cell(
+                    t!(if lock.granted {
+                        "catalog.granted.held"
+                    } else {
+                        "catalog.granted.waiting"
+                    })
+                    .to_string(),
+                    widths[4],
+                    true,
+                ))
+                .child(catalog_cell(lock.user.clone(), widths[5], true));
+            row = row.child(
+                catalog_cell_width(widths[6])
+                    .truncate()
+                    .when(lock.query.is_empty(), |cell| {
+                        cell.text_color(rgb(theme.text_muted))
+                    })
+                    .child(lock.query.clone()),
+            );
+            let pid = lock.pid;
+            let weak = cx.weak_entity();
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px_2()
+                    .child(ui::popup_button(
+                        SharedString::from(format!("lock-kill-{pid}")),
+                        t!("catalog.action.terminate").to_string(),
+                        false,
+                        theme,
+                        move |_event, _window, app| {
+                            let _ = weak.update(app, |this, cx| {
+                                this.request_backend_action(pid, false, cx);
+                            });
+                        },
+                    )),
+            );
+            page = page.child(row);
+        }
+        page.into_any_element()
+    }
+}
+
+/// One fixed-width (or stretching) grid cell of a catalog page.
+fn catalog_cell(text: String, width: f32, muted: bool) -> impl IntoElement {
+    catalog_cell_width(width)
+        .truncate()
+        .when(muted, |cell| cell.opacity(0.75))
+        .child(text)
+}
+
+fn catalog_cell_width(width: f32) -> Div {
+    if width > 0.0 {
+        div().flex_none().w(px(width)).px_2()
+    } else {
+        div().flex_1().min_w(px(0.0)).px_2()
+    }
+}
+
+/// The key column of the per-database 系统信息 page: known keys localize, unknown pass through.
+fn catalog_info_key_label(key: &str) -> String {
+    let localized = match key {
+        "Version" => "catalog.info.version",
+        "ServerEncoding" => "catalog.info.server_encoding",
+        "Collation" => "catalog.info.collation",
+        "Size" => "catalog.info.size",
+        "Owner" => "catalog.info.owner",
+        "AllowConnection" => "catalog.info.allow_connection",
+        "ConnectionLimit" => "catalog.info.connection_limit",
+        _ => return key.to_string(),
+    };
+    t!(localized).to_string()
+}
+
+/// The session-state column: the engine's English states localize, unknown ones pass through.
+fn catalog_state_label(state: &str) -> String {
+    let localized = match state {
+        "active" => "catalog.state.active",
+        "idle" => "catalog.state.idle",
+        "idle in transaction" => "catalog.state.idle_in_transaction",
+        "idle in transaction (aborted)" => "catalog.state.idle_aborted",
+        "fastpath function call" => "catalog.state.fastpath",
+        "disabled" => "catalog.state.disabled",
+        _ => return state.to_string(),
+    };
+    t!(localized).to_string()
+}

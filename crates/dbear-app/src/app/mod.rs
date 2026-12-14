@@ -11,17 +11,17 @@ use dbear_config::{
     LanguageSetting, ThemeSetting,
 };
 use dbear_core::{
-    AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection,
-    ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldSpec,
-    ConnectionHomePage, ConnectionPage, ConnectionStandardField, DatabaseEditorSpec,
-    DatabaseEditorTab, DatabaseOptions, DefaultObjectType, DefaultPrivilege, DriverCapability,
-    DriverDialect, DriverIconStyle, DriverId, DriverRegistry, Error, FilterCondition,
-    FilterConjunction, FilterGroup, FilterNode, FilterOperator, ObjectGrant, ObjectPrivilegeRow,
-    PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult,
-    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup,
-    SavedQuery, SavedTransfer, ServerSecurableGrant, TableStatus, TlsMode, TunnelAuth, TunnelKind,
-    TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec, UserMapping,
-    ViewEdit,
+    AccountKind, BackupObjectKind, CatalogKind, CatalogList, CellValue, CollectionDefinition,
+    ColumnInfo, Connection, ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind,
+    ConnectionFieldSpec, ConnectionHomePage, ConnectionPage, ConnectionStandardField,
+    DatabaseEditorSpec, DatabaseEditorTab, DatabaseOptions, DefaultObjectType, DefaultPrivilege,
+    DriverCapability, DriverDialect, DriverIconStyle, DriverId, DriverRegistry, Error,
+    FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator, LockInfo,
+    ObjectGrant, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset,
+    PrivilegeScope, QueryResult, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
+    RowUpdate, SavedBackup, SavedQuery, SavedTransfer, ServerSecurableGrant, SessionInfo,
+    TableStatus, TlsMode, TunnelAuth, TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit,
+    UserEditSection, UserEditorSpec, UserMapping, ViewEdit,
 };
 use dbear_export::ExportFormat;
 use gpui::{
@@ -2389,6 +2389,8 @@ enum DeleteConfirm {
         label: String,
         target: resources::ResourceDeleteTarget,
     },
+    /// Cancel or terminate a backend session from the 会话管理器/锁管理器 page.
+    BackendAction { pid: u64, cancel: bool },
 }
 
 /// Which designer grid a [`DeleteConfirm::DesignRows`] confirmation applies to.
@@ -2715,6 +2717,11 @@ pub struct AppView {
     dashboard_name_draft: String,
     /// The dashboard edit form's live SQL text (mirrored from the editor's on_change).
     dashboard_sql_draft: String,
+    /// The 管理/系统信息 catalog page open in the main area (PostgreSQL connections), if any.
+    catalog_page: Option<catalog::CatalogPageState>,
+    /// Tree folder rows the user collapsed (数据库/模式/管理/系统信息). Folders start expanded;
+    /// in-memory only, like the resource pane's roots.
+    tree_folder_collapsed: BTreeSet<String>,
     /// The saved query highlighted in the Queries list, indexed into `query_files`. This is the
     /// single-selection mirror of `query_selection`.
     saved_query_selected: Option<usize>,
@@ -3444,6 +3451,7 @@ mod objects;
 mod options;
 mod plan;
 mod privilege_manager;
+mod catalog;
 mod query;
 mod query_editor;
 mod query_view;
@@ -3861,6 +3869,8 @@ impl AppView {
             dashboard_sql_editor: None,
             dashboard_name_draft: String::new(),
             dashboard_sql_draft: String::new(),
+            catalog_page: None,
+            tree_folder_collapsed: BTreeSet::new(),
             saved_query_selected: None,
             query_selection: ListSelection::default(),
             query_row_rects: std::collections::HashMap::new(),
