@@ -13,6 +13,11 @@ impl Default for Runtime {
 impl Runtime {
     pub fn new() -> Self {
         let inner = tokio::runtime::Builder::new_multi_thread()
+            // A desktop database tool is I/O-bound: queries wait on the server, not on CPU.
+            // The default worker count (one per core — 16 threads on a 16-core machine) buys
+            // nothing there and costs each worker a thread plus its stack; four workers already
+            // keep a handful of concurrent queries and refreshes moving.
+            .worker_threads(4)
             .enable_all()
             .build()
             .expect("failed to start the tokio runtime");
