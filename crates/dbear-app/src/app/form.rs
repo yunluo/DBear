@@ -301,12 +301,10 @@ impl AppView {
         };
 
         let index = prompt.index;
-        let password = if prompt.password.is_empty() {
-            None
-        } else {
-            Some(prompt.password)
-        };
-        let password_saved = prompt.save_password && password.is_some();
+        // An empty submission is still an explicit answer for a server that takes no password:
+        // keep it as an empty password so the attempt is not turned into another prompt.
+        let password_saved = prompt.save_password && !prompt.password.is_empty();
+        let password = Some(prompt.password);
 
         if let Some(node) = self.connections.get_mut(index) {
             node.password = password;

@@ -1312,7 +1312,7 @@ impl TreePane {
                     if connected {
                         app.toggle_expand(index, cx);
                     } else {
-                        app.connect(index, cx);
+                        app.connect_interactive(index, cx);
                     }
                 });
             }
@@ -1445,7 +1445,7 @@ impl TreePane {
                         if connected {
                             app.toggle_expand(index, cx);
                         } else {
-                            app.connect(index, cx);
+                            app.connect_interactive(index, cx);
                         }
                     }
                 });

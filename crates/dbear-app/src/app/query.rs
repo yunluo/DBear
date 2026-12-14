@@ -918,7 +918,7 @@ impl AppView {
                 Some(ConnectionStatus::Connected(_))
             )
         {
-            self.connect(connection_index, cx);
+            self.connect_interactive(connection_index, cx);
         }
         cx.notify();
     }
@@ -2902,7 +2902,7 @@ impl AppView {
                 Some(ConnectionStatus::Connected(_))
             )
         {
-            self.connect(connection_index, cx);
+            self.connect_interactive(connection_index, cx);
         }
         self.save_query_dialog = None;
         self.query_name_input = None;
@@ -3256,7 +3256,7 @@ impl AppView {
                 Some(ConnectionStatus::Connected(_))
             )
         {
-            self.connect(connection_index, cx);
+            self.connect_interactive(connection_index, cx);
         }
         cx.notify();
     }

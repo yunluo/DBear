@@ -742,41 +742,76 @@ impl AppView {
                             return;
                         }
 
-                        // A failed authentication whose server error message is not UTF-8 (a GBK
-                        // `lc_messages` on Chinese Windows servers) surfaces as a sqlx protocol
-                        // error instead of an `Authentication` one — the message names the
-                        // authentication phase, so match it too, or the password prompt never
-                        // appears and the user only sees an opaque dialog.
-                        let message = super::widgets::error_text(&error);
-                        let authentication = matches!(&error, Error::Authentication(_))
-                            || message.contains("during authentication");
-
                         // A failed attempt leaves nothing to keep open: drop back to the normal
                         // closed state (grey icon) instead of a red failed one.
                         view.disconnect(index, cx);
 
-                        if authentication {
-                            let weak = cx.weak_entity();
-                            let theme = view.theme;
-                            let input = make_password_input(theme, &weak, cx);
-                            view.password_prompt = Some(PasswordPrompt {
-                                index,
-                                input,
-                                password: String::new(),
-                                save_password: true,
-                            });
-                            view.password_focus_pending = true;
-                        } else {
-                            // Surface the failure in a dialog rather than dumping the (often long)
-                            // driver message under the tree node.
-                            view.error_dialog = Some(message);
+                        let message = super::widgets::error_text(&error);
+                        // A non-UTF-8 server error message (a GBK `lc_messages` on Chinese
+                        // Windows servers) surfaces as a protocol error instead of an
+                        // `Authentication` one, so match the phase name in the text too.
+                        let authentication = matches!(&error, Error::Authentication(_))
+                            || message.contains("during authentication");
+                        // A password typed for a rejected attempt but never saved is forgotten:
+                        // the next connect the user starts asks again instead of silently
+                        // retrying with the same rejected value. A login is never retried on its
+                        // own — the failure is reported once.
+                        if authentication
+                            && view.connections.get(index).is_some_and(|node| !node.password_saved)
+                            && let Some(node) = view.connections.get_mut(index)
+                        {
+                            node.password = None;
                         }
+                        view.error_dialog = Some(message);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Ask for a connection's missing password before its first attempt. A login is attempted
+    /// once: a failure is reported and this dialog never comes back on its own.
+    pub(super) fn prompt_for_password(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        // One credential dialog exists at a time; another connection clicked meanwhile waits for
+        // its own click instead of retargeting the open dialog.
+        if self.password_prompt.is_some() {
+            return;
+        }
+        let save_password = self
+            .connections
+            .get(index)
+            .is_some_and(|node| node.password_saved);
+        let weak = cx.weak_entity();
+        let theme = self.theme;
+        let input = make_password_input(theme, &weak, cx);
+        self.password_prompt = Some(PasswordPrompt {
+            index,
+            input,
+            password: String::new(),
+            save_password,
+        });
+        self.password_focus_pending = true;
+        cx.notify();
+    }
+
+    /// A user-initiated connect: a network engine without a stored password asks for one first,
+    /// then the login is attempted once. File-based engines have no credentials.
+    pub(super) fn connect_interactive(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let asks_for_password = self.connections.get(index).is_some_and(|node| {
+            node.password.is_none()
+                && matches!(node.status, ConnectionStatus::Disconnected)
+                && self
+                    .registry
+                    .get(&node.profile.driver)
+                    .is_some_and(|driver| !driver.is_file_based())
+        });
+        if asks_for_password {
+            self.prompt_for_password(index, cx);
+            return;
+        }
+        self.connect(index, cx);
     }
 
     /// Disconnect a connection, asking first when it has unsaved work (grids/designers/queries).
@@ -798,7 +833,7 @@ impl AppView {
                 Some(ConnectionStatus::Disconnected)
             );
             if closed {
-                self.connect(index, cx);
+                self.connect_interactive(index, cx);
             }
         }
     }

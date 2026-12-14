@@ -167,7 +167,7 @@ impl AppView {
                         t!("connection.connect").to_string(),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
-                            this.connect(index, cx);
+                            this.connect_interactive(index, cx);
                         }),
                     ));
                 }
