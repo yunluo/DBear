@@ -143,6 +143,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | --- | --- | --- | --- |
 | 会话管理器(pg_stat_activity) | 会话列表 + 取消查询/终止连接(确认对话框 + toast) | ✅ | 2026-12-14 |
 | 锁管理器(pg_locks) | 锁列表 + 终止连接 | ✅ | 同上 |
+| 数据库优化(体检 + 一键优化) | 数据库右键「数据库优化…」: PostgreSQL 库级体检模态对话框,模式筛选,四类体检(表膨胀与死元组/统计信息/索引健康/大表顺序扫描),勾选后确认执行 VACUUM/ANALYZE/REINDEX 或生成 SQL (`f659850`) | ✅ | 对齐 DBeaver Analyze/Vacuum/Optimize 维护任务的库级体检扩展;VACUUM FULL 默认不勾且红色锁表警示;DROP/CREATE INDEX 仅建议不自动执行;失败继续逐条日志,执行后自动复检;首版仅 PostgreSQL |
 | 数据库信息(版本/编码/排序规则/大小) | DatabaseInfo 目录页 | ✅ | |
 | 表空间/扩展/语言等目录 | 目录页逐类呈现 | ✅ | |
 | 作业管理器 | — | ➖ | 无调度后端 |
