@@ -1,34 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <defs>
-    <radialGradient id="fur" cx="0.42" cy="0.4" r="0.5">
-      <stop offset="0" stop-color="#F7B25C"/>
-      <stop offset="1" stop-color="#C07412"/>
-    </radialGradient>
-    <radialGradient id="muzzle" cx="0.45" cy="0.4" r="0.55">
-      <stop offset="0" stop-color="#FFE9CB"/>
-      <stop offset="1" stop-color="#E2B462"/>
-    </radialGradient>
-    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur stdDeviation="4.5"/>
-    </filter>
-  </defs>
-  <ellipse cx="66" cy="100" rx="98" ry="86" fill="#7A4A0E" opacity="0.3" filter="url(#soft)"/>
-  <circle cx="22.5" cy="32.5" r="15" fill="url(#fur)"/>
-  <circle cx="105.5" cy="32.5" r="15" fill="url(#fur)"/>
-  <circle cx="22" cy="31.5" r="7" fill="#FBE3C0"/>
-  <circle cx="106" cy="31.5" r="7" fill="#FBE3C0"/>
-  <ellipse cx="64" cy="64.5" rx="59" ry="56" fill="url(#fur)"/>
-  <ellipse cx="30" cy="60" rx="15" ry="7.5" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="98" cy="60" rx="15" ry="7.5" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="43" cy="73.5" rx="11" ry="8" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="85" cy="73.5" rx="11" ry="8" fill="#C07412" opacity="0.45" filter="url(#soft)"/>
-  <ellipse cx="64" cy="101" rx="35.5" ry="21" fill="url(#muzzle)"/>
-  <ellipse cx="42.5" cy="75" rx="4.25" ry="4.75" fill="#3D2817"/>
-  <ellipse cx="85.5" cy="75" rx="4.25" ry="4.75" fill="#3D2817"/>
-  <circle cx="41.75" cy="73.25" r="1.75" fill="#ffffff"/>
-  <circle cx="84.75" cy="73.25" r="1.75" fill="#ffffff"/>
-  <rect x="51.5" y="88" width="25" height="13.5" rx="6.5" fill="#3D2817"/>
-  <ellipse cx="56" cy="91.5" rx="5.25" ry="2.75" fill="#EECDA0" opacity="0.6"/>
-  <path d="M 64 101 v 9" stroke="#3D2817" stroke-width="1.5" stroke-linecap="round" fill="none"/>
-  <path d="M 50 102.5 A 14 9.5 0 0 0 78 102.5" fill="none" stroke="#3D2817" stroke-width="1.5" stroke-linecap="round"/>
+  <!-- 扁平化小熊:纯色几何块,无渐变/阴影/高光。位图 (logo.png / logo_dock.png /
+       logo.ico) 用同一套几何以 PIL 重绘生成(见 commit 记录)。 -->
+  <circle cx="22.5" cy="32.5" r="15" fill="#D99A45"/>
+  <circle cx="105.5" cy="32.5" r="15" fill="#D99A45"/>
+  <circle cx="22" cy="31.5" r="7" fill="#F7DFB4"/>
+  <circle cx="106" cy="31.5" r="7" fill="#F7DFB4"/>
+  <ellipse cx="64" cy="64.5" rx="59" ry="56" fill="#D99A45"/>
+  <ellipse cx="64" cy="101" rx="35.5" ry="21" fill="#F6E2BC"/>
+  <circle cx="42.5" cy="75" r="4.5" fill="#3D2817"/>
+  <circle cx="85.5" cy="75" r="4.5" fill="#3D2817"/>
+  <rect x="51.5" y="88" width="25" height="13.5" rx="6.75" fill="#3D2817"/>
+  <path d="M 64 101 v 9" stroke="#3D2817" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+  <path d="M 50 102.5 A 14 9.5 0 0 0 78 102.5" fill="none" stroke="#3D2817" stroke-width="2.5" stroke-linecap="round"/>
 </svg>
