@@ -5,6 +5,16 @@ use gpui_kit::component::spinner::Spinner;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// The bare object name: everything after the last `.` of a possibly schema-qualified name
+/// (`public.products` → `products`, `schema.func(integer)` → `func(integer)`). Names without a
+/// dot pass through unchanged.
+fn bare_object_name(qualified: &str) -> &str {
+    qualified
+        .rsplit_once('.')
+        .map(|(_, bare)| bare)
+        .unwrap_or(qualified)
+}
+
 /// A table/design tab row: `(index, id, title, tooltip, is_view, is_key, environment colour)`.
 /// The title is the bare object name (what the tab shows); the tooltip carries the full
 /// qualified form (`table @database (connection) - kind`).
@@ -3188,8 +3198,14 @@ impl Render for TabBar {
                     let is_key = grid.state.key_status.is_some();
                     // The tab shows the bare object name; the hover tooltip carries the full
                     // `table @database (connection) - kind` form (DBeaver shows the same split:
-                    // short caption, qualified hover).
-                    let title = grid.state.table.clone();
+                    // short caption, qualified hover). A cross-schema listing names a table
+                    // `public.products` — the tab drops the schema prefix, the tooltip keeps it.
+                    let title = if is_key {
+                        // A Redis key's dots are part of its name: keep it whole.
+                        grid.state.table.clone()
+                    } else {
+                        bare_object_name(&grid.state.table).to_string()
+                    };
                     let tooltip = if is_key {
                         format!(
                             "{} @{} ({})",
@@ -3226,7 +3242,7 @@ impl Render for TabBar {
                         .map(|node| node.profile.name.clone())
                         .unwrap_or_default();
                     let (icon, icon_color, title, tooltip) = if let Some(view) = &query.view {
-                        let name = view.name.clone();
+                        let name = bare_object_name(&view.name).to_string();
                         (
                             "icons/views.svg",
                             app.theme.icon_views,
@@ -3240,7 +3256,7 @@ impl Render for TabBar {
                             ),
                         )
                     } else if let Some(routine) = &query.routine {
-                        let name = routine.name.clone();
+                        let name = bare_object_name(&routine.name).to_string();
                         (
                             "icons/functions.svg",
                             app.theme.icon_functions,
@@ -3311,7 +3327,7 @@ impl Render for TabBar {
                     let name = if design.is_new && design.table.is_empty() {
                         t!("object.new_table").to_string()
                     } else {
-                        design.table.clone()
+                        bare_object_name(&design.table).to_string()
                     };
                     let dirty_mark = if design.dirty { " *" } else { "" };
                     let title = name.clone();
