@@ -103,7 +103,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 查询历史(Query Manager) | History 主页签(执行过的语句) | ✅ | |
 | 保存的查询(书签) | Queries 主页签(本地查询文件) + 查询资源书签 | ✅ | |
 | 编辑器内查找/替换 | Ctrl+F 查找 / Ctrl+H 替换 / Esc 关闭(gpui-kit 内置) | ✅ | 无头回归测试验证(`1e5d527`) |
-| 事务模式(自动/手动提交) | 查询页签工具栏 自动提交/手动提交 开关;手动模式语句跑在同一钉住会话的事务里(方言 `BEGIN`,Oracle 隐式),工具栏 提交/回滚 + 「事务进行中」指示;关页签/断开连接自动回滚,事务中禁切连接/库/模式 | ✅ | PG/MySQL/SQLite/Oracle;SQLServer/Redis/Access/ODBC 不提供;网格编辑仍走暂存-保存(不进事务) |
+| 事务模式(自动/手动提交) | 查询页签工具栏 自动提交/手动提交 开关;手动模式语句跑在同一钉住会话的事务里(方言 `BEGIN`,Oracle 隐式),工具栏 提交/回滚 + 「事务进行中」指示;关页签/断开连接自动回滚,事务中禁切连接/库/模式 (`661eb6b`) | ✅ | PG/MySQL/SQLite/Oracle;SQLServer/Redis/Access/ODBC 不提供;网格编辑仍走暂存-保存(不进事务) |
 | SQL 模板/自动替换 | — | ⏳ | — |
 | 参数绑定(:var) | — | ⏳ | — |
 
