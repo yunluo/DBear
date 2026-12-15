@@ -1,4 +1,5 @@
-//! Table-data export writers for DBear: `.xlsx`, `.csv`, `.sql` and `.txt`.
+//! Table-data export writers for DBear: `.xlsx`, `.csv`, `.sql`, `.txt`, `.json`, `.md`,
+//! `.html` and `.xml`.
 //!
 //! The app decodes table rows into engine-agnostic [`CellValue`]s through
 //! [`dbear_core::Connection`] and feeds them in pages, so memory stays bounded for every
@@ -51,17 +52,21 @@ pub enum ExportFormat {
     Txt,
     Json,
     Markdown,
+    Html,
+    Xml,
 }
 
 impl ExportFormat {
     /// Every format, in the order P1 presents them.
-    pub const ALL: [ExportFormat; 6] = [
+    pub const ALL: [ExportFormat; 8] = [
         ExportFormat::Xlsx,
         ExportFormat::Csv,
         ExportFormat::Sql,
         ExportFormat::Txt,
         ExportFormat::Json,
         ExportFormat::Markdown,
+        ExportFormat::Html,
+        ExportFormat::Xml,
     ];
 
     /// The file extension, without the dot.
@@ -73,6 +78,8 @@ impl ExportFormat {
             ExportFormat::Txt => "txt",
             ExportFormat::Json => "json",
             ExportFormat::Markdown => "md",
+            ExportFormat::Html => "html",
+            ExportFormat::Xml => "xml",
         }
     }
 
@@ -85,6 +92,8 @@ impl ExportFormat {
             ExportFormat::Txt => "export.format.txt",
             ExportFormat::Json => "export.format.json",
             ExportFormat::Markdown => "export.format.markdown",
+            ExportFormat::Html => "export.format.html",
+            ExportFormat::Xml => "export.format.xml",
         }
     }
 }
@@ -353,6 +362,8 @@ enum Inner {
     Sql(SqlSink),
     Json(JsonSink),
     Markdown(MarkdownSink),
+    Html(HtmlSink),
+    Xml(XmlSink),
 }
 
 impl TableWriter {
@@ -407,6 +418,15 @@ impl TableWriter {
             // has no headerless form, so both formats accept the shared option but keep a header.
             ExportFormat::Json => Inner::Json(JsonSink::create(path, columns)?),
             ExportFormat::Markdown => Inner::Markdown(MarkdownSink::create(path, columns)?),
+            ExportFormat::Html => Inner::Html(HtmlSink::create(
+                path,
+                table,
+                columns,
+                options.include_header,
+            )?),
+            // The XML row elements are named after the columns, so the column list is structural
+            // and the header option (like JSON's) has nothing to switch off.
+            ExportFormat::Xml => Inner::Xml(XmlSink::create(path, table, columns)?),
         };
         Ok(Self { inner })
     }
@@ -420,6 +440,8 @@ impl TableWriter {
             Inner::Sql(sink) => sink.write_rows(rows),
             Inner::Json(sink) => sink.write_rows(rows),
             Inner::Markdown(sink) => sink.write_rows(rows),
+            Inner::Html(sink) => sink.write_rows(rows),
+            Inner::Xml(sink) => sink.write_rows(rows),
         }
     }
 
@@ -432,6 +454,8 @@ impl TableWriter {
             Inner::Sql(sink) => sink.finish(),
             Inner::Json(sink) => sink.finish(),
             Inner::Markdown(sink) => sink.finish(),
+            Inner::Html(sink) => sink.finish(),
+            Inner::Xml(sink) => sink.finish(),
         }
     }
 }
@@ -1072,6 +1096,216 @@ fn md_cell(value: &str) -> String {
     value.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
+/// Escape text as XML character data: the three markup characters become entities, and the C0
+/// controls other than tab/CR/LF are dropped — XML 1.0 forbids them outright, even as character
+/// references, so escaping them would produce an unparsable document.
+fn xml_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            control if (control as u32) < 0x20 && !matches!(control, '\t' | '\n' | '\r') => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Escape text as HTML data: DBeaver's exporter escapes the five markup characters.
+fn html_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// One HTML table cell: escaped, with line breaks kept as `<br>` (the browser would otherwise
+/// fold a multi-line value into one space, losing the record's shape).
+fn html_cell(value: &str) -> String {
+    html_text(value)
+        .replace("\r\n", "<br>")
+        .replace(['\r', '\n'], "<br>")
+}
+
+/// Whether `character` may start an XML element name (XML 1.0 `NameStartChar`).
+fn is_xml_name_start(character: char) -> bool {
+    matches!(character, ':' | 'A'..='Z' | '_' | 'a'..='z')
+        || ('\u{C0}'..='\u{D6}').contains(&character)
+        || ('\u{D8}'..='\u{F6}').contains(&character)
+        || ('\u{F8}'..='\u{2FF}').contains(&character)
+        || ('\u{370}'..='\u{37D}').contains(&character)
+        || ('\u{37F}'..='\u{1FFF}').contains(&character)
+        || ('\u{200C}'..='\u{200D}').contains(&character)
+        || ('\u{2070}'..='\u{218F}').contains(&character)
+        || ('\u{2C00}'..='\u{2FEF}').contains(&character)
+        || ('\u{3001}'..='\u{D7FF}').contains(&character)
+        || ('\u{F900}'..='\u{FDCF}').contains(&character)
+        || ('\u{FDF0}'..='\u{FFFD}').contains(&character)
+        || ('\u{10000}'..='\u{EFFFF}').contains(&character)
+}
+
+/// Whether `character` may appear inside an XML element name (XML 1.0 `NameChar`).
+fn is_xml_name_char(character: char) -> bool {
+    is_xml_name_start(character)
+        || matches!(character, '-' | '.' | '0'..='9' | '\u{B7}')
+        || ('\u{300}'..='\u{36F}').contains(&character)
+        || ('\u{203F}'..='\u{2040}').contains(&character)
+}
+
+/// Turn a table or column name into a valid XML element name (the same shape DBeaver's
+/// `escapeXmlElementName` produces): every character outside `NameChar` becomes `_`, a name that
+/// cannot start one gets a `_` prefix, and the empty name becomes `_`. A schema-qualified table
+/// (`public.users`) keeps its dots — they are legal past the first character.
+fn xml_element_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|character| {
+            if is_xml_name_char(character) {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !out.chars().next().is_some_and(is_xml_name_start) {
+        out.insert(0, '_');
+    }
+    out
+}
+
+/// The inline style DBeaver's HTML export emits: blue table rules, tinted monospace headers and
+/// zebra-striped rows. Kept verbatim (modulo formatting) so an exported file looks the same opened
+/// from either tool.
+const HTML_STYLE: &str = "table {border: medium solid #6495ed; border-collapse: collapse; width: 100%;} \
+th {font-family: monospace; border: thin solid #6495ed; padding: 5px; background-color: #D0E3FA; text-align: left;} \
+td {font-family: sans-serif; border: thin solid #6495ed; padding: 5px; text-align: center;} \
+.odd {background: #e8edff;}";
+
+/// Write an HTML document holding one table. Follows DBeaver's HTML exporter: an optional
+/// table-title row (`<th colspan=N>` with the table name) and column-header row, then one `<tr>`
+/// per row with even rows striped. NULL cells render as empty `<td>`s.
+struct HtmlSink {
+    out: BufWriter<File>,
+    rows_written: usize,
+}
+
+impl HtmlSink {
+    fn create(path: &Path, table: &str, columns: &[String], include_header: bool) -> Result<Self> {
+        let mut out = file_writer(path)?;
+        writeln!(out, "<!DOCTYPE html>")?;
+        writeln!(out, "<html>")?;
+        writeln!(out, "<head>")?;
+        writeln!(out, "<meta charset=\"utf-8\"/>")?;
+        writeln!(out, "<style>{HTML_STYLE}</style>")?;
+        writeln!(out, "</head>")?;
+        writeln!(out, "<body>")?;
+        writeln!(out, "<table>")?;
+        if include_header {
+            writeln!(
+                out,
+                "<tr><th colspan=\"{}\"><pre><code>{}</code></pre></th></tr>",
+                columns.len().max(1),
+                html_text(table)
+            )?;
+            let cells = columns
+                .iter()
+                .map(|column| format!("<th>{}</th>", html_text(column)))
+                .collect::<Vec<_>>()
+                .join("");
+            writeln!(out, "<tr>{cells}</tr>")?;
+        }
+        Ok(Self {
+            out,
+            rows_written: 0,
+        })
+    }
+
+    fn write_rows(&mut self, rows: &[Vec<CellValue>]) -> Result<()> {
+        for row in rows {
+            // DBeaver stripes the first row and every second one after it.
+            let odd = self.rows_written % 2 == 0;
+            self.rows_written += 1;
+            let cells = row
+                .iter()
+                .map(|cell| format!("<td>{}</td>", html_cell(&text_cell(cell))))
+                .collect::<Vec<_>>()
+                .join("");
+            if odd {
+                writeln!(self.out, "<tr class=\"odd\">{cells}</tr>")?;
+            } else {
+                writeln!(self.out, "<tr>{cells}</tr>")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        writeln!(self.out, "</table></body></html>")?;
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
+/// Write an XML document shaped like DBeaver's: the table name is the root element, each row is a
+/// `<DATA_RECORD>` and each column a like-named element holding its display text (`NULL` is empty
+/// content). The column list is structural — the element names are the keys — so the shared
+/// include-header option has nothing to switch off here.
+struct XmlSink {
+    out: BufWriter<File>,
+    root: String,
+    columns: Vec<String>,
+}
+
+impl XmlSink {
+    fn create(path: &Path, table: &str, columns: &[String]) -> Result<Self> {
+        let mut sink = Self {
+            out: file_writer(path)?,
+            root: xml_element_name(table),
+            columns: columns
+                .iter()
+                .map(|column| xml_element_name(column))
+                .collect(),
+        };
+        writeln!(sink.out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
+        writeln!(sink.out, "<{}>", sink.root)?;
+        Ok(sink)
+    }
+
+    fn write_rows(&mut self, rows: &[Vec<CellValue>]) -> Result<()> {
+        for row in rows {
+            writeln!(self.out, "  <DATA_RECORD>")?;
+            for (index, cell) in row.iter().enumerate() {
+                let Some(column) = self.columns.get(index) else {
+                    continue;
+                };
+                writeln!(
+                    self.out,
+                    "    <{column}>{}</{column}>",
+                    xml_text(&text_cell(cell))
+                )?;
+            }
+            writeln!(self.out, "  </DATA_RECORD>")?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        writeln!(self.out, "</{}>", self.root)?;
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
 /// Write an engine-flavoured SQL script: a table comment, then batched multi-row `INSERT`s.
 struct SqlSink {
     out: BufWriter<File>,
@@ -1277,6 +1511,64 @@ mod tests {
     #[test]
     fn markdown_cells_escape_pipes_and_breaks() {
         assert_eq!(md_cell("a|b\nc"), "a\\|b c");
+    }
+
+    #[test]
+    fn xml_is_dbeaver_shaped() {
+        let (path, text) = write(ExportFormat::Xml, ExportOptions::default());
+        assert_eq!(
+            text,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<users>\n  <DATA_RECORD>\n    <id>1</id>\n    <name>a,b</name>\n  </DATA_RECORD>\n  <DATA_RECORD>\n    <id></id>\n    <name>say \"hi\"</name>\n  </DATA_RECORD>\n</users>\n"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn xml_names_are_sanitized_for_element_use() {
+        assert_eq!(xml_element_name("1st col"), "_1st_col");
+        assert_eq!(xml_element_name("金额"), "金额");
+        assert_eq!(xml_element_name("public.users"), "public.users");
+        assert_eq!(xml_element_name(""), "_");
+        assert_eq!(xml_element_name("a<b>&c"), "a_b__c");
+    }
+
+    #[test]
+    fn xml_escapes_markup_and_drops_illegal_controls() {
+        assert_eq!(xml_text("a<b>&c\u{1}d"), "a&lt;b&gt;&amp;cd");
+        assert_eq!(xml_text("line\nbreak"), "line\nbreak", "tab/CR/LF stay");
+    }
+
+    #[test]
+    fn html_has_title_headers_and_zebra_stripes() {
+        let (path, text) = write(ExportFormat::Html, ExportOptions::default());
+        assert!(text.starts_with("<!DOCTYPE html>\n<html>"));
+        assert!(text.contains("<tr><th colspan=\"2\"><pre><code>users</code></pre></th></tr>"));
+        assert!(text.contains("<tr><th>id</th><th>name</th></tr>"));
+        assert!(text.contains("<tr class=\"odd\"><td>1</td><td>a,b</td></tr>"));
+        assert!(text.contains("<tr><td></td><td>say &quot;hi&quot;</td></tr>"));
+        assert!(text.trim_end().ends_with("</table></body></html>"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn html_without_headers_is_a_bare_table() {
+        let (path, text) = write(
+            ExportFormat::Html,
+            ExportOptions {
+                include_header: false,
+                ..Default::default()
+            },
+        );
+        assert!(!text.contains("<th>"));
+        assert!(!text.contains("<pre>"));
+        assert!(text.contains("<tr class=\"odd\"><td>1</td><td>a,b</td></tr>"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn html_cells_escape_and_break_lines() {
+        assert_eq!(html_cell("a\r\nb\rc\nd"), "a<br>b<br>c<br>d");
+        assert_eq!(html_cell("&<>\"'"), "&amp;&lt;&gt;&quot;&#39;");
     }
 
     #[test]
