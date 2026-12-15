@@ -68,7 +68,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 单元格自动保存开关 | `grid_auto_save`(离开单元格即保存 vs 等待保存) | ✅ | DBeaver 有对应偏好 |
 | 网格编辑撤销 | 暂存步骤撤销栈(保存/刷新时清空) | ✅ | |
 | 添加/复制/删除行 | 右键菜单 + 工具栏 | ✅ | |
-| 网格右键菜单 | 删除记录/复制/复制为 INSERT/粘贴/刷新 | 🔶 | 缺 DBeaver 的复制为 UPDATE/生成 SELECT |
+| 网格右键菜单 | 删除记录/复制/复制为 INSERT/粘贴/刷新 + 生成 SQL 子菜单(SELECT/UPDATE/DELETE,`db51df0`) | ✅ | 整行语句、按主键定位、方言感知引号 |
 | 列头值过滤器 | 列头弹窗值列表过滤(搜索/全选/反选/清空/应用) | ✅ | `grid_value_filter` |
 | 条件过滤构建器 | 过滤构建器(且/或、分组、日期选择器、可调宽度) | ✅ | DBeaver 是表达式/面板双模式 |
 | 字段筛选(列布局) | 字段筛选 + 搜索内全选/反选 | ✅ | |
@@ -94,7 +94,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 多语句上限/出错停止 | `max_statements_per_run` / `stop_on_error` | ✅ | |
 | 执行计划 | 查询 `query.explain`;**视图编辑器含执行计划页** | 🔶 | 有入口;各库 EXPLAIN 方言格式化待细化 |
 | 格式化 SQL | 菜单「格式化 SQL」 | ✅ | |
-| 生成 SQL(SELECT/UPDATE) | 网格侧已有复制为 INSERT | 🔶 | 见第 3 节右键菜单行 |
+| 生成 SQL(SELECT/UPDATE) | 对象级「生成 SQL → 新查询」+ 网格选中行生成四种语句 | ✅ | `db51df0` |
 | 多光标 | 编辑器多光标 + 「选中所有出现」(快捷键可配) | ✅ | `query.select_all_occurrences` |
 | 撤销/重做 | 编辑器撤销/重做 | ✅ | |
 | 自动换行 | `editor_word_wrap` 开关 | ✅ | |
@@ -102,7 +102,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | Ctrl+滚轮字号 | `editor_ctrl_wheel_zoom` | ✅ | |
 | 查询历史(Query Manager) | History 主页签(执行过的语句) | ✅ | |
 | 保存的查询(书签) | Queries 主页签(本地查询文件) + 查询资源书签 | ✅ | |
-| 编辑器内查找/替换 | — | ⏳ | — |
+| 编辑器内查找/替换 | Ctrl+F 查找 / Ctrl+H 替换 / Esc 关闭(gpui-kit 内置) | ✅ | 无头回归测试验证(`1e5d527`) |
 | 事务模式(自动/手动提交) | — | ⏳ | 网格编辑是暂存-保存模型,无显式事务会话 |
 | SQL 模板/自动替换 | — | ⏳ | — |
 | 参数绑定(:var) | — | ⏳ | — |
@@ -156,7 +156,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
-| 数据导出 | 导出向导(整表/当前页,`export.format.*`) | 🔶 | 格式:xlsx/csv/sql/txt;DBeaver 另有 JSON/HTML/XML/MD 等 |
+| 数据导出 | 导出向导(整表/当前页):xlsx/csv/sql/txt/json/markdown | 🔶 | JSON/MD `82c212a`;仍缺 HTML/XML |
 | 数据导入 | 导入向导(可从网格发起;xlsx/csv) | 🔶 | 格式少于 DBeaver |
 | 备份/恢复(mysqldump 等) | Backups 主页签(备份配置/文件,dump/还原) | ✅ | dbear-backup/dump |
 | 任务调度(定时备份) | — | ➖ | 无调度后端 |
@@ -205,16 +205,14 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-1. 网格右键补齐:复制为 UPDATE / 生成 SELECT(生成 SQL)
-2. 编辑器内查找/替换
-3. 执行计划各库方言格式化
-4. 事务模式指示器(自动提交/手动提交)
-5. 元数据全局搜索
-6. 导出格式扩充(JSON/HTML/MD)
-7. 例程定义可编辑保存
-8. 值查看器多页签化
-9. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
-10. ER 图(工作量最大,放最后)
+1. 执行计划各库方言格式化
+2. 事务模式指示器(自动提交/手动提交)
+3. 元数据全局搜索
+4. 例程定义可编辑保存
+5. 值查看器多页签化
+6. 导出 HTML/XML 格式
+7. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
+8. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 
