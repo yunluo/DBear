@@ -6,9 +6,9 @@ use dbear_core::{
     BackupObjectKind, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId, Error,
     FilterNode, MetadataHit, MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind,
     ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
-    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema,
-    TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
-    like_pattern,
+    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, TableInfo,
+    TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection,
+    ViewDetails, ViewEdit, like_pattern,
 };
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
 
@@ -132,6 +132,57 @@ impl OracleConnection {
             Ok(0)
         })
         .await
+    }
+}
+
+/// A pinned Oracle session for the query editor's manual-commit transactions (see
+/// [`OracleConnection::script_session`]). `oracledb` is synchronous, so every statement runs in
+/// a blocking task; the connection is moved into the task and back out, because it must stay
+/// checked out — with its transaction — across statements.
+struct OracleScriptSession {
+    connection: Option<OracleRawConnection>,
+}
+
+impl OracleScriptSession {
+    /// Run `sql` on the pinned connection, handing the connection back afterwards.
+    async fn run(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+        let Some(connection) = self.connection.take() else {
+            return Err(Error::Query("The session is closed.".into()));
+        };
+        let sql = sql.to_string();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let result = run_statements(&connection, &split_statements(&sql), false);
+            (result, connection)
+        })
+        .await;
+        match outcome {
+            Ok((result, connection)) => {
+                self.connection = Some(connection);
+                result
+            }
+            Err(error) => Err(Error::Query(format!("oracle worker panicked: {error}"))),
+        }
+    }
+}
+
+#[async_trait]
+impl ScriptSession for OracleScriptSession {
+    async fn execute(&mut self, sql: &str) -> Result<QueryResult> {
+        let statement = sql.trim().to_string();
+        let results = self.run(sql).await?;
+        Ok(results.into_iter().next().unwrap_or(QueryResult {
+            statement,
+            columns: Vec::new(),
+            rows: Vec::new(),
+            rows_affected: 0,
+            has_result_set: false,
+            last_insert_id: None,
+            truncated: false,
+        }))
+    }
+
+    async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+        self.run(sql).await
     }
 }
 
@@ -837,6 +888,40 @@ impl Connection for OracleConnection {
         }
         self.with_conn(move |connection| run_statements(connection, &statements, true))
             .await
+    }
+
+    /// Pin one pooled connection for the query editor's manual-commit transactions (the app's
+    /// `TxSession`): the session's transaction stays open across statements until the user
+    /// commits or rolls back. Oracle starts a transaction implicitly, so there is no `BEGIN` to
+    /// send; only the pinned connection (instead of `run_text`'s per-call checkout) makes the
+    /// statements one transaction at all.
+    async fn script_session(
+        &self,
+        _database: Option<&str>,
+    ) -> Result<Option<Box<dyn ScriptSession>>> {
+        let pool = Arc::clone(&self.pool);
+        let init_sql = self.init_sql.clone();
+        let query_timeout = self.query_timeout;
+        let connection = tokio::task::spawn_blocking(move || {
+            let connection = pool.acquire().map_err(map_query_error)?;
+            if let Some(timeout) = query_timeout {
+                connection
+                    .set_call_timeout(Some(timeout))
+                    .map_err(map_query_error)?;
+            }
+            if !init_sql.trim().is_empty() {
+                // Session initialization is replayed on the pinned connection too (like
+                // `with_conn`), but without the auto-commit: anything it touched belongs to the
+                // user's transaction.
+                run_statements(&connection, &split_statements(&init_sql), false)?;
+            }
+            Ok(connection)
+        })
+        .await
+        .map_err(|error| Error::Query(format!("oracle worker panicked: {error}")))??;
+        Ok(Some(Box::new(OracleScriptSession {
+            connection: Some(connection),
+        })))
     }
 
     async fn create_database(&self, _name: &str, _options: &DatabaseOptions) -> Result<()> {

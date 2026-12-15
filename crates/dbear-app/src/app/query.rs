@@ -461,7 +461,12 @@ impl AppView {
             return;
         }
         let active_id = self.active_grid_id(cx);
-        let removed = self.queries.remove(index);
+        let mut removed = self.queries.remove(index);
+        // 页签带着打开的事务被关掉:后台回滚并释放(未提交的修改本来就不持久)。
+        if let Some(tx) = removed.tx.take() {
+            self.tx_release_guard(tx.guard);
+            self.toast(ToastKind::Info, t!("tx.rolled_back_close").to_string(), cx);
+        }
         self.remove_query_editor(index);
         self.query_info_editors.remove(&removed.id);
         self.batch_error_editors.remove(&removed.id);
@@ -903,6 +908,12 @@ impl AppView {
         let Some(index) = self.active_query else {
             return;
         };
+        // 事务进行中换连接会让事务会话指向别的连接(语句跑错库):拦截。
+        if self.queries.get(index).is_some_and(|tab| tab.tx.is_some()) {
+            self.toast(ToastKind::Info, t!("tx.change_blocked").to_string(), cx);
+            self.sync_query_combos(cx);
+            return;
+        }
         let connection_index = value.parse::<usize>().ok();
         let database = connection_index.and_then(|index| self.default_query_database(index, cx));
         let schema = connection_index
@@ -926,9 +937,16 @@ impl AppView {
     }
 
     pub(super) fn query_database_selected(&mut self, value: &str, cx: &mut Context<'_, Self>) {
-        if let Some(index) = self.active_query
-            && let Some(tab) = self.queries.get_mut(index)
-        {
+        let Some(index) = self.active_query else {
+            return;
+        };
+        // 事务会话钉在当前库上,事务进行中换库会跑错目标:拦截。
+        if self.queries.get(index).is_some_and(|tab| tab.tx.is_some()) {
+            self.toast(ToastKind::Info, t!("tx.change_blocked").to_string(), cx);
+            self.sync_query_combos(cx);
+            return;
+        }
+        if let Some(tab) = self.queries.get_mut(index) {
             tab.database = Some(value.to_string());
             // The old schema may not exist in the new database.
             tab.schema = None;
@@ -937,9 +955,16 @@ impl AppView {
     }
 
     pub(super) fn query_schema_selected(&mut self, value: &str, cx: &mut Context<'_, Self>) {
-        if let Some(index) = self.active_query
-            && let Some(tab) = self.queries.get_mut(index)
-        {
+        let Some(index) = self.active_query else {
+            return;
+        };
+        // 会话的 search_path/current_schema 是事务会话状态,事务进行中不换。
+        if self.queries.get(index).is_some_and(|tab| tab.tx.is_some()) {
+            self.toast(ToastKind::Info, t!("tx.change_blocked").to_string(), cx);
+            self.sync_query_combos(cx);
+            return;
+        }
+        if let Some(tab) = self.queries.get_mut(index) {
             tab.schema = Some(value.to_string());
         }
         cx.notify();
@@ -1098,6 +1123,21 @@ impl AppView {
         let executable = statements.join(";\n");
         let stop_on_error = self.stop_on_error;
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // 手动提交(DBeaver 的 手动提交):本 run 的语句都跑在页签事务的钉住会话上,run 结束
+        // 后归还,事务保持打开等用户提交/回滚。首次 run 会先开事务(见 `app/tx.rs`)。
+        let manual = self
+            .queries
+            .get(index)
+            .and_then(|tab| tab.connection_index)
+            .is_some_and(|connection| {
+                self.driver_supports(connection, DriverCapability::Transactions)
+            })
+            && self.queries.get(index).is_some_and(|tab| tab.tx_manual);
+        let tx_session = if manual {
+            self.tx_take_session(index)
+        } else {
+            None
+        };
 
         if let Some(tab) = self.queries.get_mut(index) {
             tab.running = true;
@@ -1119,20 +1159,6 @@ impl AppView {
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let started = std::time::Instant::now();
-            // Pin one connection for the run (see `ScriptSessionGuard` for why it is released on
-            // the runtime). A driver that cannot pin one runs each statement on the pool.
-            let session_schema = tab_schema.clone();
-            let opened = {
-                let connection = connection.clone();
-                let database = database.clone();
-                runtime
-                    .spawn(async move {
-                        connection
-                            .script_session_for(database.as_deref(), session_schema.as_deref())
-                            .await
-                    })
-                    .await
-            };
             let mut outcomes: Vec<(String, std::time::Duration, Result<Vec<QueryResult>, Error>)> =
                 Vec::with_capacity(statements.len());
             let mut session = super::runsql::ScriptSessionGuard {
@@ -1140,21 +1166,113 @@ impl AppView {
                 session: None,
             };
             let mut statements = statements.into_iter();
-            match opened {
-                Ok(Ok(opened)) => session.session = opened,
-                // The connection itself failed (e.g. the pool timed out): report it once, on
-                // the first statement, instead of waiting it out for every one.
-                Ok(Err(error)) => {
-                    if let Some(first) = statements.next() {
-                        outcomes.push((first, started.elapsed(), Err(error)));
+            // Pin one connection for the run (see `ScriptSessionGuard` for why it is released on
+            // the runtime). A driver that cannot pin one runs each statement on the pool.
+            // 手动提交复用/新建页签事务的会话;自动提交开一次性会话。`transactional` 表示
+            // 事务会话是否已打开。
+            let mut transactional = false;
+            if manual {
+                if let Some(existing) = tx_session {
+                    session.session = Some(existing);
+                    transactional = true;
+                } else {
+                    let session_schema = tab_schema.clone();
+                    let opened = {
+                        let connection = connection.clone();
+                        let database = database.clone();
+                        runtime
+                            .spawn(async move {
+                                connection
+                                    .script_session_for(
+                                        database.as_deref(),
+                                        session_schema.as_deref(),
+                                    )
+                                    .await
+                            })
+                            .await
+                    };
+                    match opened {
+                        Ok(Ok(opened)) => {
+                            session.session = opened;
+                            transactional = true;
+                        }
+                        // The connection itself failed (e.g. the pool timed out): report it once,
+                        // on the first statement, instead of waiting it out for every one.
+                        Ok(Err(error)) => {
+                            if let Some(first) = statements.next() {
+                                outcomes.push((first, started.elapsed(), Err(error)));
+                            }
+                            statements = Vec::new().into_iter();
+                        }
+                        Err(error) => {
+                            if let Some(first) = statements.next() {
+                                outcomes.push((first, started.elapsed(), Err(Error::other(error))));
+                            }
+                            statements = Vec::new().into_iter();
+                        }
                     }
-                    statements = Vec::new().into_iter();
+                    // Open the transaction (the dialect's `BEGIN`; Oracle needs none). A failure
+                    // closes the run — nothing after it may run outside the transaction the user
+                    // expects.
+                    if transactional
+                        && let Some(begin) = super::tx::begin_statement(dialect)
+                        && let Some(active) = session.take()
+                    {
+                        let begun = std::time::Instant::now();
+                        let outcome = runtime
+                            .spawn(async move {
+                                let mut active = active;
+                                let result = active.execute(begin).await;
+                                (result, active)
+                            })
+                            .await;
+                        match outcome {
+                            Ok((Ok(_), returned)) => session.restore(returned),
+                            Ok((Err(error), returned)) => {
+                                session.restore(returned);
+                                outcomes.push((begin.to_string(), begun.elapsed(), Err(error)));
+                                transactional = false;
+                            }
+                            Err(error) => {
+                                outcomes.push((
+                                    begin.to_string(),
+                                    begun.elapsed(),
+                                    Err(Error::other(error)),
+                                ));
+                                transactional = false;
+                            }
+                        }
+                    }
                 }
-                Err(error) => {
-                    if let Some(first) = statements.next() {
-                        outcomes.push((first, started.elapsed(), Err(Error::other(error))));
+            } else {
+                let session_schema = tab_schema.clone();
+                let opened = {
+                    let connection = connection.clone();
+                    let database = database.clone();
+                    runtime
+                        .spawn(async move {
+                            connection
+                                .script_session_for(database.as_deref(), session_schema.as_deref())
+                                .await
+                        })
+                        .await
+                };
+                match opened {
+                    Ok(Ok(opened)) => session.session = opened,
+                    // The connection itself failed (e.g. the pool timed out): report it once, on
+                    // the first statement, instead of waiting it out for every one.
+                    Ok(Err(error)) => {
+                        if let Some(first) = statements.next() {
+                            outcomes.push((first, started.elapsed(), Err(error)));
+                        }
+                        statements = Vec::new().into_iter();
                     }
-                    statements = Vec::new().into_iter();
+                    Err(error) => {
+                        if let Some(first) = statements.next() {
+                            outcomes.push((first, started.elapsed(), Err(Error::other(error))));
+                        }
+                        statements = Vec::new().into_iter();
+                    }
                 }
             }
             for statement in statements {
@@ -1211,7 +1329,18 @@ impl AppView {
                     .spawn(async move { active.execute("SET SHOWPLAN_ALL OFF").await })
                     .await;
             }
-            drop(session);
+            // 手动提交:事务开着时会话归还给页签(等用户提交/回滚);事务没开成则拆掉页签
+            // 事务并释放。自动提交:释放会话(归还池)。
+            if manual {
+                let taken = session.take();
+                if transactional && let Some(active) = taken {
+                    let _ = this.update(cx, |app, cx| app.tx_reattach(index, active, cx));
+                } else {
+                    let _ = this.update(cx, |app, cx| app.tx_detach(index, taken, cx));
+                }
+            } else {
+                drop(session);
+            }
             let elapsed = started.elapsed();
 
             let mut entries: Vec<RunEntry> = Vec::with_capacity(outcomes.len());

@@ -20,6 +20,10 @@ pub enum DriverCapability {
     Events,
     /// Views.
     Views,
+    /// Manual-commit transaction sessions: the query editor can pin one connection via
+    /// [`crate::Connection::script_session`], run statements inside a `BEGIN` and let the user
+    /// `COMMIT`/`ROLLBACK` from the toolbar.
+    Transactions,
     /// A key-value engine: objects are keys, not tables (Redis). The UI uses it to offer keys,
     /// TTL, namespaces and the Redis tools instead of table-only actions.
     KeyValue,

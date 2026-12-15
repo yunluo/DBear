@@ -700,6 +700,17 @@ impl BatchQuery {
     }
 }
 
+/// The manual-commit transaction of a query tab: one pinned session (`ScriptSessionGuard`)
+/// whose connection stays checked out — with its transaction open — until the user commits,
+/// rolls back or closes the tab. During a run the guard's session is taken out temporarily and
+/// handed back when the run finishes (see `AppView::tx_reattach`).
+pub struct TxSession {
+    pub guard: Option<crate::app::runsql::ScriptSessionGuard>,
+    /// A commit/rollback is executing on the session; the toolbar's 提交/回滚 buttons stay
+    /// disabled until it settles.
+    pub busy: bool,
+}
+
 /// An open SQL editor tab. `sql` is the editable document; `caret` and `anchor` are byte
 /// offsets into it, so they can be matched against `TextLayout` indices directly.
 pub struct QueryTab {
@@ -759,6 +770,13 @@ pub struct QueryTab {
     /// `Some` when this tab runs on every connection of a connection-tree group (one result page
     /// per connection) instead of on a single connection.
     pub batch: Option<BatchQuery>,
+    /// Manual-commit mode (DBeaver's 手动提交): runs execute inside one transaction that the
+    /// user commits or rolls back from the toolbar. Only reachable on engines advertising
+    /// `DriverCapability::Transactions`.
+    pub tx_manual: bool,
+    /// The open manual-commit transaction (`None` while none is running or the tab is in
+    /// auto-commit mode).
+    pub tx: Option<TxSession>,
 }
 
 impl QueryTab {
@@ -792,6 +810,8 @@ impl QueryTab {
             routine: None,
             view: None,
             batch: None,
+            tx_manual: false,
+            tx: None,
         }
     }
 

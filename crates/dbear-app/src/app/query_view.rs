@@ -105,11 +105,17 @@ impl AppView {
             has_results,
             active_result,
             supports_schemas,
+            tx_supported,
+            tx_manual,
+            tx_open,
+            tx_busy,
         ) = {
             let Some(query) = self.queries.get(query_index) else {
                 return div().into_any_element();
             };
             let is_group = query.batch.is_some();
+            // 手动提交事务的状态(开关可用性/模式/事务进行中/提交回滚忙碌)。
+            let (tx_supported, tx_manual, tx_open, tx_busy) = self.tx_state(query_index);
             (
                 // A group query may connect its members on Run, so it is runnable without an
                 // already-open connection (an empty group still reports itself in 信息).
@@ -140,6 +146,10 @@ impl AppView {
                     && query.connection_index.is_some_and(|index| {
                         self.driver_supports(index, DriverCapability::Schemas)
                     }),
+                tx_supported,
+                tx_manual,
+                tx_open,
+                tx_busy,
             )
         };
         let run_enabled = has_connection && !running;
@@ -263,8 +273,80 @@ impl AppView {
                 },
                 running,
                 cx.listener(|this, _event, _window, cx| this.stop_query(cx)),
-            ))
-            .child(self.query_timer(query_index, cx));
+            ));
+        // 事务模式(DBeaver 的 自动/手动提交):开关 + 事务进行中的 提交/回滚 与指示点。
+        let controls = if tx_supported {
+            let mut controls = controls.child(toolbar_separator(theme)).child(
+                self.query_tool_button(
+                    "query-tx-mode",
+                    "icons/transaction.svg",
+                    if tx_manual {
+                        t!("tx.mode_manual").to_string()
+                    } else {
+                        t!("tx.mode_auto").to_string()
+                    },
+                    if tx_open { theme.warning } else { theme.text },
+                    if tx_open {
+                        theme.warning
+                    } else {
+                        theme.text_muted
+                    },
+                    // 事务进行中不允许切模式(先提交或回滚)。
+                    !tx_open,
+                    cx.listener(|this, _event, _window, cx| this.tx_toggle_mode(cx)),
+                )
+                .tooltip(ui::text_tooltip(if tx_manual {
+                    t!("tx.mode_manual_hint").to_string()
+                } else {
+                    t!("tx.mode_auto_hint").to_string()
+                })),
+            );
+            if tx_open {
+                controls = controls
+                    .child(self.query_tool_button(
+                        "query-tx-commit",
+                        "icons/check.svg",
+                        t!("tx.commit").to_string(),
+                        theme.text,
+                        theme.text,
+                        !running && !tx_busy,
+                        cx.listener(|this, _event, _window, cx| this.tx_commit(cx)),
+                    ))
+                    .child(self.query_tool_button(
+                        "query-tx-rollback",
+                        "icons/undo.svg",
+                        t!("tx.rollback").to_string(),
+                        theme.text,
+                        theme.danger,
+                        !running && !tx_busy,
+                        cx.listener(|this, _event, _window, cx| this.tx_rollback(cx)),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .h(px(24.0))
+                            .rounded_sm()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.warning))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(rgb(theme.warning)),
+                            )
+                            .child(t!("tx.open").to_string()),
+                    );
+            }
+            controls
+        } else {
+            controls
+        };
+        let controls = controls.child(self.query_timer(query_index, cx));
 
         let editor = self.render_query_editor(query_index, cx);
         let result_grid = grid_id.and_then(|id| {

@@ -200,7 +200,8 @@ impl Driver for PostgresDriver {
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)
-                .with(DriverCapability::Schemas),
+                .with(DriverCapability::Schemas)
+                .with(DriverCapability::Transactions),
             database_editor: self.database_editor(),
             // libpq's own default is `sslmode=prefer`: encrypt when the server offers TLS and
             // connect plainly when it does not. `Require`/`Verify*` are one click away.

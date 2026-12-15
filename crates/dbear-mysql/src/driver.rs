@@ -92,7 +92,8 @@ impl Driver for MysqlDriver {
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
-                .with(DriverCapability::Routines),
+                .with(DriverCapability::Routines)
+                .with(DriverCapability::Transactions),
             database_editor: self.database_editor(),
             connection_form: ConnectionFormSpec {
                 // The mysql client's own default is `ssl-mode=PREFERRED`: encrypt when the server
@@ -132,6 +133,8 @@ impl Driver for MysqlDriver {
     /// features that actually work and hides the rest in the UI.
     fn capabilities_for(&self, profile: &ConnectionProfile) -> DriverCapabilities {
         if is_starrocks(&profile.options) {
+            // StarRocks has no transactional DML: its tables are not transactional and `START
+            // TRANSACTION` would silently behave as autocommit.
             DriverCapabilities::none().with(DriverCapability::DatabaseManagement)
         } else {
             self.descriptor().capabilities
@@ -202,7 +205,8 @@ impl Driver for MariaDbDriver {
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
-                .with(DriverCapability::Routines),
+                .with(DriverCapability::Routines)
+                .with(DriverCapability::Transactions),
             database_editor: self.database_editor(),
             connection_form: Default::default(),
             order: 60,

@@ -844,19 +844,19 @@ fn readonly_combo_field(
 /// session dropped there aborted the whole app (silently — a release build has no console) the
 /// moment the script finished. Routing every release through this guard covers the run ending, a
 /// stop/abort, and the task itself being dropped.
-pub(super) struct ScriptSessionGuard {
-    pub(super) runtime: Arc<Runtime>,
-    pub(super) session: Option<Box<dyn dbear_core::ScriptSession>>,
+pub(crate) struct ScriptSessionGuard {
+    pub(crate) runtime: Arc<Runtime>,
+    pub(crate) session: Option<Box<dyn dbear_core::ScriptSession>>,
 }
 
 impl ScriptSessionGuard {
     /// Take the session out to run one statement on it.
-    pub(super) fn take(&mut self) -> Option<Box<dyn dbear_core::ScriptSession>> {
+    pub(crate) fn take(&mut self) -> Option<Box<dyn dbear_core::ScriptSession>> {
         self.session.take()
     }
 
     /// Put the session back after a statement ran.
-    pub(super) fn restore(&mut self, session: Box<dyn dbear_core::ScriptSession>) {
+    pub(crate) fn restore(&mut self, session: Box<dyn dbear_core::ScriptSession>) {
         self.session = Some(session);
     }
 }

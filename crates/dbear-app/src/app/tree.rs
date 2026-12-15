@@ -942,6 +942,9 @@ impl AppView {
             node.expanded = false;
         }
 
+        // 该连接的查询页签还开着事务:回滚并释放(事务会话钉的连接马上要关了)。
+        self.tx_release_connection(index, cx);
+
         // The object pane is scoped to one connection's database; a pane left pointing at this now
         // closed connection is stale, so clear it instead of rendering an empty list.
         if self
