@@ -55,14 +55,20 @@ impl AppView {
         }
         let output_dir = default_export_dir();
         let format = ExportFormat::Xlsx;
+        // An explicit selection (a table grid, a table/view context menu, or a multi-selection in
+        // the object list) is the export's fixed source: P2 only edits output paths. Only a
+        // category-level export with nothing preselected offers the whole database's tables.
+        let pick_tables = preselected.is_empty();
         let preset: std::collections::HashSet<&str> =
             preselected.iter().map(String::as_str).collect();
         let tables: Vec<ExportTablePlan> = tables
             .into_iter()
+            .filter(|name| pick_tables || preset.contains(name.as_str()))
             .map(|name| {
-                let selected = preset.contains(name.as_str());
-                // Only the initially selected tables have an output path; the rest are filled in
-                // when the user ticks them, so an unticked row never shows a stale directory.
+                let selected = !pick_tables;
+                // Only fixed/preselected tables have an output path; when picking, the rest are
+                // filled in when the user ticks them, so an unticked row never shows a stale
+                // directory.
                 let path = if selected {
                     default_output_path(&output_dir, &name, format)
                 } else {
@@ -75,6 +81,9 @@ impl AppView {
                 }
             })
             .collect();
+        if tables.is_empty() {
+            return;
+        }
         // P3 opens on the first ticked table, or the first row when nothing was preselected.
         let field_table = tables.iter().position(|table| table.selected).unwrap_or(0);
         let dialect = self.driver_dialect(connection_index);
@@ -88,6 +97,7 @@ impl AppView {
             step: ExportStep::Format,
             format,
             output_dir,
+            pick_tables,
             tables,
             fields: BTreeMap::new(),
             snapshots: BTreeMap::new(),
@@ -494,6 +504,7 @@ impl AppView {
             step: ExportStep::Format,
             format,
             output_dir,
+            pick_tables: false,
             combined,
             tables,
             fields,
@@ -776,7 +787,11 @@ impl AppView {
     // ----- P2: tables and paths ----------------------------------------------------------------
 
     pub(super) fn export_toggle_table(&mut self, index: usize, cx: &mut Context<'_, Self>) {
-        if self.export_wizard.as_ref().is_some_and(combined_workbook) {
+        if self
+            .export_wizard
+            .as_ref()
+            .is_some_and(|wizard| combined_workbook(wizard) || !wizard.pick_tables)
+        {
             return;
         }
         let format = self
@@ -806,7 +821,7 @@ impl AppView {
         let Some(wizard) = self.export_wizard.as_mut() else {
             return;
         };
-        if combined_workbook(wizard) {
+        if combined_workbook(wizard) || !wizard.pick_tables {
             return;
         }
         let format = wizard.format;
@@ -1701,7 +1716,11 @@ impl AppView {
         // ones stay disabled so a page's own 下一步 validation is never bypassed.
         let labels = [
             t!("export.step.format").to_string(),
-            t!("export.step.tables").to_string(),
+            if wizard.pick_tables {
+                t!("export.step.tables").to_string()
+            } else {
+                t!("export.step.output").to_string()
+            },
             t!("export.step.fields").to_string(),
             t!("export.step.options").to_string(),
         ];
@@ -1849,6 +1868,10 @@ impl AppView {
         };
 
         let combined = combined_workbook(wizard);
+        let pick = wizard.pick_tables;
+        // The header follows the row layout exactly: when tables are pickable the check box
+        // column comes first; the icon spacer lines the name label up over the table names, and
+        // the path label over the output paths.
         let mut list = div()
             .id("export-table-list")
             .flex()
@@ -1866,9 +1889,11 @@ impl AppView {
                     .py_1()
                     .text_size(px(11.0))
                     .text_color(rgb(theme.text_muted))
+                    .when(pick, |header| header.child(div().w(px(14.0)).flex_none()))
+                    .child(div().w(px(16.0)).flex_none())
                     .child(
                         div()
-                            .w(px(220.0))
+                            .w(px(180.0))
                             .flex_none()
                             .child(t!("export.table").to_string()),
                     )
@@ -1922,6 +1947,51 @@ impl AppView {
                         }),
                     )),
             );
+        } else if !pick {
+            // The source selection is fixed (it came from a table grid, a context menu or an
+            // object-list selection), so P2 only edits each chosen table's output file.
+            for (index, table) in wizard.tables.iter().enumerate() {
+                let name = table.name.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("export-table-{index}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .h(px(24.0))
+                        .child(tree_icon("icons/tables.svg", theme.icon_table))
+                        .child(
+                            div()
+                                .w(px(180.0))
+                                .flex_none()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(12.0))
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.text_muted))
+                                .child(table.path.clone()),
+                        )
+                        .child(export_small_button(
+                            format!("export-file-{index}"),
+                            true,
+                            theme,
+                            cx.listener(move |this, _event, _window, cx| {
+                                cx.stop_propagation();
+                                this.export_browse_file(index, cx);
+                            }),
+                        )),
+                );
+            }
         } else {
             for (index, table) in wizard.tables.iter().enumerate() {
                 let name = table.name.clone();
@@ -1932,6 +2002,20 @@ impl AppView {
                     table.path.clone()
                 } else {
                     String::new()
+                };
+                let action = if selected {
+                    export_small_button(
+                        format!("export-file-{index}"),
+                        true,
+                        theme,
+                        cx.listener(move |this, _event, _window, cx| {
+                            cx.stop_propagation();
+                            this.export_browse_file(index, cx);
+                        }),
+                    )
+                    .into_any_element()
+                } else {
+                    div().w(px(22.0)).h(px(20.0)).flex_none().into_any_element()
                 };
                 list = list.child(
                     div()
@@ -1968,20 +2052,12 @@ impl AppView {
                                 .text_color(rgb(theme.text_muted))
                                 .child(path),
                         )
-                        .child(export_small_button(
-                            format!("export-file-{index}"),
-                            selected,
-                            theme,
-                            cx.listener(move |this, _event, _window, cx| {
-                                cx.stop_propagation();
-                                this.export_browse_file(index, cx);
-                            }),
-                        )),
+                        .child(action),
                 );
             }
         }
 
-        let buttons = if combined {
+        let buttons = if combined || !pick {
             div()
         } else {
             div()

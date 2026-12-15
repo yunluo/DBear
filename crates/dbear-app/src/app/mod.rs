@@ -1129,6 +1129,9 @@ struct ExportWizard {
     format: ExportFormat,
     /// The directory new output paths default into; editable on P2.
     output_dir: String,
+    /// Whether P2 lets the user pick tables from the whole database. A wizard opened from an
+    /// explicit table/query selection keeps that selection fixed, so P2 only edits output paths.
+    pick_tables: bool,
     tables: Vec<ExportTablePlan>,
     /// P3's available fields per selected table, keyed by table name.
     fields: BTreeMap<String, ExportFields>,
