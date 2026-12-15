@@ -1088,6 +1088,19 @@ impl AppView {
                             this.open_table_info(ci, di, info_name.clone(), cx);
                         }),
                     ));
+                    // 设置备注 pins a local overlay note beside the tree row (like the
+                    // connection/database remarks); it never touches the database's own comment.
+                    let remark_name = name.clone();
+                    items = items
+                        .child(PopupMenuItem::separator())
+                        .child(self.context_item(
+                            "table-remark",
+                            t!("table.set_remark").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.open_table_remark(ci, di, &remark_name, cx);
+                            }),
+                        ));
                 }
                 // 添加书签 pins the table/view into the sidebar's bottom resources pane.
                 {

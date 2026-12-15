@@ -603,6 +603,7 @@ impl AppView {
             groups::remove_connection_entry(&mut self.tree_layout, &id);
             self.database_remarks.remove(&id);
             self.connection_remarks.remove(&id);
+            self.table_remarks.remove(&id);
         }
 
         let active_query_id = self

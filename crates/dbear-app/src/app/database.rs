@@ -527,7 +527,22 @@ impl AppView {
                                 {
                                     view.database_remarks.remove(&connection_id);
                                 }
-                                removed
+                                // The dropped database's table remarks go with it (one whole
+                                // per-database level of the table_remarks tree).
+                                let table_removed = view
+                                    .table_remarks
+                                    .get_mut(&connection_id)
+                                    .and_then(|remarks| remarks.remove(&close_database))
+                                    .is_some();
+                                if table_removed
+                                    && view
+                                        .table_remarks
+                                        .get(&connection_id)
+                                        .is_some_and(BTreeMap::is_empty)
+                                {
+                                    view.table_remarks.remove(&connection_id);
+                                }
+                                removed || table_removed
                             });
                         if remark_removed {
                             view.schedule_settings_save(cx);
@@ -1259,7 +1274,7 @@ impl AppView {
             initial.clone(),
             &weak,
             t!("database.remark_placeholder").to_string(),
-            false,
+            RemarkTarget::Database,
             cx,
         ));
         self.db_remark_dialog = Some(DatabaseRemarkDialog {
@@ -1301,7 +1316,7 @@ impl AppView {
             initial.clone(),
             &weak,
             t!("database.remark_placeholder").to_string(),
-            true,
+            RemarkTarget::Connection,
             cx,
         ));
         self.conn_remark_dialog = Some(ConnectionRemarkDialog {
@@ -1355,6 +1370,87 @@ impl AppView {
         self.set_database_remark(&dialog.connection_id, &dialog.database_name, &raw, cx);
         cx.notify();
     }
+
+    /// Open the "Set Remark" dialog for a table/view row in the connection tree.
+    pub(super) fn open_table_remark(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        table_name: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(node) = self.connections.get(connection_index) else {
+            return;
+        };
+        let connection_id = node.profile.id.clone();
+        let Some(database_name) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        let initial = self
+            .table_remark(&connection_id, &database_name, table_name)
+            .unwrap_or_default()
+            .to_string();
+        let weak = cx.weak_entity();
+        self.table_remark_input = Some(make_db_remark_input(
+            self.theme,
+            initial.clone(),
+            &weak,
+            t!("table.remark_placeholder").to_string(),
+            RemarkTarget::Table,
+            cx,
+        ));
+        self.table_remark_dialog = Some(TableRemarkDialog {
+            connection_id,
+            database_name,
+            table_name: table_name.to_string(),
+            remark: initial,
+        });
+        self.table_remark_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(super) fn table_remark_changed(&mut self, value: &str, _cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.table_remark_dialog.as_mut() {
+            dialog.remark = value.to_string();
+        }
+    }
+
+    pub(super) fn table_remark_cancel(&mut self, cx: &mut Context<'_, Self>) {
+        self.table_remark_dialog = None;
+        self.table_remark_input = None;
+        self.table_remark_focus_pending = false;
+        cx.notify();
+    }
+
+    pub(super) fn table_remark_submit(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.table_remark_dialog.take() else {
+            return;
+        };
+        let raw = self
+            .table_remark_input
+            .as_ref()
+            .and_then(|input| input.read(cx).current_text(cx))
+            .unwrap_or(dialog.remark);
+        self.table_remark_input = None;
+        self.table_remark_focus_pending = false;
+        self.set_table_remark(
+            &dialog.connection_id,
+            &dialog.database_name,
+            &dialog.table_name,
+            &raw,
+            cx,
+        );
+        cx.notify();
+    }
+}
+
+/// Which "Set Remark" dialog a shared remark input feeds, so its callbacks reach the right
+/// changed/submit/cancel handlers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemarkTarget {
+    Database,
+    Connection,
+    Table,
 }
 
 fn make_db_remark_input(
@@ -1362,7 +1458,7 @@ fn make_db_remark_input(
     initial: String,
     app: &WeakEntity<AppView>,
     placeholder: String,
-    connection: bool,
+    target: RemarkTarget,
     cx: &mut Context<'_, AppView>,
 ) -> Entity<TextInput> {
     let change = app.clone();
@@ -1376,30 +1472,24 @@ fn make_db_remark_input(
     cx.new(move |cx| {
         TextInput::new(theme, initial, options, cx)
             .on_change(Rc::new(move |text, _window, cx| {
-                let _ = change.update(cx, |app, cx| {
-                    if connection {
-                        app.conn_remark_changed(text, cx)
-                    } else {
-                        app.db_remark_changed(text, cx)
-                    }
+                let _ = change.update(cx, |app, cx| match target {
+                    RemarkTarget::Connection => app.conn_remark_changed(text, cx),
+                    RemarkTarget::Table => app.table_remark_changed(text, cx),
+                    RemarkTarget::Database => app.db_remark_changed(text, cx),
                 });
             }))
             .on_submit(Rc::new(move |_window, cx| {
-                let _ = submit.update(cx, |app, cx| {
-                    if connection {
-                        app.conn_remark_submit(cx)
-                    } else {
-                        app.db_remark_submit(cx)
-                    }
+                let _ = submit.update(cx, |app, cx| match target {
+                    RemarkTarget::Connection => app.conn_remark_submit(cx),
+                    RemarkTarget::Table => app.table_remark_submit(cx),
+                    RemarkTarget::Database => app.db_remark_submit(cx),
                 });
             }))
             .on_cancel(Rc::new(move |_window, cx| {
-                let _ = cancel.update(cx, |app, cx| {
-                    if connection {
-                        app.conn_remark_cancel(cx)
-                    } else {
-                        app.db_remark_cancel(cx)
-                    }
+                let _ = cancel.update(cx, |app, cx| match target {
+                    RemarkTarget::Connection => app.conn_remark_cancel(cx),
+                    RemarkTarget::Table => app.table_remark_cancel(cx),
+                    RemarkTarget::Database => app.db_remark_cancel(cx),
                 });
             }))
     })

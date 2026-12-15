@@ -338,6 +338,10 @@ struct SettingsFile {
     /// keyed by connection-profile id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     connection_remarks: BTreeMap<String, String>,
+    /// Per-table user remarks shown beside the table name in the connection tree, keyed by
+    /// connection-profile id, then database name, then schema-qualified table name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    table_remarks: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
     /// The remembered field layout (字段筛选) per table grid, keyed by a
     /// `"<connection id>\u{1f}<database>\u{1f}<table>"` string.
     #[serde(default)]
@@ -513,6 +517,9 @@ pub struct AppSettings {
     /// Per-connection user remarks shown beside the connection name in the connection tree,
     /// keyed by connection-profile id.
     pub connection_remarks: BTreeMap<String, String>,
+    /// Per-table user remarks shown beside the table name in the connection tree, keyed by
+    /// connection-profile id -> (database name -> (schema-qualified table name -> remark)).
+    pub table_remarks: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
     /// The remembered field layout (字段筛选) per table grid, keyed by connection/database/table.
     pub grid_field_layouts: BTreeMap<String, FieldLayout>,
     /// Whether the grid header shows each column's comment under its name.
@@ -570,6 +577,7 @@ impl Default for AppSettings {
             connection_colors: BTreeMap::new(),
             database_remarks: BTreeMap::new(),
             connection_remarks: BTreeMap::new(),
+            table_remarks: BTreeMap::new(),
             grid_field_layouts: BTreeMap::new(),
             grid_show_comments: false,
             grid_show_types: false,
@@ -1035,6 +1043,7 @@ impl ConfigStore {
             connection_colors: file.connection_colors,
             database_remarks: file.database_remarks,
             connection_remarks: file.connection_remarks,
+            table_remarks: file.table_remarks,
             grid_field_layouts: file.grid_field_layouts,
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
@@ -1082,6 +1091,7 @@ impl ConfigStore {
             connection_colors: settings.connection_colors.clone(),
             database_remarks: settings.database_remarks.clone(),
             connection_remarks: settings.connection_remarks.clone(),
+            table_remarks: settings.table_remarks.clone(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
@@ -1674,6 +1684,7 @@ mod tests {
         let empty_json = fs::read_to_string(store.settings_path()).expect("read empty");
         assert!(!empty_json.contains("database_remarks"));
         assert!(!empty_json.contains("connection_remarks"));
+        assert!(!empty_json.contains("table_remarks"));
 
         settings
             .database_remarks
@@ -1701,6 +1712,27 @@ mod tests {
         assert_eq!(
             loaded.connection_remarks.get("conn-1").map(String::as_str),
             Some("生产主库")
+        );
+
+        settings
+            .table_remarks
+            .entry("conn-1".to_string())
+            .or_default()
+            .entry("fusion_gold".to_string())
+            .or_default()
+            .insert("public.users".to_string(), "客户主表".to_string());
+        store
+            .save_settings(&settings)
+            .expect("save with table remark");
+        let loaded = store.load_settings().expect("load with table remark");
+        assert_eq!(
+            loaded
+                .table_remarks
+                .get("conn-1")
+                .and_then(|map| map.get("fusion_gold"))
+                .and_then(|map| map.get("public.users"))
+                .map(String::as_str),
+            Some("客户主表")
         );
         let _ = fs::remove_dir_all(&root);
     }

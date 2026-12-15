@@ -43,6 +43,8 @@ impl AppView {
             Some(DialogKind::DatabaseRemark)
         } else if self.conn_remark_dialog.is_some() {
             Some(DialogKind::ConnectionRemark)
+        } else if self.table_remark_dialog.is_some() {
+            Some(DialogKind::TableRemark)
         } else if self.schema_dialog.is_some() {
             Some(DialogKind::Schema)
         } else if self.create_table_dialog.is_some() {
@@ -85,6 +87,7 @@ impl AppView {
             Some(DialogKind::DbDialog) => self.open_db_dialog(window, cx),
             Some(DialogKind::DatabaseRemark) => self.open_db_remark_dialog(window, cx),
             Some(DialogKind::ConnectionRemark) => self.open_connection_remark_dialog(window, cx),
+            Some(DialogKind::TableRemark) => self.open_table_remark_dialog(window, cx),
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),
