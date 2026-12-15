@@ -1,4 +1,5 @@
 use super::grid::filter_node;
+use super::sidebar::column_type_icon;
 use super::*;
 use gpui_kit::base::Placement;
 use gpui_kit::component::Disableable;
@@ -37,6 +38,44 @@ fn filter_path_key(path: &[usize]) -> String {
         .map(|index| index.to_string())
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// The filter builder field dropdown's search box (built with the grid, like the other popups).
+pub(super) fn make_filter_field_search_input(
+    theme: Theme,
+    weak: WeakEntity<GridView>,
+    cx: &mut Context<'_, GridView>,
+) -> Entity<TextInput> {
+    let options = TextInputOptions {
+        placeholder: t!("grid.field_filter_search").to_string().into(),
+        icon: Some("icons/search.svg"),
+        clearable: true,
+        text_size: Some(12.0),
+        size: Some(gpui_kit::component::Size::XSmall),
+        ..Default::default()
+    };
+    let change = weak.clone();
+    let arrow = weak.clone();
+    let submit = weak.clone();
+    let cancel = weak;
+    cx.new(move |cx| {
+        TextInput::new(theme, "", options, cx)
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = change.update(cx, |grid, cx| grid.filter_field_search_changed(text, cx));
+            }))
+            .on_arrow(Rc::new(move |down, _window, cx| {
+                let _ = arrow.update(cx, |grid, cx| grid.filter_field_move_highlight(down, cx));
+            }))
+            .on_submit(Rc::new(move |window, cx| {
+                let _ = submit.update(cx, |grid, cx| grid.filter_field_submit(window, cx));
+            }))
+            .on_cancel(Rc::new(move |window, cx| {
+                let _ = cancel.update(cx, |grid, cx| {
+                    grid.close_filter_field_dropdown(cx);
+                    window.focus(&grid.focus, cx);
+                });
+            }))
+    })
 }
 
 impl GridView {
@@ -904,6 +943,234 @@ impl GridView {
             .into_any_element()
     }
 
+    /// The condition row's field trigger: a bordered field showing the column's type mark and
+    /// name, with the dropdown opening directly underneath it. Its rectangle is recorded each
+    /// frame so the popup can anchor to the exact field (and follow the filter panel's scroll).
+    fn filter_field_trigger(
+        &self,
+        path: &[usize],
+        column_name: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let open = self.filter_field_dropdown.as_deref() == Some(path);
+        let column = self
+            .state
+            .columns
+            .iter()
+            .find(|column| column.name == column_name);
+        let label = if column_name.is_empty() {
+            column.map(|column| column.name.clone()).unwrap_or_default()
+        } else {
+            column_name.to_string()
+        };
+        let toggle_path = path.to_vec();
+        let mut trigger = ui::text_field(theme)
+            .id(SharedString::from(format!(
+                "filter-field-{}",
+                filter_path_key(path)
+            )))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h_full()
+            .px_2()
+            .rounded(px(FILTER_CONTROL_RADIUS))
+            .text_size(px(FILTER_CONTROL_TEXT_SIZE))
+            .cursor_pointer()
+            .when(open, move |el| el.border_color(rgb(theme.primary)))
+            .when(!open, move |el| {
+                el.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.toggle_filter_field_dropdown(toggle_path.clone(), cx);
+            }));
+        if let Some(column) = column {
+            trigger = trigger.child(
+                img(column_type_icon(&column.data_type))
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex_none(),
+            );
+        }
+        trigger = trigger
+            .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
+            );
+        let anchors = self.filter_field_anchors.clone();
+        let anchor_path = path.to_vec();
+        div()
+            .flex_none()
+            .w(px(FILTER_FIELD_WIDTH))
+            .h(px(FILTER_CONTROL_HEIGHT))
+            .child(trigger)
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(rect) = bounds.first() {
+                    anchors.borrow_mut().insert(anchor_path.clone(), *rect);
+                }
+            })
+            .into_any_element()
+    }
+
+    /// The click-away backdrop under the filter builder's field dropdown.
+    pub(super) fn render_filter_field_backdrop(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        deferred(
+            div()
+                .id("filter-field-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.close_filter_field_dropdown(cx);
+                    }),
+                ),
+        )
+        .with_priority(FILTER_FIELD_BACKDROP_PRIORITY)
+        .into_any_element()
+    }
+
+    /// The filter builder's field dropdown: a searchable field list anchored directly under the
+    /// condition row's field trigger. Each row shows the column's type mark, name and data type,
+    /// like DBeaver's column selector.
+    pub(super) fn render_filter_field_popup(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(path) = self.filter_field_dropdown.clone() else {
+            return div().into_any_element();
+        };
+        let pane = *self.grid_pane_bounds.borrow();
+        let anchor = self.filter_field_anchors.borrow().get(&path).copied();
+        let width = self.field_menu_width();
+        let (left, top) = match anchor {
+            Some(rect) => {
+                let max_left = (f32::from(pane.size.width) - width - 8.0).max(0.0);
+                let left = (f32::from(rect.left()) - f32::from(pane.left())).clamp(0.0, max_left);
+                let top = f32::from(rect.bottom()) - f32::from(pane.top()) + 2.0;
+                (left, top)
+            }
+            None => (8.0, GRID_TOOLBAR_HEIGHT + self.header_height(cx) + 2.0),
+        };
+        let list_max_height = (f32::from(pane.size.height) - top - 48.0).clamp(100.0, 320.0);
+        let current = filter_node(&self.state.filter_draft, &path).and_then(|node| match node {
+            FilterNode::Condition(condition) => Some(condition.column.clone()),
+            FilterNode::Group(_) => None,
+        });
+        let visible = self.filter_field_visible_indices();
+        let highlight = self
+            .filter_field_highlight
+            .min(visible.len().saturating_sub(1));
+        let weak = self.self_weak.clone();
+        let key = filter_path_key(&path);
+        let mut rows = 0usize;
+        let mut list = div()
+            .id("filter-field-list")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .max_h(px(list_max_height))
+            .overflow_y_scroll();
+        for (position, &index) in visible.iter().enumerate() {
+            let Some(column) = self.state.columns.get(index) else {
+                continue;
+            };
+            rows += 1;
+            let name = column.name.clone();
+            let data_type = column.data_type.clone();
+            let icon = column_type_icon(&data_type);
+            let selected = current.as_deref() == Some(name.as_str());
+            let highlighted = position == highlight;
+            let choose_path = path.clone();
+            let choose_name = name.clone();
+            let choose_weak = weak.clone();
+            let mut row = div()
+                .id(SharedString::from(format!(
+                    "filter-field-option-{key}-{position}"
+                )))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(24.0))
+                .px_2()
+                .flex_none()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(highlighted, move |style| style.bg(rgb(theme.tree_hover_bg)))
+                .when(selected, move |style| style.bg(rgb(theme.tree_selected_bg)))
+                .on_click(move |_event, window, cx| {
+                    let _ = choose_weak.update(cx, |grid, cx| {
+                        grid.filter_field_select(
+                            choose_path.clone(),
+                            choose_name.clone(),
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .child(img(icon).w(px(14.0)).h(px(14.0)).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.text))
+                        .child(name),
+                );
+            if !data_type.is_empty() {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(110.0))
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(data_type),
+                );
+            }
+            list = list.child(row);
+        }
+        if rows == 0 {
+            list = list.child(
+                div()
+                    .h(px(24.0))
+                    .px_2()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.field_filter_empty").to_string()),
+            );
+        }
+        let panel = ui::popup_panel(theme)
+            .id("filter-field-popup")
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .max_h(px(list_max_height + 40.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .flex_none()
+                    .child(self.filter_field_search_input.clone()),
+            )
+            .child(list);
+        deferred(panel)
+            .with_priority(FILTER_FIELD_POPUP_PRIORITY)
+            .into_any_element()
+    }
+
     /// One condition row: `[rail] field op value ... [−][+]`, where the rail holds the `并且/或者`
     /// toggle joining this row to the previous one inside a group.
     fn render_filter_condition_row(
@@ -920,18 +1187,7 @@ impl GridView {
             return div().into_any_element();
         };
 
-        let field_options: Vec<ComboOption> = self
-            .state
-            .columns
-            .iter()
-            .map(|column| ComboOption::plain(column.name.clone()))
-            .collect();
-        let field_selected = condition.column.clone();
-        let field = self.filter_field_combo(&path, cx);
-        field.update(cx, |combo, cx| {
-            combo.set_options(field_options, cx);
-            combo.set_selected(field_selected, cx);
-        });
+        let field = self.filter_field_trigger(&path, &condition.column, cx);
 
         let operator_index = FilterOperator::ALL
             .iter()

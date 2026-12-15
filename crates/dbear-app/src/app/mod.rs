@@ -2151,10 +2151,23 @@ struct GridView {
     /// Rebuilt after any structural change so the paths stay valid. A real [`TextInput`] gives the
     /// value fields caret/mouse selection and clipboard support for free.
     filter_value_inputs: BTreeMap<(Vec<usize>, u8), Entity<TextInput>>,
-    /// The shared dropdown entities for each condition row, keyed by the node path. Rebuilt after
-    /// any structural change so the paths stay valid.
-    filter_field_combos: BTreeMap<Vec<usize>, Entity<ComboBox>>,
+    /// The shared dropdown entities for each condition row's operator, keyed by the node path.
+    /// Rebuilt after any structural change so the paths stay valid.
     filter_operator_combos: BTreeMap<Vec<usize>, Entity<ComboBox>>,
+    /// The condition row whose field dropdown is open, keyed by its node path.
+    filter_field_dropdown: Option<Vec<usize>>,
+    /// The open field dropdown's search text; filters the field list as the user types.
+    filter_field_search: String,
+    /// The field dropdown's search box.
+    filter_field_search_input: Entity<TextInput>,
+    /// Highlighted row (an index into the filtered field list) for arrow-key navigation.
+    filter_field_highlight: usize,
+    /// Focus the field dropdown's search box on the next frame.
+    filter_field_focus_pending: bool,
+    /// The window-space bounds of every condition row's field trigger, keyed by node path and
+    /// recorded each frame, so the dropdown opens directly under its own field (and follows the
+    /// panel when it scrolls).
+    filter_field_anchors: Rc<RefCell<BTreeMap<Vec<usize>, Bounds<Pixels>>>>,
     /// Width of the filter-condition block. `None` fills the pane (responsive); `Some` is a width
     /// pinned by dragging the divider on its right edge.
     filter_width: Option<f32>,
@@ -2684,6 +2697,10 @@ const FIELD_FILTER_POPUP_PRIORITY: usize = 99;
 /// backdrop (below the 字段筛选 popup, which owns the topmost layer when open).
 const FILTER_DATE_BACKDROP_PRIORITY: usize = 96;
 const FILTER_DATE_POPUP_PRIORITY: usize = 97;
+/// The deferred paint priority of the filter builder's field dropdown and its click-away backdrop
+/// (below the date/time picker, since opening the picker closes the field dropdown).
+const FILTER_FIELD_BACKDROP_PRIORITY: usize = 94;
+const FILTER_FIELD_POPUP_PRIORITY: usize = 95;
 /// The width of the 字段筛选 popup panel.
 const FIELD_FILTER_POPUP_WIDTH: f32 = 252.0;
 /// The height of one row of the 字段筛选 popup's field list.

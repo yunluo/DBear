@@ -1360,6 +1360,8 @@ impl GridView {
             // Keep the draft and its inputs: toggling the panel must not throw away conditions or
             // values the user has typed but not applied yet. Reopening shows the same state.
             self.filter_date_picker = None;
+            self.filter_field_dropdown = None;
+            self.filter_field_focus_pending = false;
         } else {
             if self.state.sql.is_some() {
                 return;
@@ -1569,9 +1571,11 @@ impl GridView {
     fn after_filter_change(&mut self, cx: &mut Context<'_, Self>) {
         prune_filter_groups(&mut self.state.filter_draft);
         self.filter_value_inputs.clear();
-        self.filter_field_combos.clear();
         self.filter_operator_combos.clear();
         self.filter_date_picker = None;
+        self.filter_field_dropdown = None;
+        self.filter_field_search.clear();
+        self.filter_field_focus_pending = false;
         cx.notify();
     }
 
@@ -1597,55 +1601,115 @@ impl GridView {
         cx.notify();
     }
 
-    /// The shared drop-down for a condition's column, created lazily per node path.
-    pub(super) fn filter_field_combo(
-        &mut self,
-        path: &[usize],
-        cx: &mut Context<'_, Self>,
-    ) -> Entity<ComboBox> {
-        let key = path.to_vec();
-        if let Some(entity) = self.filter_field_combos.get(&key) {
-            return entity.clone();
-        }
-        let theme = self.theme;
-        let weak = self.self_weak.clone();
-        let callback_path = key.clone();
-        let options: Vec<ComboOption> = self
-            .state
+    /// The field indices (into `state.columns`) shown by the open field dropdown after its search
+    /// filter: case-insensitive substring match on the column name.
+    pub(super) fn filter_field_visible_indices(&self) -> Vec<usize> {
+        let needle = self.filter_field_search.trim().to_lowercase();
+        self.state
             .columns
             .iter()
-            .map(|column| ComboOption::plain(column.name.clone()))
-            .collect();
-        let selected = match filter_node(&self.state.filter_draft, &key) {
-            Some(FilterNode::Condition(condition)) => condition.column.clone(),
-            _ => self
-                .state
-                .columns
-                .first()
-                .map(|column| column.name.clone())
-                .unwrap_or_default(),
-        };
-        // The popup menu is widened to fit the longest column name; the trigger stays compact.
-        let menu_width = self.field_menu_width();
-        let entity = cx.new(move |cx| {
-            ComboBox::new(theme, options, selected, menu_width, cx)
-                .field_width(FILTER_FIELD_WIDTH)
-                .height(FILTER_CONTROL_HEIGHT)
-                .text_size(FILTER_CONTROL_TEXT_SIZE)
-                .radius(FILTER_CONTROL_RADIUS)
-                .on_select(Rc::new(move |value, _window, cx| {
-                    let _ = weak.update(cx, |grid, cx| {
-                        grid.filter_choose_field(callback_path.clone(), value.to_string(), cx);
-                    });
-                }))
+            .enumerate()
+            .filter(|(_, column)| needle.is_empty() || column.name.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Open the field dropdown for the condition at `path`, or close it when that row's dropdown
+    /// is already open. The list starts unfiltered with the current column highlighted.
+    pub(super) fn toggle_filter_field_dropdown(
+        &mut self,
+        path: Vec<usize>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.filter_field_dropdown.as_ref() == Some(&path) {
+            self.close_filter_field_dropdown(cx);
+            return;
+        }
+        let current = filter_node(&self.state.filter_draft, &path).and_then(|node| match node {
+            FilterNode::Condition(condition) => Some(condition.column.clone()),
+            FilterNode::Group(_) => None,
         });
-        self.filter_field_combos.insert(key, entity.clone());
-        entity
+        self.filter_date_picker = None;
+        self.filter_field_search.clear();
+        self.filter_field_search_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.filter_field_dropdown = Some(path);
+        let visible = self.filter_field_visible_indices();
+        self.filter_field_highlight = current
+            .and_then(|column| {
+                visible
+                    .iter()
+                    .position(|&index| self.state.columns[index].name == column)
+            })
+            .unwrap_or(0);
+        self.filter_field_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(super) fn close_filter_field_dropdown(&mut self, cx: &mut Context<'_, Self>) {
+        if self.filter_field_dropdown.take().is_none() {
+            return;
+        }
+        self.filter_field_search.clear();
+        self.filter_field_focus_pending = false;
+        cx.notify();
+    }
+
+    pub(super) fn filter_field_search_changed(&mut self, text: &str, cx: &mut Context<'_, Self>) {
+        if self.filter_field_search == text {
+            return;
+        }
+        self.filter_field_search = text.to_string();
+        self.filter_field_highlight = 0;
+        cx.notify();
+    }
+
+    pub(super) fn filter_field_move_highlight(&mut self, down: bool, cx: &mut Context<'_, Self>) {
+        let count = self.filter_field_visible_indices().len();
+        if count == 0 {
+            self.filter_field_highlight = 0;
+        } else if down {
+            self.filter_field_highlight = (self.filter_field_highlight + 1).min(count - 1);
+        } else {
+            self.filter_field_highlight = self.filter_field_highlight.saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    /// Enter in the field dropdown's search box: choose the highlighted field.
+    pub(super) fn filter_field_submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(path) = self.filter_field_dropdown.clone() else {
+            return;
+        };
+        let visible = self.filter_field_visible_indices();
+        let Some(&index) = visible.get(
+            self.filter_field_highlight
+                .min(visible.len().saturating_sub(1)),
+        ) else {
+            return;
+        };
+        let column = self.state.columns[index].name.clone();
+        self.filter_field_select(path, column, window, cx);
+    }
+
+    /// Pick a field from the open dropdown: update the condition, close the dropdown and return the
+    /// keyboard to the grid.
+    pub(super) fn filter_field_select(
+        &mut self,
+        path: Vec<usize>,
+        column: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.filter_choose_field(path, column, cx);
+        self.close_filter_field_dropdown(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// The dropdown menu width that fits the longest column name, so field names are not
     /// truncated. The trigger keeps its own fixed width; only the popup grows.
-    fn field_menu_width(&self) -> f32 {
+    pub(super) fn field_menu_width(&self) -> f32 {
         let longest = self
             .state
             .columns
@@ -1865,6 +1929,8 @@ impl GridView {
             calendar,
             time_field,
         });
+        self.filter_field_dropdown = None;
+        self.filter_field_focus_pending = false;
         cx.notify();
     }
 
@@ -1992,35 +2058,19 @@ impl GridView {
     pub(super) fn filter_apply_now(&mut self, cx: &mut Context<'_, Self>) {
         self.sync_filter_controls(cx);
         self.filter_date_picker = None;
+        self.filter_field_dropdown = None;
+        self.filter_field_focus_pending = false;
         self.state.filters = self.state.filter_draft.clone();
         self.state.page_index = 0;
         self.sync_page_input(cx);
         self.load_page(cx);
     }
 
-    /// Fold every control of the filter panel into the draft before it is applied: a combo pick or
-    /// a typed value is normally mirrored at once, but the hosts dispatch their callbacks one
-    /// render late, so 应用 must not rely on that having happened already. Without this the panel
-    /// could show `RECEIVE_ID` while the applied `WHERE` still held the condition's old `ID`.
+    /// Fold every control of the filter panel into the draft before it is applied: a typed value
+    /// is normally mirrored at once, but the hosts dispatch their callbacks one render late, so
+    /// 应用 must not rely on that having happened already. Without this the panel could show
+    /// `RECEIVE_ID` while the applied `WHERE` still held the condition's old `ID`.
     fn sync_filter_controls(&mut self, cx: &App) {
-        let fields: Vec<(Vec<usize>, String)> = self
-            .filter_field_combos
-            .iter()
-            .filter_map(|(path, combo)| {
-                combo
-                    .read(cx)
-                    .active_value(cx)
-                    .map(|value| (path.clone(), value))
-            })
-            .collect();
-        for (path, column) in fields {
-            if let Some(FilterNode::Condition(condition)) =
-                filter_node_mut(&mut self.state.filter_draft, &path)
-            {
-                condition.column = column;
-            }
-        }
-
         let operators: Vec<(Vec<usize>, String)> = self
             .filter_operator_combos
             .iter()
