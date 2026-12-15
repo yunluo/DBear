@@ -39,8 +39,8 @@ pub use model::{
     PageRequest, QueryResult, RowInsert, RowUpdate, RuleDef, SECRET_ODBC_CONNECTION_STRING,
     SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection, SavedQuery, SavedTransfer,
     SessionInfo, SortColumn, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
-    TransferMode, TriggerDef, UniqueKeyDef, like_pattern, profile_secret_fields, reference_order,
-    set_profile_secret_field, strip_odbc_password,
+    TransferMode, TriggerDef, UniqueKeyDef, filter_is_effective, like_pattern,
+    profile_secret_fields, reference_order, set_profile_secret_field, strip_odbc_password,
 };
 pub use model::{query_row_limit, set_query_row_limit};
 pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};

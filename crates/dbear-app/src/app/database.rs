@@ -1233,6 +1233,18 @@ impl AppView {
                         let database_name = view.database_name(connection_index, database_index);
                         if let (Some(connection), Some(database_name)) = (connection, database_name)
                         {
+                            let connection_id = view
+                                .connections
+                                .get(connection_index)
+                                .map(|node| node.profile.id.clone())
+                                .unwrap_or_default();
+                            // The dropped schema's tables carried `schema.table` remark keys.
+                            view.forget_schema_table_remarks(
+                                &connection_id,
+                                &database_name,
+                                &schema,
+                                cx,
+                            );
                             view.load_schemas(
                                 connection_index,
                                 database_index,

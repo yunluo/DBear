@@ -1861,8 +1861,11 @@ struct TableRemarkDialog {
 /// The Bind-parameters dialog's pending run (DBeaver's): what to resume once the values are
 /// in, and the script awaiting its `:name` / `${name}` values.
 struct ParamBindDialog {
-    /// The query tab the run started from.
+    /// The query tab's position in `AppView::queries` when the dialog opened.
     index: usize,
+    /// The query tab's stable id, checked on submit so a tab list changed while the dialog was
+    /// open (closed tab, shifted index) never resumes another tab's run.
+    tab_id: u64,
     /// 解释执行计划 mode: wrap the bound statement in the engine's `EXPLAIN`.
     plan: bool,
     /// Run on every connection of the tab's tree group, one result page per connection.
@@ -4889,23 +4892,7 @@ impl AppView {
     ) {
         let normalized = normalize_remark(remark);
         let changed = if normalized.is_empty() {
-            let removed = self
-                .table_remarks
-                .get_mut(connection_id)
-                .and_then(|remarks| remarks.get_mut(database))
-                .and_then(|remarks| remarks.remove(table))
-                .is_some();
-            // Collapse emptied levels so a cleared remark leaves no empty maps behind.
-            let connection_empty = self.table_remarks.get_mut(connection_id).map(|remarks| {
-                if remarks.get(database).is_some_and(BTreeMap::is_empty) {
-                    remarks.remove(database);
-                }
-                remarks.is_empty()
-            });
-            if connection_empty == Some(true) {
-                self.table_remarks.remove(connection_id);
-            }
-            removed
+            remove_table_remark(&mut self.table_remarks, connection_id, database, table)
         } else {
             let entry = self
                 .table_remarks
@@ -4921,6 +4908,58 @@ impl AppView {
             }
         };
         if changed {
+            self.schedule_settings_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Forget the remark of a table that was dropped, collapsing emptied levels.
+    pub(super) fn forget_table_remark(
+        &mut self,
+        connection_id: &str,
+        database: &str,
+        table: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if remove_table_remark(&mut self.table_remarks, connection_id, database, table) {
+            self.schedule_settings_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Forget every table remark under `schema.` (the keys are schema-qualified table
+    /// names), used when a schema is dropped.
+    pub(super) fn forget_schema_table_remarks(
+        &mut self,
+        connection_id: &str,
+        database: &str,
+        schema: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if remove_schema_table_remarks(&mut self.table_remarks, connection_id, database, schema) {
+            self.schedule_settings_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Move a table's remark to its new name after a rename, keeping the schema prefix the
+    /// old key carried (`public.users` → `public.accounts`); the driver only renames the bare
+    /// table name.
+    pub(super) fn rename_table_remark(
+        &mut self,
+        connection_id: &str,
+        database: &str,
+        old_name: &str,
+        new_name: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if move_table_remark(
+            &mut self.table_remarks,
+            connection_id,
+            database,
+            old_name,
+            new_name,
+        ) {
             self.schedule_settings_save(cx);
             cx.notify();
         }
@@ -6954,6 +6993,98 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
     None
 }
 
+/// The per-table remark tree: connection id → database name → schema-qualified table name →
+/// remark.
+type TableRemarkTree = BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>;
+
+/// Drop every now-empty level of [`TableRemarkTree`] after a removal, so clearing remarks leaves
+/// no empty maps behind.
+fn prune_table_remark_levels(
+    table_remarks: &mut TableRemarkTree,
+    connection_id: &str,
+    database: &str,
+) {
+    let connection_empty = table_remarks.get_mut(connection_id).map(|remarks| {
+        if remarks.get(database).is_some_and(BTreeMap::is_empty) {
+            remarks.remove(database);
+        }
+        remarks.is_empty()
+    });
+    if connection_empty == Some(true) {
+        table_remarks.remove(connection_id);
+    }
+}
+
+/// Remove one table's remark and collapse levels that became empty. Returns whether a remark
+/// was removed.
+fn remove_table_remark(
+    table_remarks: &mut TableRemarkTree,
+    connection_id: &str,
+    database: &str,
+    table: &str,
+) -> bool {
+    let removed = table_remarks
+        .get_mut(connection_id)
+        .and_then(|remarks| remarks.get_mut(database))
+        .and_then(|remarks| remarks.remove(table))
+        .is_some();
+    if removed {
+        prune_table_remark_levels(table_remarks, connection_id, database);
+    }
+    removed
+}
+
+/// Remove every table remark whose schema-qualified key starts with `schema.`. Returns whether
+/// any remark was removed.
+fn remove_schema_table_remarks(
+    table_remarks: &mut TableRemarkTree,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+) -> bool {
+    let prefix = format!("{schema}.");
+    let Some(remarks) = table_remarks
+        .get_mut(connection_id)
+        .and_then(|remarks| remarks.get_mut(database))
+    else {
+        return false;
+    };
+    let before = remarks.len();
+    remarks.retain(|table, _| !table.starts_with(&prefix));
+    let removed = remarks.len() != before;
+    if removed {
+        prune_table_remark_levels(table_remarks, connection_id, database);
+    }
+    removed
+}
+
+/// Move a table's remark to its new name after a rename. The driver renames only the bare table
+/// name, so a schema prefix on the old key (`public.users`) is carried over (`public.accounts`).
+/// Returns whether a remark moved.
+fn move_table_remark(
+    table_remarks: &mut TableRemarkTree,
+    connection_id: &str,
+    database: &str,
+    old_name: &str,
+    new_name: &str,
+) -> bool {
+    let new_key = match old_name.rsplit_once('.') {
+        Some((schema, _)) if !new_name.contains('.') => format!("{schema}.{new_name}"),
+        _ => new_name.to_string(),
+    };
+    let Some(remarks) = table_remarks
+        .get_mut(connection_id)
+        .and_then(|remarks| remarks.get_mut(database))
+    else {
+        return false;
+    };
+    let Some(remark) = remarks.remove(old_name) else {
+        return false;
+    };
+    remarks.insert(new_key, remark);
+    true
+}
+
 /// Collapse runs of whitespace in a remark into single spaces so tree labels stay single-line.
 fn normalize_remark(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -7145,6 +7276,70 @@ mod tests {
     fn normalize_database_remark_collapses_whitespace_and_trims() {
         assert_eq!(normalize_remark("   "), "");
         assert_eq!(normalize_remark("  国际版 \n  主库\t "), "国际版 主库");
+    }
+
+    #[test]
+    fn table_remark_helpers_collapse_empty_levels_and_move_names() {
+        fn put(
+            tree: &mut TableRemarkTree,
+            connection: &str,
+            database: &str,
+            table: &str,
+            remark: &str,
+        ) {
+            tree.entry(connection.to_string())
+                .or_default()
+                .entry(database.to_string())
+                .or_default()
+                .insert(table.to_string(), remark.to_string());
+        }
+
+        let mut tree = TableRemarkTree::new();
+        put(&mut tree, "c1", "db", "public.users", "客户表");
+        put(&mut tree, "c1", "db", "public.orders", "订单表");
+        put(&mut tree, "c1", "db", "sales.orders", "销售订单");
+        // Dropping one table keeps the other remarks and the levels around them.
+        assert!(remove_table_remark(&mut tree, "c1", "db", "public.users"));
+        assert!(!remove_table_remark(&mut tree, "c1", "db", "public.users"));
+        assert_eq!(tree["c1"]["db"].len(), 2);
+        // Dropping the last remark of a connection collapses the empty levels.
+        assert!(remove_table_remark(&mut tree, "c1", "db", "public.orders"));
+        assert!(remove_table_remark(&mut tree, "c1", "db", "sales.orders"));
+        assert!(tree.is_empty());
+
+        // Dropping a schema removes only its `schema.` remarks.
+        put(&mut tree, "c1", "db", "public.users", "客户表");
+        put(&mut tree, "c1", "db", "public.orders", "订单表");
+        put(&mut tree, "c1", "db", "sales.orders", "销售订单");
+        assert!(remove_schema_table_remarks(&mut tree, "c1", "db", "public"));
+        assert_eq!(
+            tree["c1"]["db"].keys().collect::<Vec<_>>(),
+            ["sales.orders"]
+        );
+        assert!(remove_schema_table_remarks(&mut tree, "c1", "db", "sales"));
+        assert!(tree.is_empty());
+
+        // Renaming a table moves its remark, keeping the schema prefix of the old key.
+        put(&mut tree, "c1", "db", "public.users", "客户表");
+        assert!(move_table_remark(
+            &mut tree,
+            "c1",
+            "db",
+            "public.users",
+            "accounts"
+        ));
+        assert_eq!(
+            tree["c1"]["db"].get("public.accounts").map(String::as_str),
+            Some("客户表")
+        );
+        assert!(!tree["c1"]["db"].contains_key("public.users"));
+        assert!(!move_table_remark(
+            &mut tree,
+            "c1",
+            "db",
+            "public.missing",
+            "x"
+        ));
     }
 
     /// Flipping the appearance redraws the kit's components with the new palette — the same

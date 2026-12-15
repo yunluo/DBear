@@ -618,6 +618,35 @@ impl FilterNode {
             FilterNode::Group(group) => group.enabled = enabled,
         }
     }
+
+    /// Whether this node actually produces a `WHERE` condition: enabled, with a column and
+    /// whatever value(s) its operator needs — the same pruning the drivers apply before
+    /// rendering a clause.
+    pub fn effective(&self) -> bool {
+        match self {
+            FilterNode::Condition(condition) => {
+                condition.enabled
+                    && !condition.column.is_empty()
+                    && (!condition.operator.needs_value() || !condition.value.is_empty())
+                    && (!condition.operator.needs_second_value() || !condition.value2.is_empty())
+                    && (!matches!(
+                        condition.operator,
+                        FilterOperator::InList | FilterOperator::NotInList
+                    ) || !condition.list_values().is_empty())
+            }
+            FilterNode::Group(group) => {
+                group.enabled && group.children.iter().any(FilterNode::effective)
+            }
+        }
+    }
+}
+
+/// Whether a filter tree keeps at least one condition the drivers render into a `WHERE`
+/// clause. Disabled nodes, empty groups and incomplete conditions (no column, or a missing
+/// value the operator needs) are pruned by every driver, so a tree holding only those
+/// behaves like no filter at all.
+pub fn filter_is_effective(filter: &[FilterNode]) -> bool {
+    filter.iter().any(FilterNode::effective)
 }
 
 /// A parenthesized set of filter nodes. `conjunction` joins the group to its previous sibling;
@@ -1278,6 +1307,80 @@ pub fn reference_order(tables: &[(String, Vec<String>)]) -> Vec<usize> {
         }
     }
     order
+}
+
+#[cfg(test)]
+mod filter_effective_tests {
+    use super::*;
+
+    fn condition(column: &str, operator: FilterOperator, value: &str) -> FilterNode {
+        FilterNode::Condition(FilterCondition {
+            column: column.to_string(),
+            operator,
+            value: value.to_string(),
+            value2: String::new(),
+            conjunction: FilterConjunction::And,
+            enabled: true,
+        })
+    }
+
+    #[test]
+    fn only_conditions_the_drivers_would_render_count_as_filtered() {
+        assert!(!filter_is_effective(&[]));
+        // Disabled, column-less and incomplete conditions are pruned by every driver.
+        let mut disabled = condition("id", FilterOperator::Equal, "1");
+        disabled.set_enabled(false);
+        assert!(!filter_is_effective(&[disabled]));
+        assert!(!filter_is_effective(&[condition(
+            "",
+            FilterOperator::Equal,
+            "1"
+        )]));
+        assert!(!filter_is_effective(&[condition(
+            "id",
+            FilterOperator::Equal,
+            ""
+        )]));
+        assert!(!filter_is_effective(&[condition(
+            "id",
+            FilterOperator::Between,
+            "1"
+        )]));
+        assert!(!filter_is_effective(&[condition(
+            "id",
+            FilterOperator::InList,
+            " , "
+        )]));
+        // Complete conditions and enabled groups holding one are effective.
+        assert!(filter_is_effective(&[condition(
+            "id",
+            FilterOperator::Equal,
+            "1"
+        )]));
+        assert!(filter_is_effective(&[condition(
+            "id",
+            FilterOperator::IsNull,
+            ""
+        )]));
+        assert!(filter_is_effective(&[condition(
+            "id",
+            FilterOperator::InList,
+            "1,2"
+        )]));
+        let mut group = FilterGroup::new(FilterConjunction::And);
+        group
+            .children
+            .push(condition("id", FilterOperator::Equal, "1"));
+        assert!(filter_is_effective(&[FilterNode::Group(group.clone())]));
+        // A disabled group and a group with only incomplete children are not.
+        group.enabled = false;
+        assert!(!filter_is_effective(&[FilterNode::Group(group)]));
+        let mut empty_group = FilterGroup::new(FilterConjunction::And);
+        empty_group
+            .children
+            .push(condition("id", FilterOperator::Equal, ""));
+        assert!(!filter_is_effective(&[FilterNode::Group(empty_group)]));
+    }
 }
 
 #[cfg(test)]

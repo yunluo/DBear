@@ -600,6 +600,11 @@ impl AppView {
         let close_connection = connection.clone();
         let close_database = database.clone();
         let close_name = name.clone();
+        let connection_id = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.id.clone())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.drop_view(&database, &name).await })
@@ -611,6 +616,7 @@ impl AppView {
             let _ = this.update(cx, |app, cx| match result {
                 Ok(()) => {
                     app.close_table_views(&close_connection, &close_database, &close_name, cx);
+                    app.forget_table_remark(&connection_id, &close_database, &close_name, cx);
                     // Close the designer tab for the dropped view, if any.
                     if let Some(index) = app.queries.iter().position(|tab| {
                         tab.view.as_ref().is_some_and(|view| {

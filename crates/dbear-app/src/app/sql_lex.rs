@@ -360,7 +360,14 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
                 i += 1;
             }
             b'\'' => {
-                let end = quoted_end(i, b'\'', mysql);
+                // On PostgreSQL `E'...'` (the escape-string literal) honours backslash
+                // escapes inside the quotes, so `E'it\'s :id'` is one string, not one that
+                // ends before `:id`.
+                let escape_prefix = !mysql
+                    && i >= 1
+                    && matches!(bytes[i - 1], b'e' | b'E')
+                    && (i < 2 || !is_word_byte(bytes[i - 2]));
+                let end = quoted_end(i, b'\'', mysql || escape_prefix);
                 emit(i..end, Token::String);
                 i = end;
             }
@@ -453,13 +460,16 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
                     i += 1;
                 }
             }
-            b':' if bytes.get(i + 1).is_some_and(|&byte| is_word_byte(byte))
+            b':' if bytes
+                .get(i + 1)
+                .is_some_and(|&byte| is_word_byte(byte) && !byte.is_ascii_digit())
                 && (i == 0 || (bytes[i - 1] != b':' && !bytes[i - 1].is_ascii_digit())) =>
             {
-                // `:name`: a bind parameter (DBeaver's). A `::type` cast is two stray
-                // colons: the first falls through here (no word follows), the second is
-                // skipped by the `!= ':'` check; `12:30` (a bare clock time) is skipped by
-                // the digit check.
+                // `:name`: a bind parameter (DBeaver's); the name starts with a letter or
+                // underscore, so a PostgreSQL slice (`arr[:2]`) or a bare clock time
+                // (`12:30`) is not one. A `::type` cast is two stray colons: the first
+                // falls through here (no word follows), the second is skipped by the
+                // `!= ':'` check.
                 let mut end = i + 1;
                 while end < len
                     && is_word_byte(bytes[end])
@@ -933,10 +943,20 @@ mod tests {
                 ("id".to_string(), true),
             ]
         );
-        // `::type` casts, `@@variables` and a lone colon are not parameters.
+        // `::type` casts, `@@variables`, a lone colon, a PostgreSQL slice (`arr[:2]`) and
+        // a PostgreSQL escape string (`E'it\'s :id'`) are not parameters where they should
+        // not be.
         assert_eq!(
             param_names("SELECT 1::numeric, @@x, 12:30, :v", false),
             [("v".to_string(), true)]
+        );
+        assert_eq!(
+            param_names("SELECT (ARRAY[1,2,3])[:2], :v", false),
+            [("v".to_string(), true)]
+        );
+        assert_eq!(
+            param_names(r"SELECT E'it\'s :id', :real", false),
+            [("real".to_string(), true)]
         );
         // Nothing inside a dollar-quoted body or a `#` comment is one either.
         assert_eq!(param_names("SELECT $$ ${x} $$", false), []);
@@ -957,9 +977,11 @@ mod tests {
                 &values,
                 dialect
             ),
-            "SELECT * FROM public.users WHERE id = '5'"
+            "SELECT * FROM public.users WHERE id = E'5'"
         );
-        // MySQL doubles backslashes in bound literals; PostgreSQL keeps them as written.
+        // MySQL doubles backslashes in bound literals; PostgreSQL uses its escape-string
+        // literal (`E'...'`) so the value is safe whether `standard_conforming_strings` is
+        // on or off.
         let paths =
             std::collections::BTreeMap::from([("path".to_string(), r"C:\temp\it's".to_string())]);
         assert_eq!(
@@ -973,7 +995,7 @@ mod tests {
         );
         assert_eq!(
             bind_parameters("SELECT :path", false, &paths, dialect),
-            r"SELECT 'C:\temp\it''s'"
+            r"SELECT E'C:\\temp\\it''s'"
         );
         // Every occurrence shares the one value; an unbound name binds the empty string.
         assert_eq!(
@@ -983,7 +1005,7 @@ mod tests {
                 &std::collections::BTreeMap::new(),
                 dialect
             ),
-            "SELECT '' + ''"
+            "SELECT E'' + E''"
         );
     }
 }

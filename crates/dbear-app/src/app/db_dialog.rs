@@ -423,7 +423,18 @@ impl AppView {
                             .flex_col()
                             .gap_2()
                             .w(px(440.0))
-                            .children(rows)
+                            .child(
+                                // A script can bind dozens of names: keep the dialog bounded and
+                                // scroll the rows instead of growing past the window.
+                                div()
+                                    .id("param-bind-list")
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .max_h(px(300.0))
+                                    .overflow_y_scroll()
+                                    .children(rows),
+                            )
                             .child(
                                 div()
                                     .text_size(px(12.0))

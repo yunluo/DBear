@@ -1057,9 +1057,12 @@ impl AppView {
         if original.is_empty() {
             return;
         }
-        // DBeaver's Bind parameters: a script with `:name` / `${name}` tokens asks for their
-        // values before anything runs; the bound text then goes down the usual path.
-        if !sql_lex::parameters(&original, mysql).is_empty() {
+        // DBeaver's Bind parameters: a SQL script with `:name` / `${name}` tokens asks for
+        // their values before anything runs; the bound text then goes down the usual path.
+        // Redis commands and document JSON are not SQL and are never scanned for parameters.
+        if self.query_supports_parameters(index)
+            && !sql_lex::parameters(&original, mysql).is_empty()
+        {
             self.ask_param_values(index, plan, original, false, cx);
             return;
         }
@@ -1504,6 +1507,9 @@ impl AppView {
             .get(index)
             .map(|tab| tab.param_values.clone())
             .unwrap_or_default();
+        let Some(tab_id) = self.queries.get(index).map(|tab| tab.id) else {
+            return;
+        };
         let weak = cx.weak_entity();
         let theme = self.theme;
         let mut rows = Vec::with_capacity(names.len());
@@ -1514,6 +1520,7 @@ impl AppView {
         self.param_bind_rows = rows;
         self.param_bind_dialog = Some(ParamBindDialog {
             index,
+            tab_id,
             plan,
             group,
             sql: script,
@@ -1541,25 +1548,68 @@ impl AppView {
         }
         self.param_bind_rows.clear();
         self.param_bind_focus_pending = false;
+        // The tab may have closed (or the list shifted) while the dialog was open: check its
+        // stable id so the values never resume another tab's run.
+        let tab_matches = self
+            .queries
+            .get(dialog.index)
+            .is_some_and(|tab| tab.id == dialog.tab_id);
+        if !tab_matches {
+            cx.notify();
+            return;
+        }
         if let Some(tab) = self.queries.get_mut(dialog.index) {
             for (name, value) in &values {
                 tab.param_values.insert(name.clone(), value.clone());
             }
         }
-        let mysql = self.query_uses_hash_comments(dialog.index);
-        let dialect = self
-            .queries
-            .get(dialog.index)
-            .and_then(|tab| tab.connection_index)
-            .map(|connection_index| self.driver_dialect(connection_index))
-            .unwrap_or_default();
-        let bound = sql_lex::bind_parameters(&dialog.sql, mysql, &values, dialect);
         cx.notify();
         if dialog.group {
-            self.run_group_query_source(dialog.index, bound, cx);
+            // A group may mix engines: each target binds the values with its own dialect
+            // inside the group run, not once here with the tab's (absent) connection dialect.
+            self.run_group_query_source(dialog.index, dialog.sql, Some(values), cx);
         } else {
+            let mysql = self.query_uses_hash_comments(dialog.index);
+            let dialect = self
+                .queries
+                .get(dialog.index)
+                .and_then(|tab| tab.connection_index)
+                .map(|connection_index| self.driver_dialect(connection_index))
+                .unwrap_or_default();
+            let bound = sql_lex::bind_parameters(&dialog.sql, mysql, &values, dialect);
             self.execute_query_source(dialog.index, dialog.plan, bound, cx);
         }
+    }
+
+    /// Whether the query tab speaks SQL, so `:name` / `${name}` tokens are bind parameters.
+    /// Redis commands and document-store JSON are not SQL: a colon inside `SET user:1:name`
+    /// or `{"a":1}` must not open the Bind-parameters dialog.
+    fn query_supports_parameters(&self, index: usize) -> bool {
+        let Some(tab) = self.queries.get(index) else {
+            return false;
+        };
+        if let Some(batch) = tab.batch.as_ref() {
+            // Group query: only when every live target is a SQL engine.
+            let targets = self.resolve_group_targets(batch.group_id);
+            let mut any = false;
+            for target in targets {
+                let Some(connection_index) = target.connection_index else {
+                    continue;
+                };
+                any = true;
+                if self.driver_supports(connection_index, DriverCapability::KeyValue)
+                    || self.driver_supports(connection_index, DriverCapability::Documents)
+                {
+                    return false;
+                }
+            }
+            return any;
+        }
+        let Some(connection_index) = tab.connection_index else {
+            return false;
+        };
+        !self.driver_supports(connection_index, DriverCapability::KeyValue)
+            && !self.driver_supports(connection_index, DriverCapability::Documents)
     }
 
     /// The Bind-parameters dialog's 取消 / Esc: forget the pending run, run nothing.
@@ -1609,20 +1659,30 @@ impl AppView {
         if original.is_empty() {
             return;
         }
-        // Group runs bind parameters the same way: the dialog asks once, then the bound
-        // script runs on every connection of the group.
+        // Group runs bind parameters the same way: the dialog asks once, then each target
+        // binds the values with its own dialect (see `run_group_query_source`).
         let mysql = self.query_uses_hash_comments(index);
-        if !sql_lex::parameters(&original, mysql).is_empty() {
+        if self.query_supports_parameters(index)
+            && !sql_lex::parameters(&original, mysql).is_empty()
+        {
             self.ask_param_values(index, false, original, true, cx);
             return;
         }
-        self.run_group_query_source(index, original, cx);
+        self.run_group_query_source(index, original, None, cx);
     }
 
     /// The group run itself: `script` on every connection of the tab's tree group, one
     /// result page per connection. Split off from [`Self::run_group_query`] so the
-    /// Bind-parameters dialog can resume a run once its values are known.
-    fn run_group_query_source(&mut self, index: usize, script: String, cx: &mut Context<'_, Self>) {
+    /// Bind-parameters dialog can resume a run once its values are known. `param_values`
+    /// holds the Bind-parameters values: each target binds them with its own dialect, since
+    /// a group may mix engines whose literal escaping differs.
+    fn run_group_query_source(
+        &mut self,
+        index: usize,
+        script: String,
+        param_values: Option<BTreeMap<String, String>>,
+        cx: &mut Context<'_, Self>,
+    ) {
         let original = script;
         let Some(tab) = self.queries.get(index) else {
             return;
@@ -1866,9 +1926,11 @@ impl AppView {
                     }
                 };
 
-                // Each target has its own dialect, so the script is split with that engine's
-                // scanner, never the first connection's.
-                let mut statements = group_query_statements(&original, &connection, dialect);
+                // Each target binds the parameter values and splits the script with its own
+                // dialect, so a group mixing engines (MySQL backslash escapes vs PostgreSQL
+                // E-strings, MySQL `DELIMITER` vs the drivers' own scanners) stays correct.
+                let bound = bind_group_query_script(&original, dialect, param_values.as_ref());
+                let mut statements = group_query_statements(&bound, &connection, dialect);
                 let skipped = if max_statements > 0 && statements.len() > max_statements {
                     let skipped = statements.len() - max_statements;
                     statements.truncate(max_statements);
@@ -3903,6 +3965,25 @@ fn group_query_statements(
     }
 }
 
+/// Bind a group query's parameter values with one target's own dialect: a group may mix
+/// engines, so the same script becomes a different literal per target (MySQL backslash
+/// escaping vs PostgreSQL `E'...'`). No values leaves the script as typed.
+fn bind_group_query_script(
+    original: &str,
+    dialect: dbear_core::DriverDialect,
+    values: Option<&BTreeMap<String, String>>,
+) -> String {
+    match values {
+        Some(values) if !values.is_empty() => sql_lex::bind_parameters(
+            original,
+            dialect == dbear_core::DriverDialect::Mysql,
+            values,
+            dialect,
+        ),
+        _ => original.to_string(),
+    }
+}
+
 /// The width of the save dialog's connection and database pickers.
 const SAVE_DIALOG_COMBO_WIDTH: f32 = 380.0;
 
@@ -4186,4 +4267,36 @@ fn statement_at(
         .or(ranges.first())
         .map(|range| text[range.clone()].to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_query_binding_uses_each_targets_dialect() {
+        let values = BTreeMap::from([("path".to_string(), r"C:\temp\it's".to_string())]);
+        // Without values the script is untouched.
+        assert_eq!(
+            bind_group_query_script("SELECT :path", dbear_core::DriverDialect::Mysql, None),
+            "SELECT :path"
+        );
+        // The same values take each target's literal form.
+        assert_eq!(
+            bind_group_query_script(
+                "SELECT :path",
+                dbear_core::DriverDialect::Mysql,
+                Some(&values)
+            ),
+            r"SELECT 'C:\\temp\\it''s'"
+        );
+        assert_eq!(
+            bind_group_query_script(
+                "SELECT :path",
+                dbear_core::DriverDialect::Postgres,
+                Some(&values)
+            ),
+            r"SELECT E'C:\\temp\\it''s'"
+        );
+    }
 }

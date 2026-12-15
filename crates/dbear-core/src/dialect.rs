@@ -66,11 +66,20 @@ impl DriverDialect {
     /// is set; everywhere else a literal quotes its quotes and keeps everything else as
     /// written. Used by the query editor's parameter binding.
     pub fn string_literal(self, value: &str) -> String {
-        let escaped = match self {
-            DriverDialect::Mysql => value.replace('\\', "\\\\").replace('\'', "''"),
-            _ => value.replace('\'', "''"),
-        };
-        format!("'{escaped}'")
+        match self {
+            // MySQL treats `\` as an escape in string literals (unless the server runs with
+            // `NO_BACKSLASH_ESCAPES`), so backslashes are doubled along with the quotes.
+            DriverDialect::Mysql => {
+                format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+            }
+            // PostgreSQL's escape-string literal `E'...'` always honours backslash escapes,
+            // whether `standard_conforming_strings` is on or off, so doubling the backslashes
+            // keeps the value exact in both server modes.
+            DriverDialect::Postgres => {
+                format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+            }
+            _ => format!("'{}'", value.replace('\'', "''")),
+        }
     }
 
     /// Whether `LIMIT`/`OFFSET` + `FETCH` pagination needs an `ORDER BY`: SQL Server and Oracle
@@ -853,12 +862,19 @@ mod tests {
             DriverDialect::Mysql.string_literal(r"C:\temp\it's"),
             r"'C:\\temp\\it''s'"
         );
-        // Everywhere else a backslash is an ordinary character inside a literal.
+        // PostgreSQL's E'...' escape string doubles the backslashes so `standard_conforming_strings`
+        // cannot change how the value parses.
         assert_eq!(
             DriverDialect::Postgres.string_literal(r"C:\temp\it's"),
+            r"E'C:\\temp\\it''s'"
+        );
+        assert_eq!(DriverDialect::Postgres.string_literal(""), "E''");
+        // Everywhere else a backslash is an ordinary character inside a literal.
+        assert_eq!(DriverDialect::Oracle.string_literal("plain"), "'plain'");
+        assert_eq!(
+            DriverDialect::Sqlite.string_literal(r"C:\temp\it's"),
             r"'C:\temp\it''s'"
         );
-        assert_eq!(DriverDialect::Oracle.string_literal("plain"), "'plain'");
         assert_eq!(DriverDialect::SqlServer.string_literal(""), "''");
     }
 

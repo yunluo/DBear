@@ -2790,6 +2790,11 @@ impl AppView {
         let close_connection = connection.clone();
         let close_database = database.clone();
         let drop_names = names.clone();
+        let connection_id = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.id.clone())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -2815,6 +2820,7 @@ impl AppView {
                     Ok((dropped, failures)) => {
                         for name in &dropped {
                             view.close_table_views(&close_connection, &close_database, name, cx);
+                            view.forget_table_remark(&connection_id, &close_database, name, cx);
                         }
                         if !failures.is_empty() {
                             view.error_dialog = Some(failures.join("\n"));
@@ -2995,6 +3001,12 @@ impl AppView {
         let close_connection = connection.clone();
         let close_database = database.clone();
         let close_old_name = old_name.clone();
+        let close_new_name = new_name.clone();
+        let connection_id = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.id.clone())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -3016,6 +3028,14 @@ impl AppView {
                             &close_connection,
                             &close_database,
                             &close_old_name,
+                            cx,
+                        );
+                        // Keep a local remark with the table it was written for.
+                        view.rename_table_remark(
+                            &connection_id,
+                            &close_database,
+                            &close_old_name,
+                            &close_new_name,
                             cx,
                         );
                         view.reload_tables(connection_index, database_index, cx);

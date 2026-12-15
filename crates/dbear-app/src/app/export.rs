@@ -133,6 +133,13 @@ impl AppView {
             return;
         }
         let rows = page.rows.len();
+        // The grid's filter tree may hold only disabled/empty/incomplete nodes, which every
+        // driver prunes before rendering a WHERE clause: that behaves like no filter at all.
+        let filter = if dbear_core::filter_is_effective(&filter) {
+            filter
+        } else {
+            Vec::new()
+        };
         let filtered = !filter.is_empty();
         let options = vec![
             if filtered {
@@ -2584,21 +2591,31 @@ fn export_plan_order(
     fields: Option<&ExportFields>,
     table_orders: &BTreeMap<String, Vec<SortColumn>>,
 ) -> Vec<SortColumn> {
+    let primary_key: &[String] = fields
+        .map(|fields| fields.primary_key.as_slice())
+        .unwrap_or(&[]);
     if let Some(order) = table_orders.get(table).filter(|order| !order.is_empty()) {
-        return order.clone();
-    }
-    fields
-        .map(|fields| {
-            fields
-                .primary_key
-                .iter()
-                .map(|column| SortColumn {
+        let mut order = order.clone();
+        // A grid sort on a non-unique column would let OFFSET paging order ties differently
+        // from page to page (duplicates or gaps): append the primary key (ascending) as a
+        // deterministic tiebreaker.
+        for column in primary_key {
+            if !order.iter().any(|sort| &sort.column == column) {
+                order.push(SortColumn {
                     column: column.clone(),
                     descending: false,
-                })
-                .collect()
+                });
+            }
+        }
+        return order;
+    }
+    primary_key
+        .iter()
+        .map(|column| SortColumn {
+            column: column.clone(),
+            descending: false,
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 #[cfg(test)]
@@ -2635,7 +2652,8 @@ mod tests {
                 },
             ]
         );
-        // A grid sort (with direction) wins over the primary key.
+        // A grid sort (with direction) wins over the primary key; the primary key is appended
+        // as an ascending tiebreaker so OFFSET paging stays deterministic.
         let orders = BTreeMap::from([(
             table.to_string(),
             vec![SortColumn {
@@ -2645,10 +2663,41 @@ mod tests {
         )]);
         assert_eq!(
             export_plan_order(table, Some(&table_fields), &orders),
+            vec![
+                SortColumn {
+                    column: "created_at".to_string(),
+                    descending: true,
+                },
+                SortColumn {
+                    column: "id".to_string(),
+                    descending: false,
+                },
+                SortColumn {
+                    column: "tenant".to_string(),
+                    descending: false,
+                },
+            ]
+        );
+        // A primary-key column already in the grid sort is not repeated.
+        let with_key = BTreeMap::from([(
+            table.to_string(),
             vec![SortColumn {
-                column: "created_at".to_string(),
+                column: "id".to_string(),
                 descending: true,
-            }]
+            }],
+        )]);
+        assert_eq!(
+            export_plan_order(table, Some(&table_fields), &with_key),
+            vec![
+                SortColumn {
+                    column: "id".to_string(),
+                    descending: true,
+                },
+                SortColumn {
+                    column: "tenant".to_string(),
+                    descending: false,
+                },
+            ]
         );
         // An empty carried sort is the same as none.
         let empty = BTreeMap::from([(table.to_string(), Vec::new())]);
