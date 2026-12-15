@@ -178,6 +178,8 @@ impl GridView {
             columns: self.state.all_columns.clone(),
             rows: self.state.rows.clone(),
         };
+        let filter = self.state.filter_conditions();
+        let order_by = self.state.sort_columns();
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -186,7 +188,15 @@ impl GridView {
             else {
                 return;
             };
-            app.open_table_export_choice(connection_index, database_index, table, page, cx);
+            app.open_table_export_choice(
+                connection_index,
+                database_index,
+                table,
+                page,
+                filter,
+                order_by,
+                cx,
+            );
         });
     }
 

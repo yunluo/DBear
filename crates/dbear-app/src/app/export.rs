@@ -91,6 +91,8 @@ impl AppView {
             tables,
             fields: BTreeMap::new(),
             snapshots: BTreeMap::new(),
+            table_filters: BTreeMap::new(),
+            table_orders: BTreeMap::new(),
             combined: false,
             field_table,
             field_combo: None,
@@ -112,26 +114,41 @@ impl AppView {
         cx.notify();
     }
 
-    /// Open the 导出 confirmation for a table grid: the whole table or the rows currently shown.
+    /// Open the 导出 confirmation for a table grid: the whole (or filtered) table, or the rows
+    /// currently shown. `filter` and `order_by` are the grid's active WHERE/ORDER BY, carried
+    /// into the paged server read so the "all" option follows what the grid shows instead of
+    /// silently exporting the unfiltered table.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn open_table_export_choice(
         &mut self,
         connection_index: usize,
         database_index: usize,
         table: String,
         page: ExportSnapshot,
+        filter: Vec<FilterNode>,
+        order_by: Vec<SortColumn>,
         cx: &mut Context<'_, Self>,
     ) {
         if self.export_wizard.is_some() || self.export_choice.is_some() {
             return;
         }
         let rows = page.rows.len();
+        let filtered = !filter.is_empty();
         let options = vec![
-            t!("export.all_records").to_string(),
+            if filtered {
+                t!("export.all_filtered_records").to_string()
+            } else {
+                t!("export.all_records").to_string()
+            },
             t!("export.current_records", count = rows).to_string(),
         ];
         self.export_choice_combo = None;
         self.export_choice = Some(ExportChoice {
-            message: t!("export.scope_table").to_string(),
+            message: if filtered {
+                t!("export.scope_table_filtered").to_string()
+            } else {
+                t!("export.scope_table").to_string()
+            },
             options,
             selected: vec![true, false],
             multiple: false,
@@ -140,6 +157,8 @@ impl AppView {
                 database_index,
                 table,
                 page,
+                filter,
+                order_by,
             },
         });
         cx.notify();
@@ -366,14 +385,28 @@ impl AppView {
                 database_index,
                 table,
                 page,
+                filter,
+                order_by,
             } => {
                 if choice.selected.first() == Some(&true) {
+                    let had_wizard = self.export_wizard.is_some();
                     self.open_export_wizard(
                         connection_index,
                         database_index,
                         std::slice::from_ref(&table),
                         cx,
                     );
+                    // Carry the grid's active WHERE/ORDER BY into the paged server read, so
+                    // choosing the first option exports the filtered rows (all pages) rather
+                    // than the whole table.
+                    if !had_wizard && let Some(wizard) = self.export_wizard.as_mut() {
+                        if !filter.is_empty() {
+                            wizard.table_filters.insert(table.clone(), filter);
+                        }
+                        if !order_by.is_empty() {
+                            wizard.table_orders.insert(table, order_by);
+                        }
+                    }
                 } else {
                     self.open_export_wizard_snapshots(
                         Some(connection_index),
@@ -458,6 +491,8 @@ impl AppView {
             tables,
             fields,
             snapshots,
+            table_filters: BTreeMap::new(),
+            table_orders: BTreeMap::new(),
             field_table: 0,
             field_combo: None,
             dir_input: Some(dir_input),
@@ -1131,17 +1166,11 @@ impl AppView {
                 let column_types = fields
                     .map(ExportFields::selected_column_types)
                     .unwrap_or_default();
-                let order_by = fields
-                    .map(|fields| {
-                        fields
-                            .primary_key
-                            .iter()
-                            .map(|column| SortColumn {
-                                column: column.clone(),
-                                descending: false,
-                            })
-                            .collect()
-                    })
+                let order_by = export_plan_order(&table.name, fields, &wizard.table_orders);
+                let filter = wizard
+                    .table_filters
+                    .get(&table.name)
+                    .cloned()
                     .unwrap_or_default();
                 ExportPlan {
                     name: table.name.clone(),
@@ -1149,6 +1178,7 @@ impl AppView {
                     columns,
                     column_types,
                     order_by,
+                    filter,
                     snapshot: wizard.snapshots.get(&table.name).cloned(),
                 }
             })
@@ -1382,6 +1412,7 @@ impl AppView {
                         columns,
                         column_types,
                         order_by,
+                        filter,
                         snapshot,
                     } = plan;
                     let created = TableWriter::create(
@@ -1494,7 +1525,8 @@ impl AppView {
                             let database = database.clone();
                             let table = name.clone();
                             let request = PageRequest::new(page_index, EXPORT_PAGE_SIZE)
-                                .with_order_by(order_by.clone());
+                                .with_order_by(order_by.clone())
+                                .with_filter(filter.clone());
                             let result = runtime
                                 .spawn(async move {
                                     connection.fetch_page(&database, &table, request).await
@@ -2542,4 +2574,89 @@ pub(super) fn format_hms(elapsed: std::time::Duration) -> String {
 /// The local wall-clock timestamp used by the export log.
 pub(super) fn now_timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// The `ORDER BY` for one export plan's live paged read: the grid sort carried from the
+/// table grid the wizard was opened over, else the primary-key order (the stable paging
+/// key a full-table export has always used).
+fn export_plan_order(
+    table: &str,
+    fields: Option<&ExportFields>,
+    table_orders: &BTreeMap<String, Vec<SortColumn>>,
+) -> Vec<SortColumn> {
+    if let Some(order) = table_orders.get(table).filter(|order| !order.is_empty()) {
+        return order.clone();
+    }
+    fields
+        .map(|fields| {
+            fields
+                .primary_key
+                .iter()
+                .map(|column| SortColumn {
+                    column: column.clone(),
+                    descending: false,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(primary_key: &[&str]) -> ExportFields {
+        ExportFields {
+            columns: primary_key.iter().map(|name| name.to_string()).collect(),
+            data_types: vec![String::new(); primary_key.len()],
+            selected: vec![true; primary_key.len()],
+            primary_key: primary_key.iter().map(|name| name.to_string()).collect(),
+            loading: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn export_order_falls_back_to_primary_key_and_prefers_grid_sort() {
+        let table = "public.users";
+        let table_fields = fields(&["id", "tenant"]);
+        let none = BTreeMap::new();
+        // No grid sort: the primary key keeps paging deterministic.
+        assert_eq!(
+            export_plan_order(table, Some(&table_fields), &none),
+            vec![
+                SortColumn {
+                    column: "id".to_string(),
+                    descending: false,
+                },
+                SortColumn {
+                    column: "tenant".to_string(),
+                    descending: false,
+                },
+            ]
+        );
+        // A grid sort (with direction) wins over the primary key.
+        let orders = BTreeMap::from([(
+            table.to_string(),
+            vec![SortColumn {
+                column: "created_at".to_string(),
+                descending: true,
+            }],
+        )]);
+        assert_eq!(
+            export_plan_order(table, Some(&table_fields), &orders),
+            vec![SortColumn {
+                column: "created_at".to_string(),
+                descending: true,
+            }]
+        );
+        // An empty carried sort is the same as none.
+        let empty = BTreeMap::from([(table.to_string(), Vec::new())]);
+        assert_eq!(
+            export_plan_order(table, Some(&table_fields), &empty),
+            export_plan_order(table, Some(&table_fields), &none)
+        );
+        // A table with no primary key and no grid sort has no ORDER BY.
+        assert!(export_plan_order(table, Some(&fields(&[])), &none).is_empty());
+    }
 }

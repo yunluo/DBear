@@ -1007,6 +1007,8 @@ struct ExportPlan {
     columns: Vec<String>,
     column_types: Vec<String>,
     order_by: Vec<dbear_core::SortColumn>,
+    /// The table grid's active WHERE tree, applied while paging the table server-side.
+    filter: Vec<FilterNode>,
     snapshot: Option<ExportSnapshot>,
 }
 
@@ -1102,6 +1104,11 @@ enum ExportChoiceTarget {
         database_index: usize,
         table: String,
         page: ExportSnapshot,
+        /// The grid's active WHERE tree: "all records" exports every matching row, not the
+        /// whole table (DBeaver carries the data filter into the export producer).
+        filter: Vec<FilterNode>,
+        /// The grid's active ORDER BY; an empty list falls back to the primary key.
+        order_by: Vec<dbear_core::SortColumn>,
     },
     QueryResults {
         connection_index: Option<usize>,
@@ -1128,6 +1135,11 @@ struct ExportWizard {
     /// In-memory sources, keyed by the same name as `tables`. A table without an entry is paged
     /// from the server while the export runs.
     snapshots: BTreeMap<String, ExportSnapshot>,
+    /// Per-table WHERE carried from the table grid a live export was opened over, so
+    /// "all records" exports the filtered result rather than the whole table.
+    table_filters: BTreeMap<String, Vec<FilterNode>>,
+    /// Per-table ORDER BY carried from that grid; an empty list falls back to the primary key.
+    table_orders: BTreeMap<String, Vec<dbear_core::SortColumn>>,
     /// Several result sets opened from one query tab. When the format is `.xlsx` they are written
     /// into one workbook, one sheet per result, instead of one file each.
     combined: bool,
