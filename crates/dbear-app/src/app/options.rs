@@ -1643,92 +1643,403 @@ impl AppView {
             )
     }
 
-    /// The 关于 page: app identity and the project's repository link. The app has no built-in
-    /// online update — this is a locally built fork, so the page is informational only.
+    /// The 关于 page: app identity, feature highlights, supported engines, build information and
+    /// project links. The app has no built-in online update — this is a locally built fork, so the
+    /// page is informational only.
     fn options_about_body(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        fn open_directory(path: &std::path::Path) {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = std::process::Command::new("explorer").arg(path).spawn();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("open").arg(path).spawn();
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+            {
+                let _ = path;
+            }
+        }
+
         let theme = self.theme;
-        div().flex().flex_col().gap_3().w_full().child(
-            settings_card(theme)
+        let channel = if cfg!(debug_assertions) {
+            t!("about.build.debug").to_string()
+        } else {
+            t!("about.build.release").to_string()
+        };
+        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "x86_64") => t!("about.platform.windows_x64").to_string(),
+            (os, arch) => format!("{os} ({arch})"),
+        };
+        let config_path = self.config.root().to_path_buf();
+        let config_display = config_path.display().to_string();
+        let open_config = config_path.clone();
+
+        let hero = settings_card(theme).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_4()
+                .w_full()
+                .px(px(20.0))
+                .py(px(18.0))
                 .child(
+                    img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
+                        .w(px(52.0))
+                        .h(px(52.0))
+                        .rounded(px(12.0))
+                        .flex_none(),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .min_w(px(0.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(17.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(t!("app.title").to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(1.0))
+                                        .rounded_full()
+                                        .bg(rgb(theme.header_bg))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(
+                                            t!("about.version", version = APP_VERSION).to_string(),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("about.description").to_string()),
+                        ),
+                ),
+        );
+
+        let feature_row = |text: String, divider: bool| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .w_full()
+                .px(px(14.0))
+                .py(px(9.0))
+                .when(divider, |row| {
+                    row.border_b_1().border_color(rgb(theme.border))
+                })
+                .child(
+                    svg()
+                        .path("icons/check.svg")
+                        .w(px(13.0))
+                        .h(px(13.0))
+                        .mt(px(2.0))
+                        .flex_none()
+                        .text_color(rgb(theme.primary)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.text))
+                        .child(text),
+                )
+        };
+        let features = [
+            t!("about.feature.connections").to_string(),
+            t!("about.feature.editor").to_string(),
+            t!("about.feature.grid").to_string(),
+            t!("about.feature.objects").to_string(),
+            t!("about.feature.tools").to_string(),
+            t!("about.feature.native").to_string(),
+        ];
+        let last = features.len() - 1;
+        let mut features_card = settings_card(theme);
+        for (index, feature) in features.into_iter().enumerate() {
+            features_card = features_card.child(feature_row(feature, index != last));
+        }
+
+        let engines = [
+            ("icons/drivers/postgresql.png", "PostgreSQL"),
+            ("icons/drivers/mysql.png", "MySQL / MariaDB"),
+            ("icons/drivers/sqlserver.png", "SQL Server"),
+            ("icons/drivers/oracle.png", "Oracle"),
+            ("icons/drivers/sqlite.png", "SQLite"),
+            ("icons/drivers/redis.png", "Redis"),
+            ("icons/drivers/access.png", "Access"),
+            ("icons/drivers/odbc.png", "ODBC"),
+        ];
+        let engines_card = settings_card(theme).child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .w_full()
+                .px(px(14.0))
+                .py(px(12.0))
+                .children(engines.into_iter().map(move |(icon, name)| {
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_4()
-                        .w_full()
-                        .px(px(20.0))
-                        .py(px(18.0))
-                        .child(
-                            img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
-                                .w(px(48.0))
-                                .h(px(48.0))
-                                .rounded(px(12.0))
-                                .flex_none(),
-                        )
+                        .gap_2()
+                        .px(px(9.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(theme.header_bg))
+                        .border_1()
+                        .border_color(rgb(theme.border))
+                        .child(img(icon).w(px(18.0)).h(px(18.0)).flex_none())
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.0))
-                                .min_w(px(0.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_size(px(17.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .child(t!("app.title").to_string()),
-                                        )
-                                        .child(
-                                            div()
-                                                .px(px(7.0))
-                                                .py(px(1.0))
-                                                .rounded_full()
-                                                .bg(rgb(theme.header_bg))
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(theme.text_muted))
-                                                .child(
-                                                    t!("about.version", version = APP_VERSION)
-                                                        .to_string(),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(theme.text_muted))
-                                        .child(t!("about.description").to_string()),
-                                ),
-                        ),
-                )
-                .child(self.about_repo_link(theme)),
-        )
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.text))
+                                .child(name),
+                        )
+                })),
+        );
+
+        let value = |text: String| -> AnyElement {
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(theme.text_muted))
+                .child(text)
+                .into_any_element()
+        };
+        let build_card = settings_card(theme)
+            .child(setting_row(
+                "about-build-version",
+                theme,
+                t!("about.build.version").to_string(),
+                None,
+                value(APP_VERSION.to_string()),
+                true,
+            ))
+            .child(setting_row(
+                "about-build-channel",
+                theme,
+                t!("about.build.channel").to_string(),
+                None,
+                value(channel),
+                true,
+            ))
+            .child(setting_row(
+                "about-build-platform",
+                theme,
+                t!("about.build.platform").to_string(),
+                None,
+                value(platform),
+                true,
+            ))
+            .child(setting_row(
+                "about-build-stack",
+                theme,
+                t!("about.build.stack").to_string(),
+                None,
+                value("Rust · GPUI · gpui-kit".to_string()),
+                true,
+            ))
+            .child(setting_row(
+                "about-build-license",
+                theme,
+                t!("about.build.license").to_string(),
+                None,
+                value("Apache-2.0".to_string()),
+                true,
+            ))
+            .child(
+                div()
+                    .id("about-build-config-dir")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(11.0))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                    .tooltip(ui::text_tooltip(config_display.clone()))
+                    .on_click(move |_event, _window, _cx| open_directory(&open_config))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.text))
+                            .child(t!("about.build.config_dir").to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(config_display.clone()),
+                            )
+                            .child(
+                                svg()
+                                    .path("icons/folder.svg")
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.text_muted)),
+                            ),
+                    ),
+            );
+
+        let links_card = settings_card(theme)
+            .child(Self::about_link_row(
+                theme,
+                "about-repo",
+                "icons/github.svg",
+                t!("about.repository").to_string(),
+                "gitee.com/yunluo/dbear",
+                REPO_URL,
+                true,
+            ))
+            .child(Self::about_link_row(
+                theme,
+                "about-issues",
+                "icons/info.svg",
+                t!("about.issues").to_string(),
+                "gitee.com/yunluo/dbear/issues",
+                "https://gitee.com/yunluo/dbear/issues",
+                true,
+            ))
+            .child(Self::about_link_row(
+                theme,
+                "about-upstream",
+                "icons/github.svg",
+                t!("about.upstream").to_string(),
+                "github.com/yisier/rustgrid",
+                "https://github.com/yisier/rustgrid",
+                false,
+            ));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .w_full()
+            .child(hero)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .child(section_label(
+                        theme,
+                        t!("about.section.features").to_string(),
+                    ))
+                    .child(features_card),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .child(section_label(
+                        theme,
+                        t!("about.section.engines").to_string(),
+                    ))
+                    .child(engines_card),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .child(section_label(theme, t!("about.section.build").to_string()))
+                    .child(build_card),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .child(section_label(theme, t!("about.section.links").to_string()))
+                    .child(links_card),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .w_full()
+                    .pt_1()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("about.footer").to_string()),
+            )
     }
 
-    /// The repository link row at the bottom of 关于's identity card: icon, label, address and a
-    /// chevron, so it reads as an openable link instead of an unlabelled icon.
-    fn about_repo_link(&self, theme: Theme) -> impl IntoElement {
+    /// One clickable link row of 关于's project links card: icon, label, address and a chevron.
+    #[allow(clippy::too_many_arguments)]
+    fn about_link_row(
+        theme: Theme,
+        id: &'static str,
+        icon: &'static str,
+        label: String,
+        address: &'static str,
+        url: &'static str,
+        divider: bool,
+    ) -> impl IntoElement {
         div()
-            .id("about-repo")
+            .id(id)
             .flex()
             .flex_row()
             .items_center()
             .gap(px(8.0))
             .w_full()
-            .px(px(20.0))
+            .px(px(14.0))
             .py(px(10.0))
-            .border_t_1()
-            .border_color(rgb(theme.border))
+            .when(divider, |row| {
+                row.border_b_1().border_color(rgb(theme.border))
+            })
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
-            .on_click(|_event, _window, _cx| open_in_browser(REPO_URL))
+            .on_click(move |_event, _window, _cx| open_in_browser(url))
             .child(
                 svg()
-                    .path("icons/github.svg")
+                    .path(icon)
                     .w(px(16.0))
                     .h(px(16.0))
                     .flex_none()
@@ -1736,18 +2047,21 @@ impl AppView {
             )
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme.text))
-                    .child(t!("about.repository").to_string()),
+                    .child(label),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.text_muted))
-                    .child("gitee.com/yunluo/dbear"),
+                    .child(address),
             )
-            .child(div().flex_1())
             .child(
                 svg()
                     .path("icons/chevron-right.svg")
