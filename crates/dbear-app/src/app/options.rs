@@ -916,9 +916,14 @@ impl AppView {
             return;
         };
         let selected = theme_value(self.options_theme).to_string();
-        combo.update(cx, |combo, cx| {
-            combo.set_options(theme_options(), cx);
-            combo.set_selected(selected, cx);
+        // Deferred: `set_theme` runs from inside the dropdown's own `on_select` (the pick lands
+        // while the combo is mid-update), and updating it re-entrantly there double-leases the
+        // entity and aborts the app. The next tick is visually indistinguishable.
+        cx.defer(move |cx| {
+            combo.update(cx, |combo, cx| {
+                combo.set_options(theme_options(), cx);
+                combo.set_selected(selected, cx);
+            });
         });
     }
 
