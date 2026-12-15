@@ -836,7 +836,16 @@ impl Connection for SqlServerConnection {
         let mut last_statement = sql.trim().to_string();
         for statement in &statements {
             last_statement = statement.clone();
-            let result = run_statement(&mut client, statement, &[]).await?;
+            let result = match run_statement(&mut client, statement, &[]).await {
+                Ok(result) => result,
+                Err(error) => {
+                    // A failed plan run (`SET SHOWPLAN_ALL ON …`) leaves the session returning
+                    // plans; reset it before the pooled client goes back, or every later query
+                    // on it would return a plan instead of rows.
+                    let _ = run_statement(&mut client, "SET SHOWPLAN_ALL OFF", &[]).await;
+                    return Err(error);
+                }
+            };
             if result.has_result_set && result_set.is_none() {
                 result_set = Some(result);
             } else {
@@ -881,7 +890,15 @@ impl Connection for SqlServerConnection {
         }
         let mut results = Vec::with_capacity(statements.len());
         for statement in &statements {
-            results.push(run_statement(&mut client, statement, &[]).await?);
+            match run_statement(&mut client, statement, &[]).await {
+                Ok(result) => results.push(result),
+                Err(error) => {
+                    // The same reset as `execute_query`: a failed plan run must not leave
+                    // SHOWPLAN_ALL on the pooled client.
+                    let _ = run_statement(&mut client, "SET SHOWPLAN_ALL OFF", &[]).await;
+                    return Err(error);
+                }
+            }
         }
         Ok(results)
     }

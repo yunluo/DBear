@@ -1032,10 +1032,19 @@ impl AppView {
         if original.is_empty() {
             return;
         }
-        // 解释执行计划: the statement is wrapped in `EXPLAIN`, so the plan comes back as a normal
-        // result set (the drivers already treat `EXPLAIN` as one).
+        // 解释执行计划: the statement is wrapped in the engine's own plan dialect, so the plan
+        // comes back as a normal result set (see `plan::explain_statements`).
         let original = if plan {
-            format!("EXPLAIN {original}")
+            match super::plan::explain_statements(dialect, &original) {
+                Some(wrapped) => wrapped,
+                None => {
+                    // Redis / Access / ODBC gateways have no plan support: say so instead of
+                    // running an `EXPLAIN` the engine would reject.
+                    self.clear_query_results(index, Some(t!("plan.unsupported").to_string()), cx);
+                    cx.notify();
+                    return;
+                }
+            }
         } else {
             original
         };
@@ -1190,6 +1199,17 @@ impl AppView {
                 if failed && stop_on_error {
                     break;
                 }
+            }
+            // SHOWPLAN_ALL stays on the pinned session until it is switched off: a failed or
+            // cancelled SQL Server plan run must not leave it on, or every later query on that
+            // pooled connection would return a plan instead of rows.
+            if plan
+                && dialect == DriverDialect::SqlServer
+                && let Some(mut active) = session.take()
+            {
+                let _ = runtime
+                    .spawn(async move { active.execute("SET SHOWPLAN_ALL OFF").await })
+                    .await;
             }
             drop(session);
             let elapsed = started.elapsed();
@@ -2189,20 +2209,11 @@ impl AppView {
                         database,
                         table,
                     } = plan;
-                    // PostgreSQL prints its plan as indented text; DBeaver shows it as a tree
-                    // table (节点类型 / 实体 / 成本 / 行 / 时间 / 条件), so the raw result set is
-                    // parsed into that shape before it reaches the grid.
-                    let result = if is_plan && dialect == DriverDialect::Postgres {
-                        let nodes = super::plan::parse_postgres_plan(&result.rows);
-                        if nodes.is_empty() {
-                            result
-                        } else {
-                            dbear_core::QueryResult {
-                                columns: super::plan::plan_columns(),
-                                rows: super::plan::plan_rows(&nodes),
-                                ..result
-                            }
-                        }
+                    // PostgreSQL/Oracle/SQL Server plans are parsed into the DBeaver tree table
+                    // (节点类型 / 实体 / 成本 / 行 / 时间 / 条件); MySQL/SQLite pass through as
+                    // their tabular `EXPLAIN` output.
+                    let result = if is_plan {
+                        super::plan::format_plan_result(dialect, result)
                     } else {
                         result
                     };

@@ -348,7 +348,21 @@ impl AppView {
             .unwrap_or_default();
         let source = sql::view_select_for(&tab.sql, dialect)
             .unwrap_or_else(|| format!("SELECT * FROM {}", dialect.quote_table_name(&view.name)));
-        let explain_sql = format!("EXPLAIN\n{source};");
+        let Some(explain_sql) = super::plan::explain_statements(dialect, &source) else {
+            // Redis / Access / ODBC gateways have no plan support: report it in the 解释 panel.
+            if let Some(view) = self
+                .queries
+                .get_mut(index)
+                .and_then(|tab| tab.view.as_mut())
+            {
+                view.explain_open = true;
+                view.explain_tab = ViewExplainTab::Result;
+                view.explain_running = false;
+                view.explain_error = Some(t!("plan.unsupported").to_string());
+            }
+            cx.notify();
+            return;
+        };
 
         // Re-running 解释 replaces the previous plan.
         self.remove_view_explain_grid(index, cx);
@@ -410,6 +424,16 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         self.remove_view_explain_grid(index, cx);
+
+        // The same dialect formatting as the query editor's plan run: PostgreSQL/Oracle/SQL
+        // Server plans become the 节点类型/… tree table, others pass through.
+        let dialect = self
+            .queries
+            .get(index)
+            .and_then(|tab| tab.connection_index)
+            .map(|i| self.driver_dialect(i))
+            .unwrap_or_default();
+        let result = result.map(|result| super::plan::format_plan_result(dialect, result));
 
         if let Ok(query_result) = &result
             && query_result.has_result_set
