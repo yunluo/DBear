@@ -344,54 +344,18 @@ impl GridView {
         }
     }
 
-    /// Handle one wheel notch: move the selected cell up or down one row and scroll the view just
-    /// enough to keep it visible. `delta > 0` is a scroll toward the first row. Returns `true` when
-    /// the notch was consumed.
+    /// Handle one wheel gesture: scroll the whole table (the rows) under the cursor, leaving the
+    /// selection where it is — DBeaver's behaviour. `delta > 0` scrolls toward the first row.
+    /// Returns `true` when the gesture was consumed (the table actually moved). At either edge the
+    /// event is left to bubble, so gpui's own list scrolling (which is also at its edge there)
+    /// takes it without visible effect.
     ///
-    /// The wheel moves the *selection* (rather than scrolling the view and dragging the selection
-    /// along) so the gesture behaves the same whether or not the table has enough rows to overflow:
-    /// the cursor can always be wheeled all the way to the first row (to copy it) or to the last.
-    /// With nothing selected the first notch lands on the first row. The view follows only when the
-    /// moved row would leave the viewport, so short tables do not scroll at all.
-    pub(super) fn scroll_grid_selection(
-        &mut self,
-        _position: Point<Pixels>,
-        delta: f32,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
+    /// The wheel used to walk the *selection* row by row instead (so the cursor could be wheeled
+    /// to the first/last row on short tables); that moved a highlight under a still table, which
+    /// reads as "the grid does not scroll", so the wheel now always moves the table.
+    pub(super) fn scroll_grid_wheel(&mut self, delta: f32, cx: &mut Context<'_, Self>) -> bool {
         self.end_transient_editing(cx);
-        let rows = self.display_row_count();
-        if rows == 0 || delta == 0.0 {
-            return false;
-        }
-        let Some(selection) = self.state.selection.as_ref() else {
-            // Nothing selected yet: the first notch lands on the first row so the wheel can start
-            // walking a cursor through the table.
-            self.state.selection = Some(CellSelection::new(0, 0));
-            self.list_scroll.scroll_to_item(0, ScrollStrategy::Nearest);
-            cx.notify();
-            return true;
-        };
-        // A selected block (or a multi-range selection) is content the user is inspecting: the
-        // wheel scrolls the viewport and leaves it intact. Walking the cursor here used to replace
-        // the whole range with a single cell without moving the view, so scrolling looked dead
-        // while a range was selected.
-        if !selection.is_single_cell() {
-            return self.scroll_grid_view(delta, cx);
-        }
-        let (row, col) = selection.active_cursor();
-        // One notch moves a single row, regardless of how many "lines" the OS reports for it.
-        let steps: isize = if delta > 0.0 { -1 } else { 1 };
-        let new_row = (row as isize + steps).clamp(0, rows as isize - 1) as usize;
-        if new_row == row {
-            // Already on the first or the last row.
-            return false;
-        }
-        self.state.selection = Some(CellSelection::single((new_row, col), (new_row, col)));
-        self.list_scroll
-            .scroll_to_item(new_row, ScrollStrategy::Nearest);
-        cx.notify();
-        true
+        self.scroll_grid_view(delta, cx)
     }
 
     /// Scroll the rows by `delta` pixels (`> 0` scrolls toward the first row), leaving the

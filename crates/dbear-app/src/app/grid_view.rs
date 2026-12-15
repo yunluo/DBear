@@ -1597,7 +1597,6 @@ impl Render for GridView {
                                 if dx == 0.0 && dy == 0.0 {
                                     return;
                                 }
-                                let position = event.position;
                                 let consumed = weak
                                     .update(cx, |this, cx| {
                                         // A horizontal trackpad swipe pans the columns; the
@@ -1608,14 +1607,13 @@ impl Render for GridView {
                                         // axis onto the other, so letting such an event bubble
                                         // made a swipe past the last column roll the rows
                                         // instead of doing nothing. A vertical delta is left to
-                                        // bubble as before, so the wheel still reaches the list
-                                        // when the selection cannot move.
+                                        // bubble at the table's edges, where the wheel scroll
+                                        // cannot move any further either.
                                         let horizontal = dx != 0.0;
                                         if horizontal {
                                             this.scroll_grid_columns(dx, cx);
                                         }
-                                        let vertical = dy != 0.0
-                                            && this.scroll_grid_selection(position, dy, cx);
+                                        let vertical = dy != 0.0 && this.scroll_grid_wheel(dy, cx);
                                         let consumed = horizontal || vertical;
                                         if consumed {
                                             cx.stop_propagation();
