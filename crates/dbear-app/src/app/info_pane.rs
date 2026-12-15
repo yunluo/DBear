@@ -767,7 +767,10 @@ impl InfoPane {
         self.form_resize_scroll.stop();
         let app = app_entity.read(cx);
         let weak = self.app.clone();
-        (app.info_body(&weak, cx), false)
+        // The DDL view fills the pane instead of flowing under the scrolling wrapper: its editor
+        // needs a bounded height to scroll internally (DBeaver's DDL source page).
+        let ddl_fills = app.info_table_ddl_view;
+        (app.info_body(&weak, cx), ddl_fills)
     }
 
     /// Keep an observation on the active table grid so a row selection (which happens inside
@@ -1972,6 +1975,15 @@ impl AppView {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
                         };
+                        // Keep the copyable DDL editor in step: a newly loaded script replaces
+                        // the previous object's text as soon as it arrives.
+                        if let Some(editor) = app.info_ddl_editor.clone()
+                            && let Loadable::Loaded(Some(ddl)) = app.info_table_ddl.clone()
+                            && app.info_ddl_loaded.as_deref() != Some(ddl.as_str())
+                        {
+                            editor.update(cx, |editor, cx| editor.set_text(ddl.clone(), cx));
+                            app.info_ddl_loaded = Some(ddl);
+                        }
                         cx.notify();
                     });
                 })
@@ -2414,6 +2426,9 @@ impl AppView {
                     let _ = weak_ddl.update(cx, |app, cx| {
                         app.info_table_ddl_view = true;
                         app.info_table_ddl_copied = false;
+                        // The editor is the copyable surface: build it (with any already-loaded
+                        // script) the first time the DDL view opens.
+                        app.ensure_ddl_editor(cx);
                         cx.notify();
                     });
                 },
@@ -2497,19 +2512,65 @@ impl AppView {
         )
     }
 
-    /// The table info pane's DDL view: the `CREATE` script in a copyable code block.
+    /// The DDL view's editor: read-only, so the script is mouse-selectable and Ctrl+C-copyable
+    /// like every other "text the user must copy" surface (the 信息 log, the error pages). Built
+    /// when the DDL view first opens and refilled whenever a new script loads.
+    fn ensure_ddl_editor(&mut self, cx: &mut Context<Self>) -> Entity<ui::SqlEditor> {
+        if let Some(editor) = self.info_ddl_editor.clone() {
+            return editor;
+        }
+        let (font, size) = (self.editor_font(), self.editor_font_size());
+        let editor = cx.new(|cx| {
+            ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
+                language: "sql".into(),
+                font_family: font.into(),
+                font_size: size,
+                line_number: false,
+                readonly: true,
+                ..Default::default()
+            })
+        });
+        if let Loadable::Loaded(Some(ddl)) = &self.info_table_ddl {
+            editor.update(cx, |editor, cx| editor.set_text(ddl.clone(), cx));
+            self.info_ddl_loaded = Some(ddl.clone());
+        }
+        self.info_ddl_editor = Some(editor.clone());
+        editor
+    }
+
+    /// The table info pane's DDL view: the `CREATE` script in a read-only editor (selectable,
+    /// Ctrl+C-copyable), with the 复制 button in the view bar for the whole statement.
     fn table_ddl_view(&self, name: &str, is_view: bool, theme: Theme) -> AnyElement {
         let _ = (name, is_view, theme);
         let script: AnyElement = match &self.info_table_ddl {
-            Loadable::Loaded(Some(ddl)) => div()
-                .id("info-ddl")
-                .p_3()
-                .child(
-                    TextView::markdown("info-ddl-text", format!("```sql\n{ddl}\n```"))
-                        .selectable(true)
-                        .text_size(px(12.0)),
-                )
-                .into_any_element(),
+            Loadable::Loaded(Some(_)) => {
+                // The editor exists from the moment the DDL view opens (the view bar builds
+                // it); the empty branch only guards a state where it was never built.
+                match self.info_ddl_editor.clone() {
+                    Some(editor) => div()
+                        .id("info-ddl")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .border_1()
+                                .border_color(rgb(self.theme.border))
+                                .rounded_md()
+                                .overflow_hidden()
+                                .child(editor),
+                        )
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                }
+            }
             Loadable::Loaded(None) => div()
                 .p_4()
                 .text_color(rgb(self.theme.text_muted))
@@ -2529,6 +2590,8 @@ impl AppView {
         div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
             .w_full()
             .child(script)
             .into_any_element()

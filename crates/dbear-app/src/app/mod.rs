@@ -3271,6 +3271,10 @@ pub struct AppView {
     info_table_status: Loadable<TableStatus>,
     /// The selected table's `CREATE` script for the table info pane's DDL view.
     info_table_ddl: Loadable<Option<String>>,
+    /// The DDL view's read-only editor (the copyable surface), built when the view first opens.
+    info_ddl_editor: Option<Entity<ui::SqlEditor>>,
+    /// The script text currently applied to `info_ddl_editor`, to avoid redundant sets.
+    info_ddl_loaded: Option<String>,
     /// Whether the table info pane shows the details or the DDL script.
     info_table_ddl_view: bool,
     /// Whether the DDL view's copy button is showing its "copied" confirmation.
@@ -4249,6 +4253,8 @@ impl AppView {
             info_table_selected: None,
             info_table_status: Loadable::Idle,
             info_table_ddl: Loadable::Idle,
+            info_ddl_editor: None,
+            info_ddl_loaded: None,
             info_table_ddl_view: false,
             info_table_ddl_copied: false,
             info_routine_selected: None,
