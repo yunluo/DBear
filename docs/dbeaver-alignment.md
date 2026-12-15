@@ -92,7 +92,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 多语句多结果页签 | 多结果页签 | ✅ | |
 | 受影响行数提示 | `受影响行数:{count}` | ✅ | |
 | 多语句上限/出错停止 | `max_statements_per_run` / `stop_on_error` | ✅ | |
-| 执行计划 | 查询 `query.explain`;**视图编辑器含执行计划页** | 🔶 | 有入口;各库 EXPLAIN 方言格式化待细化 |
+| 执行计划 | 各库方言 EXPLAIN:PG/MySQL 原生、SQLite `EXPLAIN QUERY PLAN`、Oracle `EXPLAIN PLAN FOR`+DBMS_XPLAN、SQLServer `SHOWPLAN_ALL`;PG/Oracle/SQLServer 解析成节点树表 (`8cdacd4`) | ✅ | Redis/Access/ODBC 提示不支持 |
 | 格式化 SQL | 菜单「格式化 SQL」 | ✅ | |
 | 生成 SQL(SELECT/UPDATE) | 对象级「生成 SQL → 新查询」+ 网格选中行生成四种语句 | ✅ | `db51df0` |
 | 多光标 | 编辑器多光标 + 「选中所有出现」(快捷键可配) | ✅ | `query.select_all_occurrences` |
@@ -205,13 +205,12 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-1. 执行计划各库方言格式化
-2. 事务模式指示器(自动提交/手动提交)
-3. 例程定义可编辑保存
-4. 值查看器多页签化
-5. 导出 HTML/XML 格式
-6. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
-7. ER 图(工作量最大,放最后)
+1. 事务模式指示器(自动提交/手动提交)
+2. 例程定义可编辑保存
+3. 值查看器多页签化
+4. 导出 HTML/XML 格式
+5. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
+6. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 
