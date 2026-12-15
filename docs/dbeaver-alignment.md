@@ -93,6 +93,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 多语句多结果页签 | 多结果页签 | ✅ | |
 | 受影响行数提示 | `受影响行数:{count}` | ✅ | |
 | 多语句上限/出错停止 | `max_statements_per_run` / `stop_on_error` | ✅ | |
+| SQL 安全检查(危险 SQL 拦截) | Options → 安全页 11 条规则(关闭/确认/禁止,默认开启)+ 连接高级 继承/启用/关闭;SQL 编辑器、组查询、解释执行计划、运行 SQL 文件执行前全量预检,命中汇总弹窗,禁止级不发送 (`0287df4`) | ✅ | DBA 视角规则:无条件 UPDATE/DELETE、WHERE 恒真、删库/对象、TRUNCATE、ALTER TABLE、账号权限、实例管理、服务器文件访问与可选无界 SELECT;sqlparser 解析 + 词法兜底,无法解析按确认;不拦截设计器/Sync/导入等 UI 生成 SQL,Redis 不纳入 |
 | 执行计划 | 各库方言 EXPLAIN:PG/MySQL 原生、SQLite `EXPLAIN QUERY PLAN`、Oracle `EXPLAIN PLAN FOR`+DBMS_XPLAN、SQLServer `SHOWPLAN_ALL`;PG/Oracle/SQLServer 解析成节点树表 (`8cdacd4`) | ✅ | Redis/Access/ODBC 提示不支持 |
 | 格式化 SQL | 菜单「格式化 SQL」 | ✅ | |
 | 生成 SQL(SELECT/UPDATE) | 对象级「生成 SQL → 新查询」+ 网格选中行生成四种语句 | ✅ | `db51df0` |
@@ -184,7 +185,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
-| Preferences 分页 | Options 窗口:常规/编辑器/网格/数据/选项卡/语言/快捷键 | ✅ | |
+| Preferences 分页 | Options 窗口:常规/数据/编辑器/安全/快捷键/表格/关于 | ✅ | |
 | 主题(暗色/亮色)+ 自定义 | 主题选择器(#82)+ 自定义主题 | ✅ | |
 | 界面字体 | 导航字体、界面字号 | ✅ | |
 | 编辑器字体 | 字体族/字号(网格、编辑器独立) | ✅ | |
