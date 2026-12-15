@@ -15,6 +15,15 @@ struct ActiveTabTarget {
     leaf: Option<(String, ObjectLeafKind)>,
 }
 
+/// Whether a schema-capable database still owes a fetch of its schema list. Restored sessions open
+/// a database with only its tables loaded, so without this the tree would show just the schemas
+/// that happen to own a table until a schema row is opened and triggers the load itself.
+pub(super) fn database_needs_schemas(database: &DatabaseNode, supports_schemas: bool) -> bool {
+    supports_schemas
+        && (database.schemas.is_none()
+            || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))))
+}
+
 impl AppView {
     /// Redraw the connection tree. The tree is its own entity, so a change of the tree's data
     /// (an expanded branch, a loaded object list, a restored session) has to ask it for a new
@@ -1006,13 +1015,18 @@ impl AppView {
         // table dropped outside the app would stay in the tree and in the object list forever (the
         // node would simply look unchanged). Databases that were never opened keep their `Idle`
         // cache and load lazily.
-        let reload_objects: Vec<(String, bool, bool)> = previous
+        let reload_objects: Vec<(String, bool, bool, bool)> = previous
             .iter()
             .filter_map(|database| {
                 let tables = matches!(database.tables, Loadable::Loaded(_) | Loadable::Failed(_));
                 let routines =
                     matches!(database.routines, Loadable::Loaded(_) | Loadable::Failed(_));
-                (tables || routines).then(|| (database.name.clone(), tables, routines))
+                let schemas = matches!(
+                    database.schemas,
+                    Some(Loadable::Loaded(_) | Loadable::Failed(_))
+                );
+                (tables || routines || schemas)
+                    .then(|| (database.name.clone(), tables, routines, schemas))
             })
             .collect();
 
@@ -1041,7 +1055,7 @@ impl AppView {
                 // The object lists to re-fetch once the merged node is in place (see
                 // `reload_objects`): the database's position in the new list, its name, and which
                 // of its lists were loaded before.
-                let mut reload: Vec<(usize, String, bool, bool)> = Vec::new();
+                let mut reload: Vec<(usize, String, bool, bool, bool)> = Vec::new();
                 // Whether the server actually answered. A filtered connection falls back to its
                 // configured list when the listing is refused (see `resolve_visible_databases`), so
                 // the fallback must not turn a failed refresh into a successful one.
@@ -1107,15 +1121,16 @@ impl AppView {
                             // `previous`, so 刷新 actually reloads what the tree and the object
                             // list show instead of replaying the stale cache.
                             for (position, database) in merged.iter().enumerate() {
-                                if let Some((_, tables, routines)) = reload_objects
+                                if let Some((_, tables, routines, schemas)) = reload_objects
                                     .iter()
-                                    .find(|(name, _, _)| name == &database.name)
+                                    .find(|(name, _, _, _)| name == &database.name)
                                 {
                                     reload.push((
                                         position,
                                         database.name.clone(),
                                         *tables,
                                         *routines,
+                                        *schemas,
                                     ));
                                 }
                             }
@@ -1136,7 +1151,7 @@ impl AppView {
                 view.notify_object_pane(cx);
                 view.redraw_tree(cx);
                 cx.notify();
-                for (database_index, database_name, tables, routines) in reload {
+                for (database_index, database_name, tables, routines, schemas) in reload {
                     if tables {
                         view.load_tables(
                             index,
@@ -1148,6 +1163,15 @@ impl AppView {
                     }
                     if routines {
                         view.load_routines(
+                            index,
+                            database_index,
+                            objects_connection.clone(),
+                            database_name.clone(),
+                            cx,
+                        );
+                    }
+                    if schemas {
+                        view.load_schemas(
                             index,
                             database_index,
                             objects_connection.clone(),
@@ -1209,10 +1233,7 @@ impl AppView {
                 {
                     should_load_routines = true;
                 }
-                if supports_schemas
-                    && (database.schemas.is_none()
-                        || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))))
-                {
+                if database_needs_schemas(database, supports_schemas) {
                     should_load_schemas = true;
                 }
             }
@@ -1716,10 +1737,7 @@ impl AppView {
             {
                 should_load_routines = true;
             }
-            if supports_schemas
-                && (database.schemas.is_none()
-                    || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))))
-            {
+            if database_needs_schemas(database, supports_schemas) {
                 should_load_schemas = true;
             }
         }
@@ -1986,10 +2004,7 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|(_, kind)| *kind == ObjectLeafKind::Routine)
                 && matches!(database.routines, Loadable::Idle | Loadable::Failed(_));
-            load_schemas = supports_schemas
-                && target.schema.is_some()
-                && (database.schemas.is_none()
-                    || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))));
+            load_schemas = database_needs_schemas(database, supports_schemas);
         }
         if let Some(connection) = self.connection_arc(connection_index)
             && let Some(database_index) = database_index
@@ -2144,27 +2159,41 @@ impl AppView {
         database_index: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        let needs_load = self
+        let supports_schemas = self.driver_supports(connection_index, DriverCapability::Schemas);
+        let (needs_tables, needs_schemas) = self
             .connections
             .get(connection_index)
             .and_then(|node| match &node.databases {
                 Loadable::Loaded(databases) => databases.get(database_index),
                 _ => None,
             })
-            .is_some_and(|database| {
-                matches!(database.tables, Loadable::Idle | Loadable::Failed(_))
+            .map_or((false, false), |database| {
+                (
+                    matches!(database.tables, Loadable::Idle | Loadable::Failed(_)),
+                    database_needs_schemas(database, supports_schemas),
+                )
             });
-        if needs_load
-            && let Some(connection) = self.connection_arc(connection_index)
+        if let Some(connection) = self.connection_arc(connection_index)
             && let Some(database_name) = self.database_name(connection_index, database_index)
         {
-            self.load_tables(
-                connection_index,
-                database_index,
-                connection,
-                database_name,
-                cx,
-            );
+            if needs_tables {
+                self.load_tables(
+                    connection_index,
+                    database_index,
+                    connection.clone(),
+                    database_name.clone(),
+                    cx,
+                );
+            }
+            if needs_schemas {
+                self.load_schemas(
+                    connection_index,
+                    database_index,
+                    connection,
+                    database_name,
+                    cx,
+                );
+            }
         }
     }
 
@@ -3239,6 +3268,50 @@ mod tests {
             resolved.into_iter().map(|d| d.name).collect::<Vec<_>>(),
             vec!["app", "analytics"]
         );
+    }
+
+    fn database_node(schemas: Option<Loadable<Vec<String>>>) -> DatabaseNode {
+        DatabaseNode {
+            name: "db".to_string(),
+            tables: Loadable::Idle,
+            table_statuses: Loadable::Idle,
+            routines: Loadable::Idle,
+            opened: true,
+            expanded: true,
+            categories: Default::default(),
+            schema_categories: Default::default(),
+            expanded_schemas: Default::default(),
+            opened_schemas: Default::default(),
+            schemas,
+            object_cursor: None,
+            object_pattern: None,
+            namespaces: Loadable::Idle,
+            table_details: Default::default(),
+        }
+    }
+
+    /// Opening or expanding a schema-capable database (including one restored from the session)
+    /// has to fetch its schema list once; a schema-less engine never does.
+    #[test]
+    fn schema_capable_databases_load_their_schema_list_once() {
+        assert!(database_needs_schemas(&database_node(None), true));
+        assert!(database_needs_schemas(
+            &database_node(Some(Loadable::Idle)),
+            true
+        ));
+        assert!(database_needs_schemas(
+            &database_node(Some(Loadable::Failed("boom".into()))),
+            true
+        ));
+        assert!(!database_needs_schemas(
+            &database_node(Some(Loadable::Loading)),
+            true
+        ));
+        assert!(!database_needs_schemas(
+            &database_node(Some(Loadable::Loaded(vec!["public".to_string()]))),
+            true
+        ));
+        assert!(!database_needs_schemas(&database_node(None), false));
     }
 
     /// A refused listing still shows the configured names; a connection that never reached the

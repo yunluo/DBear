@@ -273,11 +273,13 @@ impl AppView {
         let Some(connection) = self.connection_arc(index) else {
             return;
         };
+        let supports_schemas = self.driver_supports(index, DriverCapability::Schemas);
         for wanted in mine.iter().chain(current.iter()) {
             let Some(database_index) = self.database_index_by_name(index, &wanted.database) else {
                 continue;
             };
             let mut load = false;
+            let mut load_schemas = false;
             if let Some(node) = self.connections.get_mut(index)
                 && let Loadable::Loaded(databases) = &mut node.databases
                 && let Some(database) = databases.get_mut(database_index)
@@ -286,9 +288,19 @@ impl AppView {
                 database.opened = true;
                 database.expanded = true;
                 load = matches!(database.tables, Loadable::Idle | Loadable::Failed(_));
+                load_schemas = super::tree::database_needs_schemas(database, supports_schemas);
             }
             if load {
                 self.load_tables(
+                    index,
+                    database_index,
+                    connection.clone(),
+                    wanted.database.clone(),
+                    cx,
+                );
+            }
+            if load_schemas {
+                self.load_schemas(
                     index,
                     database_index,
                     connection.clone(),
