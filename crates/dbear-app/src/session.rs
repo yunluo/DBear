@@ -774,6 +774,9 @@ pub struct QueryTab {
     /// user commits or rolls back from the toolbar. Only reachable on engines advertising
     /// `DriverCapability::Transactions`.
     pub tx_manual: bool,
+    /// Values last bound to this script's `:name` / `${name}` parameters (DBeaver remembers
+    /// them per script): they prefill the next Bind-parameters dialog.
+    pub param_values: BTreeMap<String, String>,
     /// The open manual-commit transaction (`None` while none is running or the tab is in
     /// auto-commit mode).
     pub tx: Option<TxSession>,
@@ -812,6 +815,7 @@ impl QueryTab {
             batch: None,
             tx_manual: false,
             tx: None,
+            param_values: BTreeMap::new(),
         }
     }
 

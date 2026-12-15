@@ -1846,6 +1846,23 @@ struct TableRemarkDialog {
     remark: String,
 }
 
+/// The Bind-parameters dialog's pending run (DBeaver's): what to resume once the values are
+/// in, and the script awaiting its `:name` / `${name}` values.
+struct ParamBindDialog {
+    /// The query tab the run started from.
+    index: usize,
+    /// 解释执行计划 mode: wrap the bound statement in the engine's `EXPLAIN`.
+    plan: bool,
+    /// Run on every connection of the tab's tree group, one result page per connection.
+    group: bool,
+    /// The script as typed, before substitution.
+    sql: String,
+    /// Parameter names without their prefix (`id`), one dialog row each.
+    names: Vec<String>,
+    /// The rows as written (`:id` / `${id}`), shown as the row labels.
+    labels: Vec<String>,
+}
+
 /// The Tables/Views object browser for one database. Owns its own list state and renders the
 /// list body independently of `AppView`; the surrounding toolbar/search stays on `AppView`.
 struct ObjectPane {
@@ -2440,6 +2457,8 @@ enum DialogKind {
     DatabaseRemark,
     ConnectionRemark,
     TableRemark,
+    /// The Bind-parameters dialog (a query run hit `:name` / `${name}` tokens).
+    ParamBind,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2961,6 +2980,12 @@ pub struct AppView {
     table_remark_dialog: Option<TableRemarkDialog>,
     /// Focus and select the table remark field on the next frame.
     table_remark_focus_pending: bool,
+    /// The Bind-parameters dialog's value inputs, one per parameter, in row order.
+    param_bind_rows: Vec<Entity<TextInput>>,
+    /// The pending Bind-parameters dialog; `None` when no run is waiting for values.
+    param_bind_dialog: Option<ParamBindDialog>,
+    /// Focus and select the first value input on the next frame.
+    param_bind_focus_pending: bool,
     db_sql_focus: FocusHandle,
     db_sql_layout: RefCell<TextLayout>,
     db_sql_text: RefCell<String>,
@@ -4058,6 +4083,9 @@ impl AppView {
             table_remark_input: None,
             table_remark_dialog: None,
             table_remark_focus_pending: false,
+            param_bind_rows: Vec::new(),
+            param_bind_dialog: None,
+            param_bind_focus_pending: false,
             db_sql_focus: cx.focus_handle(),
             db_sql_layout: RefCell::new(TextLayout::default()),
             db_sql_text: RefCell::new(String::new()),
@@ -5714,6 +5742,9 @@ impl AppView {
         if let Some(input) = self.conn_remark_input.as_ref() {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
+        for input in &self.param_bind_rows {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
         if let Some(prompt) = self.password_prompt.as_ref() {
             prompt
                 .input
@@ -6357,6 +6388,18 @@ impl Render for AppView {
         if self.table_remark_focus_pending {
             self.table_remark_focus_pending = false;
             if let Some(input) = self.table_remark_input.clone() {
+                cx.on_next_frame(window, move |_this, window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.focus_state(window, cx);
+                        input.select_all(cx);
+                    });
+                });
+            }
+        }
+
+        if self.param_bind_focus_pending {
+            self.param_bind_focus_pending = false;
+            if let Some(input) = self.param_bind_rows.first().cloned() {
                 cx.on_next_frame(window, move |_this, window, cx| {
                     input.update(cx, |input, cx| {
                         input.focus_state(window, cx);

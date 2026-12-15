@@ -478,6 +478,7 @@ impl SqlEditor {
         let palette = highlight_palette(cx);
         self.painted_with = Some(palette);
         let [keyword, function, string, number, comment] = palette;
+        let placeholder = syntax_style(cx, "placeholder");
         let text = state.read(cx).value().to_string();
         let decorations = if text.len() > MAX_HIGHLIGHT_BYTES {
             Vec::new()
@@ -491,6 +492,9 @@ impl SqlEditor {
                         TokenKind::String => string,
                         TokenKind::Number => number,
                         TokenKind::Comment => comment,
+                        // The Redis scanner never emits it, but the shared TokenKind
+                        // demands an arm.
+                        TokenKind::Placeholder => None,
                     }?;
                     Some(TextDecoration::new(range, style))
                 })
@@ -505,6 +509,7 @@ impl SqlEditor {
                         TokenKind::String => string,
                         TokenKind::Number => number,
                         TokenKind::Comment => comment,
+                        TokenKind::Placeholder => placeholder,
                     }?;
                     Some(TextDecoration::new(range, style))
                 })
@@ -629,7 +634,7 @@ fn plain_sql_language() -> SharedString {
 }
 
 /// The app's own SQL/Redis syntax style for one token kind (`keyword`, `function`, `string`,
-/// `number`, `comment`).
+/// `number`, `comment`, `placeholder`).
 ///
 /// SQL and Redis are coloured by the app's scanners, not by gpui-kit's tree-sitter theme. The kit
 /// theme now carries VS Code's JSON palette, so the SQL palette is kept here to avoid recolouring
@@ -642,11 +647,13 @@ pub(crate) fn syntax_style(cx: &App, name: &str) -> Option<gpui::HighlightStyle>
         (true, "string") => 0xA3E09F,
         (true, "number") => 0xCC9E00,
         (true, "comment") => 0x9D9D9D,
+        (true, "placeholder") => 0xD19A66,
         (false, "keyword") => 0x0433FF,
         (false, "function") => 0x0000A2,
         (false, "string") => 0x036A07,
         (false, "number") => 0x0433FF,
         (false, "comment") => 0x007FFF,
+        (false, "placeholder") => 0xB76B00,
         _ => return None,
     };
     Some(gpui::HighlightStyle {

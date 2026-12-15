@@ -1057,6 +1057,32 @@ impl AppView {
         if original.is_empty() {
             return;
         }
+        // DBeaver's Bind parameters: a script with `:name` / `${name}` tokens asks for their
+        // values before anything runs; the bound text then goes down the usual path.
+        if !sql_lex::parameters(&original, mysql).is_empty() {
+            self.ask_param_values(index, plan, original, false, cx);
+            return;
+        }
+        self.execute_query_source(index, plan, original, cx);
+    }
+
+    /// The second half of a query run: the bound script in, statements out one at a time.
+    /// Split off from [`Self::run_query_inner`] so the Bind-parameters dialog can resume a
+    /// run once its values are known. Also the 解释执行计划 path (`plan`).
+    fn execute_query_source(
+        &mut self,
+        index: usize,
+        plan: bool,
+        original: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let dialect = self
+            .queries
+            .get(index)
+            .and_then(|tab| tab.connection_index)
+            .map(|connection_index| self.driver_dialect(connection_index))
+            .unwrap_or_default();
+        let mysql = self.query_uses_hash_comments(index);
         // 解释执行计划: the statement is wrapped in the engine's own plan dialect, so the plan
         // comes back as a normal result set (see `plan::explain_statements`).
         let original = if plan {
@@ -1072,6 +1098,9 @@ impl AppView {
             }
         } else {
             original
+        };
+        let Some(tab) = self.queries.get(index) else {
+            return;
         };
         let database = tab.database.clone();
         let tab_schema = tab.schema.clone();
@@ -1448,6 +1477,101 @@ impl AppView {
         .detach();
     }
 
+    /// A run hit `:name` / `${name}` parameters (DBeaver's Bind parameters): remember what to
+    /// run once their values are in, and build one prefilled input per name. The dialog itself
+    /// opens from the render loop (`sync_dialog`).
+    fn ask_param_values(
+        &mut self,
+        index: usize,
+        plan: bool,
+        script: String,
+        group: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mysql = self.query_uses_hash_comments(index);
+        let mut names: Vec<String> = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
+        for param in sql_lex::parameters(&script, mysql) {
+            if names.contains(&param.name) {
+                continue;
+            }
+            names.push(param.name.clone());
+            // The row shows the token as written (`:id` / `${id}`).
+            labels.push(script[param.range].to_string());
+        }
+        let values = self
+            .queries
+            .get(index)
+            .map(|tab| tab.param_values.clone())
+            .unwrap_or_default();
+        let weak = cx.weak_entity();
+        let theme = self.theme;
+        let mut rows = Vec::with_capacity(names.len());
+        for name in &names {
+            let initial = values.get(name).cloned().unwrap_or_default();
+            rows.push(make_param_bind_input(theme, initial, &weak, cx));
+        }
+        self.param_bind_rows = rows;
+        self.param_bind_dialog = Some(ParamBindDialog {
+            index,
+            plan,
+            group,
+            sql: script,
+            names,
+            labels,
+        });
+        self.param_bind_focus_pending = true;
+        cx.notify();
+    }
+
+    /// The Bind-parameters dialog's 确定: read every row's value, remember them on the tab
+    /// (they prefill the next run) and run the bound script.
+    pub(super) fn param_bind_submit(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.param_bind_dialog.take() else {
+            return;
+        };
+        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        for (at, name) in dialog.names.iter().enumerate() {
+            if let Some(input) = self.param_bind_rows.get(at) {
+                values.insert(
+                    name.clone(),
+                    input.read(cx).current_text(cx).unwrap_or_default(),
+                );
+            }
+        }
+        self.param_bind_rows.clear();
+        self.param_bind_focus_pending = false;
+        if let Some(tab) = self.queries.get_mut(dialog.index) {
+            for (name, value) in &values {
+                tab.param_values.insert(name.clone(), value.clone());
+            }
+        }
+        let mysql = self.query_uses_hash_comments(dialog.index);
+        let dialect = self
+            .queries
+            .get(dialog.index)
+            .and_then(|tab| tab.connection_index)
+            .map(|connection_index| self.driver_dialect(connection_index))
+            .unwrap_or_default();
+        let bound = sql_lex::bind_parameters(&dialog.sql, mysql, &values, dialect);
+        cx.notify();
+        if dialog.group {
+            self.run_group_query_source(dialog.index, bound, cx);
+        } else {
+            self.execute_query_source(dialog.index, dialog.plan, bound, cx);
+        }
+    }
+
+    /// The Bind-parameters dialog's 取消 / Esc: forget the pending run, run nothing.
+    pub(super) fn param_bind_cancel(&mut self, cx: &mut Context<'_, Self>) {
+        if self.param_bind_dialog.take().is_none() {
+            return;
+        }
+        self.param_bind_rows.clear();
+        self.param_bind_focus_pending = false;
+        cx.notify();
+    }
+
     /// Run a group query: the same SQL on each connection of the tab's group, one result page per
     /// connection. The group is resolved here (not when the tab was created), connections that are
     /// not open are connected with their stored password, and every connection's failure stays in
@@ -1459,10 +1583,9 @@ impl AppView {
         if tab.running {
             return;
         }
-        let Some(batch) = tab.batch.as_ref() else {
+        if tab.batch.is_none() {
             return;
-        };
-        let group_id = batch.group_id;
+        }
 
         // The wrapped editor owns the real selection; `QueryTab::caret/anchor` is only a mirror
         // that may lag behind (the same contract as `run_query`).
@@ -1486,6 +1609,28 @@ impl AppView {
         if original.is_empty() {
             return;
         }
+        // Group runs bind parameters the same way: the dialog asks once, then the bound
+        // script runs on every connection of the group.
+        let mysql = self.query_uses_hash_comments(index);
+        if !sql_lex::parameters(&original, mysql).is_empty() {
+            self.ask_param_values(index, false, original, true, cx);
+            return;
+        }
+        self.run_group_query_source(index, original, cx);
+    }
+
+    /// The group run itself: `script` on every connection of the tab's tree group, one
+    /// result page per connection. Split off from [`Self::run_group_query`] so the
+    /// Bind-parameters dialog can resume a run once its values are known.
+    fn run_group_query_source(&mut self, index: usize, script: String, cx: &mut Context<'_, Self>) {
+        let original = script;
+        let Some(tab) = self.queries.get(index) else {
+            return;
+        };
+        let Some(batch) = tab.batch.as_ref() else {
+            return;
+        };
+        let group_id = batch.group_id;
 
         // Live group resolution: members added or removed since the tab opened take effect now.
         let Some(group) = groups::find_group(&self.tree_layout, group_id) else {
@@ -3995,6 +4140,31 @@ impl AppView {
             self.show_tab(None, cx);
         }
     }
+}
+
+/// One Bind-parameters dialog value input: its text lives in the input (read back on
+/// submit); Enter submits the run, Esc closes the dialog.
+fn make_param_bind_input(
+    theme: Theme,
+    initial: String,
+    app: &WeakEntity<AppView>,
+    cx: &mut Context<'_, AppView>,
+) -> Entity<TextInput> {
+    let submit = app.clone();
+    let cancel = app.clone();
+    let options = TextInputOptions {
+        clearable: true,
+        ..Default::default()
+    };
+    cx.new(move |cx| {
+        TextInput::new(theme, initial, options, cx)
+            .on_submit(Rc::new(move |_window, cx| {
+                let _ = submit.update(cx, |app, cx| app.param_bind_submit(cx));
+            }))
+            .on_cancel(Rc::new(move |_window, cx| {
+                let _ = cancel.update(cx, |app, cx| app.param_bind_cancel(cx));
+            }))
+    })
 }
 
 /// The statement at `caret` (Run Selected with nothing selected): the one the caret is in, or the

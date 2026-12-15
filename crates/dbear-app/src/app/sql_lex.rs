@@ -18,6 +18,8 @@ pub(crate) enum TokenKind {
     String,
     Number,
     Comment,
+    /// A `:name` bind parameter or a `${name}` raw substitution (query editor).
+    Placeholder,
 }
 
 /// The comment forms, as the server-side rewrite needs to tell them apart.
@@ -41,6 +43,9 @@ enum Token {
     String,
     Number,
     Comment(Comment),
+    /// A query parameter: `:name` (bound as a string literal) or `${name}` (substituted as
+    /// written), as DBeaver's Bind parameters.
+    Placeholder,
     /// A top-level statement delimiter (`;`, or the one a `DELIMITER` line set).
     Delimiter,
     /// A MySQL client `DELIMITER xx` line (the whole line); it is never sent to the server.
@@ -393,6 +398,18 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
                 emit(i..end, Token::Comment(Comment::Block { closed }));
                 i = end;
             }
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                // `${name}`: a raw-substitution variable (DBeaver's). It can never be a
+                // dollar quote, whose tag cannot hold `{`, so this runs on every dialect.
+                match sql[i + 2..].find('}').filter(|&at| at > 0) {
+                    Some(at) => {
+                        let end = i + 2 + at + 1;
+                        emit(i..end, Token::Placeholder);
+                        i = end;
+                    }
+                    None => i += 1,
+                }
+            }
             b'$' if !mysql => {
                 // PostgreSQL dollar quoting: $tag$ … $tag$ (the tag may be empty).
                 let tag_end = sql[i + 1..]
@@ -436,6 +453,23 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
                     i += 1;
                 }
             }
+            b':' if bytes.get(i + 1).is_some_and(|&byte| is_word_byte(byte))
+                && (i == 0 || (bytes[i - 1] != b':' && !bytes[i - 1].is_ascii_digit())) =>
+            {
+                // `:name`: a bind parameter (DBeaver's). A `::type` cast is two stray
+                // colons: the first falls through here (no word follows), the second is
+                // skipped by the `!= ':'` check; `12:30` (a bare clock time) is skipped by
+                // the digit check.
+                let mut end = i + 1;
+                while end < len
+                    && is_word_byte(bytes[end])
+                    && !delimiter_starts(&delimiter, bytes, end)
+                {
+                    end += 1;
+                }
+                emit(i..end, Token::Placeholder);
+                i = end;
+            }
             byte if is_word_byte(byte) => {
                 let start = i;
                 // A delimiter that is made of word characters (`$$`) ends the word here: `END$$`
@@ -477,12 +511,77 @@ pub(crate) fn tokens(sql: &str, mysql: bool) -> Vec<(Range<usize>, TokenKind)> {
             Token::String => TokenKind::String,
             Token::Number => TokenKind::Number,
             Token::Comment(_) => TokenKind::Comment,
+            Token::Placeholder => TokenKind::Placeholder,
             Token::DelimiterCommand => TokenKind::Keyword,
             Token::Delimiter => return,
         };
         out.push((range, kind));
     });
     out
+}
+
+/// One query parameter found in a script: DBeaver's bind parameters.
+pub(crate) struct SqlParameter {
+    /// The name without its prefix (`id` for `:id` and `${id}`).
+    pub name: String,
+    /// The whole token, prefix included.
+    pub range: Range<usize>,
+    /// `true` for `:name`, whose value is bound as a quoted string literal; `false` for
+    /// `${name}`, whose value is substituted as written.
+    pub quoted: bool,
+}
+
+/// Every parameter in `sql`, in order of first appearance. One inside a string, a comment,
+/// a quoted identifier or a dollar-quoted body is not one; `::type` casts are not either.
+pub(crate) fn parameters(sql: &str, mysql: bool) -> Vec<SqlParameter> {
+    let mut out = Vec::new();
+    scan(sql, mysql, |range, token| {
+        if token != Token::Placeholder {
+            return;
+        }
+        let text = &sql[range.clone()];
+        let (quoted, name) = match text.strip_prefix(':') {
+            Some(name) => (true, name),
+            None => (
+                false,
+                text.strip_prefix("${")
+                    .and_then(|rest| rest.strip_suffix('}'))
+                    .unwrap_or(text),
+            ),
+        };
+        out.push(SqlParameter {
+            name: name.to_string(),
+            range,
+            quoted,
+        });
+    });
+    out
+}
+
+/// Substitute `values` for the parameters [`parameters`] finds: a `:name` becomes the
+/// dialect's string literal for its value, a `${name}` is replaced with the value as
+/// written. A name without a value binds the empty string.
+pub(crate) fn bind_parameters(
+    sql: &str,
+    mysql: bool,
+    values: &std::collections::BTreeMap<String, String>,
+    dialect: dbear_core::DriverDialect,
+) -> String {
+    let mut bound = sql.to_string();
+    // Back to front, so earlier ranges stay valid while later ones are rewritten.
+    for param in parameters(sql, mysql).into_iter().rev() {
+        let value = values
+            .get(&param.name)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let replacement = if param.quoted {
+            dialect.string_literal(value)
+        } else {
+            value.to_string()
+        };
+        bound.replace_range(param.range, &replacement);
+    }
+    bound
 }
 
 /// `sql` as sent to the server: every comment the editor shows stays a comment there. `//`
@@ -813,5 +912,78 @@ mod tests {
     fn keywords_are_sorted_for_the_binary_search() {
         assert!(KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(KEYWORDS.iter().all(|keyword| keyword.len() <= 17));
+    }
+
+    fn param_names(sql: &str, mysql: bool) -> Vec<(String, bool)> {
+        parameters(sql, mysql)
+            .into_iter()
+            .map(|param| (param.name, param.quoted))
+            .collect()
+    }
+
+    #[test]
+    fn parameters_hide_inside_strings_comments_dollar_quotes_and_casts() {
+        let sql = "SELECT :id, '::int', 'a:1', :limit -- :skipped\nFROM ${tbl} WHERE x = :id";
+        assert_eq!(
+            param_names(sql, false),
+            [
+                ("id".to_string(), true),
+                ("limit".to_string(), true),
+                ("tbl".to_string(), false),
+                ("id".to_string(), true),
+            ]
+        );
+        // `::type` casts, `@@variables` and a lone colon are not parameters.
+        assert_eq!(
+            param_names("SELECT 1::numeric, @@x, 12:30, :v", false),
+            [("v".to_string(), true)]
+        );
+        // Nothing inside a dollar-quoted body or a `#` comment is one either.
+        assert_eq!(param_names("SELECT $$ ${x} $$", false), []);
+        assert_eq!(param_names("SELECT 1 # :a\n-- :b", true), []);
+    }
+
+    #[test]
+    fn binding_substitutes_literals_and_raw_values() {
+        let dialect = dbear_core::DriverDialect::Postgres;
+        let values = std::collections::BTreeMap::from([
+            ("id".to_string(), "5".to_string()),
+            ("tbl".to_string(), "public.users".to_string()),
+        ]);
+        assert_eq!(
+            bind_parameters(
+                "SELECT * FROM ${tbl} WHERE id = :id",
+                false,
+                &values,
+                dialect
+            ),
+            "SELECT * FROM public.users WHERE id = '5'"
+        );
+        // MySQL doubles backslashes in bound literals; PostgreSQL keeps them as written.
+        let paths =
+            std::collections::BTreeMap::from([("path".to_string(), r"C:\temp\it's".to_string())]);
+        assert_eq!(
+            bind_parameters(
+                "SELECT :path",
+                true,
+                &paths,
+                dbear_core::DriverDialect::Mysql
+            ),
+            r"SELECT 'C:\\temp\\it''s'"
+        );
+        assert_eq!(
+            bind_parameters("SELECT :path", false, &paths, dialect),
+            r"SELECT 'C:\temp\it''s'"
+        );
+        // Every occurrence shares the one value; an unbound name binds the empty string.
+        assert_eq!(
+            bind_parameters(
+                "SELECT :x + :x",
+                false,
+                &std::collections::BTreeMap::new(),
+                dialect
+            ),
+            "SELECT '' + ''"
+        );
     }
 }

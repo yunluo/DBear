@@ -61,6 +61,18 @@ impl DriverDialect {
             .join(".")
     }
 
+    /// `value` as a SQL string literal in this dialect. MySQL / MariaDB also double
+    /// backslashes, because their strings honour `\` escapes unless `NO_BACKSLASH_ESCAPES`
+    /// is set; everywhere else a literal quotes its quotes and keeps everything else as
+    /// written. Used by the query editor's parameter binding.
+    pub fn string_literal(self, value: &str) -> String {
+        let escaped = match self {
+            DriverDialect::Mysql => value.replace('\\', "\\\\").replace('\'', "''"),
+            _ => value.replace('\'', "''"),
+        };
+        format!("'{escaped}'")
+    }
+
     /// Whether `LIMIT`/`OFFSET` + `FETCH` pagination needs an `ORDER BY`: SQL Server and Oracle
     /// reject `OFFSET … FETCH NEXT` without one, while MySQL/SQLite/PostgreSQL page without it.
     pub fn paging_needs_order(self) -> bool {
@@ -834,6 +846,21 @@ const ORACLE_FUNCTIONS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn string_literals_quote_by_dialect() {
+        assert_eq!(
+            DriverDialect::Mysql.string_literal(r"C:\temp\it's"),
+            r"'C:\\temp\\it''s'"
+        );
+        // Everywhere else a backslash is an ordinary character inside a literal.
+        assert_eq!(
+            DriverDialect::Postgres.string_literal(r"C:\temp\it's"),
+            r"'C:\temp\it''s'"
+        );
+        assert_eq!(DriverDialect::Oracle.string_literal("plain"), "'plain'");
+        assert_eq!(DriverDialect::SqlServer.string_literal(""), "''");
+    }
 
     #[test]
     fn each_dialect_offers_its_own_builtin_functions() {

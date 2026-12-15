@@ -523,6 +523,7 @@ fn info_decorations(
                         sql_lex::TokenKind::String => "string",
                         sql_lex::TokenKind::Number => "number",
                         sql_lex::TokenKind::Comment => "comment",
+                        sql_lex::TokenKind::Placeholder => "placeholder",
                     },
                 )?,
                 InfoSpan::ErrorLocation => gpui::HighlightStyle {
