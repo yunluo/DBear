@@ -7,8 +7,9 @@
 //!
 //! Excel workbooks (`.xlsx`, `.xls`, `.xlsm`, `.xlsb`, `.ods`) are read through `calamine` with
 //! its `dates` feature, so date-formatted cells arrive as dates instead of serial numbers. CSV
-//! (comma) and text (tab) are read with a small delimiter-aware parser that understands RFC 4180
-//! quoting; both decode as UTF-8, falling back to GB18030 for legacy Chinese files.
+//! (comma preferred) and text (tab preferred) detect their field delimiter from the header and
+//! early rows with a small delimiter-aware parser that understands RFC 4180 quoting; both decode
+//! as UTF-8, UTF-16 with a BOM, or fall back to GB18030 for legacy Chinese files.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -42,7 +43,16 @@ impl SourceKind {
     pub fn tables(self, path: &Path) -> Result<Vec<String>> {
         match self {
             SourceKind::Excel => sheet_names(path),
-            SourceKind::Csv | SourceKind::Text => Ok(vec![file_stem(path)]),
+            SourceKind::Csv | SourceKind::Text => {
+                // Validate the file now rather than waiting for the mapping page, so a mistyped
+                // path fails as soon as it is loaded. Excel validates by opening the workbook.
+                let metadata = std::fs::metadata(path)
+                    .map_err(|error| ImportError::Open(error.to_string()))?;
+                if !metadata.is_file() {
+                    return Err(ImportError::Open("the path is not a file".to_string()));
+                }
+                Ok(vec![file_stem(path)])
+            }
         }
     }
 
@@ -51,9 +61,40 @@ impl SourceKind {
     pub fn read(self, path: &Path, table: &str) -> Result<SheetData> {
         match self {
             SourceKind::Excel => read_sheet(path, table),
-            // CSV is defined as comma-separated; TXT has no fixed delimiter, so detect it.
-            SourceKind::Csv => read_delimited(path, Some(b',')),
-            SourceKind::Text => read_delimited(path, None),
+            // Both kinds detect their delimiter; CSV prefers a comma on a tie, TXT prefers a tab.
+            SourceKind::Csv => read_delimited(path, None, true),
+            SourceKind::Text => read_delimited(path, None, false),
+        }
+    }
+}
+
+/// The destination engine whose DDL types [`infer_columns_for`] produces when the Import Wizard
+/// creates a table. Inferred types are engine-specific: `longtext`/`datetime`/`tinyint` are MySQL
+/// names and are rejected by PostgreSQL, Oracle, SQL Server or Access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TargetEngine {
+    MySql,
+    Postgres,
+    Sqlite,
+    SqlServer,
+    Oracle,
+    Access,
+    /// ODBC or an engine without a dedicated mapping: portable SQL types.
+    #[default]
+    Generic,
+}
+
+impl TargetEngine {
+    /// Map a driver id (`mysql`, `postgresql`, `access`, ...) to its inference target.
+    pub fn from_driver(driver: &str) -> Self {
+        match driver.to_ascii_lowercase().as_str() {
+            "mysql" | "mariadb" => TargetEngine::MySql,
+            "postgresql" | "postgres" => TargetEngine::Postgres,
+            "sqlite" => TargetEngine::Sqlite,
+            "sqlserver" | "mssql" => TargetEngine::SqlServer,
+            "oracle" => TargetEngine::Oracle,
+            "access" => TargetEngine::Access,
+            _ => TargetEngine::Generic,
         }
     }
 }
@@ -90,16 +131,31 @@ pub fn read_sheet(path: &Path, sheet: &str) -> Result<SheetData> {
     Ok(build_sheet(raw))
 }
 
-/// Read a delimited text file. `delimiter` is `None` to auto-detect the field delimiter.
-fn read_delimited(path: &Path, delimiter: Option<u8>) -> Result<SheetData> {
+/// Read a delimited text file. `delimiter` is `None` to auto-detect the field delimiter, with
+/// `comma_first` choosing the preferred candidate on a tie (CSV vs TXT).
+fn read_delimited(path: &Path, delimiter: Option<u8>, comma_first: bool) -> Result<SheetData> {
     let bytes = std::fs::read(path).map_err(|error| ImportError::Open(error.to_string()))?;
     let text = decode_text(&bytes);
-    let delimiter = delimiter.unwrap_or_else(|| detect_delimiter(&text));
-    Ok(build_sheet(parse_delimited(&text, delimiter)))
+    Ok(parse_delimited_source(&text, delimiter, comma_first))
+}
+
+/// Turn already-decoded delimited text into a sheet, detecting its delimiter when `delimiter` is
+/// `None`.
+fn parse_delimited_source(text: &str, delimiter: Option<u8>, comma_first: bool) -> SheetData {
+    let delimiter = delimiter.unwrap_or_else(|| {
+        if comma_first {
+            detect_delimiter_with(text, &CSV_DELIMITER_CANDIDATES, b',')
+        } else {
+            detect_delimiter(text)
+        }
+    });
+    build_sheet(parse_delimited(text, delimiter))
 }
 
 /// The candidates tried when a text file's field delimiter is not fixed.
 const DELIMITER_CANDIDATES: [u8; 4] = *b"\t,;|";
+/// CSV files prefer a comma over the other common delimiters on a tie.
+const CSV_DELIMITER_CANDIDATES: [u8; 4] = *b",\t;|";
 /// Non-empty lines sampled when detecting the delimiter, keeping detection cheap on large files.
 const DELIMITER_SAMPLE_LINES: usize = 50;
 
@@ -107,18 +163,24 @@ const DELIMITER_SAMPLE_LINES: usize = 50;
 /// the sample into the most consistent number of columns per line. Falls back to a tab, so a
 /// single-column file stays one column.
 fn detect_delimiter(text: &str) -> u8 {
+    detect_delimiter_with(text, &DELIMITER_CANDIDATES, b'\t')
+}
+
+/// The shared delimiter detector: tries `candidates` in order (the first wins a tie) and falls
+/// back to `fallback` when no candidate splits the sample into multiple columns.
+fn detect_delimiter_with(text: &str, candidates: &[u8], fallback: u8) -> u8 {
     let sample: Vec<&str> = text
         .split(['\r', '\n'])
         .filter(|line| !line.trim().is_empty())
         .take(DELIMITER_SAMPLE_LINES)
         .collect();
     if sample.is_empty() {
-        return b'\t';
+        return fallback;
     }
     let sample = sample.join("\n");
 
-    let mut best = (b'\t', 0usize);
-    for candidate in DELIMITER_CANDIDATES {
+    let mut best = (fallback, 0usize);
+    for &candidate in candidates {
         // Count lines per column count, ignoring single-column lines (no delimiter of this kind).
         let mut counts: Vec<usize> = parse_delimited(&sample, candidate)
             .iter()
@@ -248,7 +310,8 @@ fn build_sheet(mut raw: Vec<Vec<Option<String>>>) -> SheetData {
 }
 
 /// Turn a raw header row into usable column names: blank cells become `column_N` and duplicates
-/// get a numeric suffix, so the names can be used verbatim as table columns.
+/// get a numeric suffix, so the names can be used verbatim as table columns. Duplicates are
+/// compared case-insensitively because MySQL rejects `A` and `a` in one table.
 fn normalise_headers(raw: Vec<Option<String>>) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     raw.into_iter()
@@ -258,11 +321,11 @@ fn normalise_headers(raw: Vec<Option<String>>) -> Vec<String> {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| format!("column_{}", index + 1));
-            if !seen.insert(name.clone()) {
+            if !seen.insert(name.to_lowercase()) {
                 let mut suffix = 2;
                 loop {
                     let candidate = format!("{name}_{suffix}");
-                    if seen.insert(candidate.clone()) {
+                    if seen.insert(candidate.to_lowercase()) {
                         name = candidate;
                         break;
                     }
@@ -341,8 +404,19 @@ enum ColumnKind {
 }
 
 /// Infer a destination [`ColumnDef`] per source column from a worksheet's data, for a table the
-/// wizard creates. Every column is nullable; the caller marks a primary key if it wants one.
+/// wizard creates, using MySQL's type names (see [`infer_columns_for`] to choose the engine).
+/// Every column is nullable; the caller marks a primary key if it wants one.
 pub fn infer_columns(headers: &[String], rows: &[Vec<Option<String>>]) -> Vec<ColumnDef> {
+    infer_columns_for(headers, rows, TargetEngine::MySql)
+}
+
+/// Infer a destination [`ColumnDef`] per source column using types the target engine accepts.
+/// Every column is nullable; the caller marks a primary key if it wants one.
+pub fn infer_columns_for(
+    headers: &[String],
+    rows: &[Vec<Option<String>>],
+    engine: TargetEngine,
+) -> Vec<ColumnDef> {
     headers
         .iter()
         .enumerate()
@@ -353,36 +427,109 @@ pub fn infer_columns(headers: &[String], rows: &[Vec<Option<String>>]) -> Vec<Co
                 .filter_map(|row| row.get(index))
                 .filter_map(|cell| cell.as_deref());
             let (kind, max_length) = infer_kind(values);
-            let mut column = ColumnDef {
+            let (data_type, length, decimals) = inferred_type(kind, max_length, engine);
+            ColumnDef {
                 name: name.clone(),
+                data_type,
+                length,
+                decimals,
                 nullable: true,
                 ..Default::default()
-            };
-            match kind {
-                ColumnKind::Integer => column.data_type = "bigint".to_string(),
-                ColumnKind::Decimal => {
-                    column.data_type = "decimal".to_string();
-                    column.length = "20".to_string();
-                    column.decimals = "6".to_string();
-                }
-                ColumnKind::Date => column.data_type = "date".to_string(),
-                ColumnKind::DateTime => column.data_type = "datetime".to_string(),
-                ColumnKind::Bool => {
-                    column.data_type = "tinyint".to_string();
-                    column.length = "1".to_string();
-                }
-                ColumnKind::Text => {
-                    if max_length <= 255 {
-                        column.data_type = "varchar".to_string();
-                        column.length = "255".to_string();
-                    } else {
-                        column.data_type = "longtext".to_string();
-                    }
-                }
             }
-            column
         })
         .collect()
+}
+
+/// The `(data_type, length, decimals)` an inferred [`ColumnKind`] becomes on `engine`.
+fn inferred_type(
+    kind: ColumnKind,
+    max_length: usize,
+    engine: TargetEngine,
+) -> (String, String, String) {
+    let constant = |data_type: &str, length: &str, decimals: &str| {
+        (
+            data_type.to_string(),
+            length.to_string(),
+            decimals.to_string(),
+        )
+    };
+    match kind {
+        ColumnKind::Integer => match engine {
+            TargetEngine::Sqlite => constant("INTEGER", "", ""),
+            TargetEngine::Oracle => constant("NUMBER", "19", ""),
+            TargetEngine::Access => constant("LONG", "", ""),
+            _ => constant("bigint", "", ""),
+        },
+        ColumnKind::Decimal => match engine {
+            TargetEngine::Postgres | TargetEngine::Sqlite => constant("numeric", "20", "6"),
+            TargetEngine::Oracle => constant("NUMBER", "20", "6"),
+            TargetEngine::Access => constant("DOUBLE", "", ""),
+            _ => constant("decimal", "20", "6"),
+        },
+        ColumnKind::Date => match engine {
+            TargetEngine::Sqlite => constant("TEXT", "", ""),
+            TargetEngine::Access => constant("DATETIME", "", ""),
+            TargetEngine::Oracle => constant("DATE", "", ""),
+            _ => constant("date", "", ""),
+        },
+        ColumnKind::DateTime => match engine {
+            TargetEngine::Postgres | TargetEngine::Generic => constant("timestamp", "", ""),
+            TargetEngine::SqlServer => constant("datetime2", "", ""),
+            TargetEngine::Oracle => constant("TIMESTAMP", "", ""),
+            TargetEngine::Access => constant("DATETIME", "", ""),
+            TargetEngine::Sqlite => constant("TEXT", "", ""),
+            TargetEngine::MySql => constant("datetime", "", ""),
+        },
+        ColumnKind::Bool => match engine {
+            TargetEngine::Postgres | TargetEngine::Generic => constant("boolean", "", ""),
+            TargetEngine::SqlServer => constant("bit", "", ""),
+            TargetEngine::Oracle => constant("NUMBER", "1", ""),
+            TargetEngine::Access => constant("BIT", "", ""),
+            TargetEngine::Sqlite => constant("INTEGER", "", ""),
+            TargetEngine::MySql => constant("tinyint", "1", ""),
+        },
+        ColumnKind::Text => match engine {
+            TargetEngine::Postgres | TargetEngine::Generic => {
+                if max_length <= 255 {
+                    constant("varchar", "255", "")
+                } else {
+                    constant("text", "", "")
+                }
+            }
+            TargetEngine::SqlServer => {
+                if max_length <= 255 {
+                    constant("nvarchar", "255", "")
+                } else {
+                    constant("nvarchar", "max", "")
+                }
+            }
+            TargetEngine::Oracle => {
+                // VARCHAR2 sizes are bytes by default; budget 4 bytes per character and cap at
+                // Oracle's 4000-byte SQL VARCHAR2 limit, falling back to CLOB beyond that.
+                let bytes = max_length.saturating_mul(4).max(255);
+                if bytes <= 4000 {
+                    ("VARCHAR2".to_string(), bytes.to_string(), String::new())
+                } else {
+                    constant("CLOB", "", "")
+                }
+            }
+            TargetEngine::Sqlite => constant("TEXT", "", ""),
+            TargetEngine::Access => {
+                if max_length <= 255 {
+                    constant("TEXT", "255", "")
+                } else {
+                    constant("MEMO", "", "")
+                }
+            }
+            TargetEngine::MySql => {
+                if max_length <= 255 {
+                    constant("varchar", "255", "")
+                } else {
+                    constant("longtext", "", "")
+                }
+            }
+        },
+    }
 }
 
 /// Classify a set of sample values: all integers, all decimals, all dates/datetimes, all
@@ -393,8 +540,8 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
     let mut integer = true;
     let mut decimal = true;
     let mut boolean = true;
-    let mut date_only = true;
-    let mut datetime = true;
+    let mut date_like = true;
+    let mut has_datetime = false;
     let mut max_length = 0usize;
 
     for value in values {
@@ -414,12 +561,9 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
             boolean = false;
         }
         match datetime_kind(value) {
-            Some(true) => datetime = false,
-            Some(false) => date_only = false,
-            None => {
-                date_only = false;
-                datetime = false;
-            }
+            Some(false) => has_datetime = true,
+            Some(true) => {}
+            None => date_like = false,
         }
     }
 
@@ -430,10 +574,13 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
         ColumnKind::Integer
     } else if decimal {
         ColumnKind::Decimal
-    } else if date_only {
-        ColumnKind::Date
-    } else if datetime {
-        ColumnKind::DateTime
+    } else if date_like {
+        // A column mixing date-only and date-time cells becomes a datetime column.
+        if has_datetime {
+            ColumnKind::DateTime
+        } else {
+            ColumnKind::Date
+        }
     } else if boolean {
         ColumnKind::Bool
     } else {
@@ -497,19 +644,40 @@ fn datetime_kind(value: &str) -> Option<bool> {
     }
 }
 
-/// Whether `value` is `YYYY-MM-DD` or `YYYY/MM/DD` with a real calendar date.
+/// Whether `value` is `YYYY-MM-DD`, `YYYY/MM/DD`, or a day-first `D/M/YYYY` / `D-M-YYYY` with a
+/// real calendar date. Day-first matches the wizard's date normalization, so inference and
+/// insertion agree on `26/6/2025`.
 fn is_date(value: &str) -> bool {
     if value.starts_with(['-', '+', '/']) {
         return false;
     }
-    let separator = if value.contains('/') { "/" } else { "-" };
-    let mut parts = value.split(separator);
-    let (Some(year), Some(month), Some(day), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
+    let separator = if value.contains('/') {
+        "/"
+    } else if value.contains('-') {
+        "-"
+    } else {
         return false;
     };
-    if year.len() != 4 || month.is_empty() || day.is_empty() {
+    let parts: Vec<&str> = value.split(separator).collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    let (year, month, day) = if parts[0].len() == 4 {
+        (parts[0], parts[1], parts[2])
+    } else if parts[2].len() == 4
+        && (1..=2).contains(&parts[0].len())
+        && (1..=2).contains(&parts[1].len())
+    {
+        (parts[2], parts[1], parts[0])
+    } else {
+        return false;
+    };
+    if month.is_empty() || day.is_empty() {
+        return false;
+    }
+    let all_digits =
+        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !all_digits(year) || !all_digits(month) || !all_digits(day) {
         return false;
     }
     let (Ok(year), Ok(month), Ok(day)) = (
@@ -676,5 +844,187 @@ mod tests {
             assert_eq!(sheet.headers, vec!["a", "b"], "for {text:?}");
             assert_eq!(sheet.rows, vec![vec![Some("1".into()), Some("2".into())]]);
         }
+    }
+
+    #[test]
+    fn headers_that_differ_only_by_case_are_made_unique() {
+        let headers = normalise_headers(vec![
+            Some("Name".to_string()),
+            Some("name".to_string()),
+            Some("NAME".to_string()),
+        ]);
+        assert_eq!(headers, vec!["Name", "name_2", "NAME_3"]);
+    }
+
+    #[test]
+    fn mixed_date_and_datetime_values_infer_datetime() {
+        let headers = vec!["created".to_string()];
+        let rows = vec![
+            vec![Some("2025-06-26 14:02:23".to_string())],
+            vec![Some("2025-06-27".to_string())],
+        ];
+        assert_eq!(
+            infer_columns(&headers, &rows)[0].data_type,
+            "datetime",
+            "a date-only value next to a date-time value must stay a datetime column"
+        );
+        let only_dates = vec![vec![Some("2025-06-27".to_string())]];
+        assert_eq!(infer_columns(&headers, &only_dates)[0].data_type, "date");
+    }
+
+    #[test]
+    fn day_first_dates_are_recognized_for_inference() {
+        let headers = vec!["when".to_string()];
+        let rows = vec![
+            vec![Some("26/6/2025 14:02:23".to_string())],
+            vec![Some("27/6/2025".to_string())],
+        ];
+        assert_eq!(infer_columns(&headers, &rows)[0].data_type, "datetime");
+        let dates = vec![
+            vec![Some("26/6/2025".to_string())],
+            vec![Some("27-06-2025".to_string())],
+        ];
+        assert_eq!(infer_columns(&headers, &dates)[0].data_type, "date");
+    }
+
+    #[test]
+    fn csv_prefers_comma_and_detects_semicolon_and_tab() {
+        let comma = parse_delimited_source("a,b\n1,2\n", None, true);
+        assert_eq!(comma.headers, vec!["a", "b"]);
+        let semicolon = parse_delimited_source("a;b;c\n1;2;3\n", None, true);
+        assert_eq!(semicolon.headers, vec!["a", "b", "c"]);
+        assert_eq!(
+            semicolon.rows,
+            vec![vec![
+                Some("1".to_string()),
+                Some("2".to_string()),
+                Some("3".to_string())
+            ]]
+        );
+        let tab = parse_delimited_source("a\tb\n1\t2\n", None, false);
+        assert_eq!(tab.headers, vec!["a", "b"]);
+        // A comma separator inside quoted fields does not turn a tab file into a comma file.
+        let quoted = parse_delimited_source("\"a,b\"\tc\n\"d,e\"\tf\n", None, true);
+        assert_eq!(quoted.headers, vec!["a,b", "c"]);
+    }
+
+    #[test]
+    fn decodes_utf16_with_a_bom() {
+        let text = "id,name\r\n1,张三\r\n";
+        let mut le = vec![0xFF, 0xFE];
+        let mut be = vec![0xFE, 0xFF];
+        for unit in text.encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+            be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_text(&le), text);
+        assert_eq!(decode_text(&be), text);
+    }
+
+    #[test]
+    fn missing_delimited_file_fails_when_listing_tables() {
+        let path = std::env::temp_dir().join("__dbear_missing_import_file__.csv");
+        assert!(SourceKind::Csv.tables(&path).is_err());
+        assert!(SourceKind::Text.tables(&path).is_err());
+    }
+
+    #[test]
+    fn inferred_types_follow_the_destination_engine() {
+        let headers: Vec<String> = ["id", "price", "active", "created", "name", "note"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let long = "x".repeat(300);
+        let rows = vec![vec![
+            Some("1".to_string()),
+            Some("1.5".to_string()),
+            Some("true".to_string()),
+            Some("2025-06-26 14:02:23".to_string()),
+            Some("apple".to_string()),
+            Some(long),
+        ]];
+        let type_of = |engine| {
+            infer_columns_for(&headers, &rows, engine)
+                .into_iter()
+                .map(|column| {
+                    let mut rendered = column.data_type.clone();
+                    if !column.length.is_empty() {
+                        rendered.push('(');
+                        rendered.push_str(&column.length);
+                        if !column.decimals.is_empty() {
+                            rendered.push(',');
+                            rendered.push_str(&column.decimals);
+                        }
+                        rendered.push(')');
+                    }
+                    rendered
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            type_of(TargetEngine::MySql),
+            vec![
+                "bigint",
+                "decimal(20,6)",
+                "tinyint(1)",
+                "datetime",
+                "varchar(255)",
+                "longtext"
+            ]
+        );
+        assert_eq!(
+            type_of(TargetEngine::Postgres),
+            vec![
+                "bigint",
+                "numeric(20,6)",
+                "boolean",
+                "timestamp",
+                "varchar(255)",
+                "text"
+            ]
+        );
+        assert_eq!(
+            type_of(TargetEngine::SqlServer),
+            vec![
+                "bigint",
+                "decimal(20,6)",
+                "bit",
+                "datetime2",
+                "nvarchar(255)",
+                "nvarchar(max)"
+            ]
+        );
+        assert_eq!(
+            type_of(TargetEngine::Oracle),
+            vec![
+                "NUMBER(19)",
+                "NUMBER(20,6)",
+                "NUMBER(1)",
+                "TIMESTAMP",
+                "VARCHAR2(255)",
+                "VARCHAR2(1200)"
+            ]
+        );
+        assert_eq!(
+            type_of(TargetEngine::Sqlite),
+            vec![
+                "INTEGER",
+                "numeric(20,6)",
+                "INTEGER",
+                "TEXT",
+                "TEXT",
+                "TEXT"
+            ]
+        );
+        assert_eq!(
+            type_of(TargetEngine::Access),
+            vec!["LONG", "DOUBLE", "BIT", "DATETIME", "TEXT(255)", "MEMO"]
+        );
+        assert_eq!(
+            TargetEngine::from_driver("postgresql"),
+            TargetEngine::Postgres
+        );
+        assert_eq!(TargetEngine::from_driver("access"), TargetEngine::Access);
+        assert_eq!(TargetEngine::from_driver("odbc"), TargetEngine::Generic);
     }
 }

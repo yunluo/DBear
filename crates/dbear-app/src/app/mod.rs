@@ -1319,6 +1319,11 @@ struct ImportWizard {
     target_table: Option<String>,
     /// The database's table names at load time, so a typed target can auto-toggle "create".
     existing_tables: Vec<String>,
+    /// The destination engine whose types a newly created import table uses.
+    engine: dbear_import::TargetEngine,
+    /// Bumped whenever the file or a target changes so late async reads from the previous state
+    /// are discarded instead of overwriting the new sheets.
+    load_token: u64,
     /// Loaded source/destination data per sheet, keyed by sheet name.
     fields: BTreeMap<String, ImportSheetFields>,
     /// The sheet whose mapping P3 shows, as an index into `sheets`.

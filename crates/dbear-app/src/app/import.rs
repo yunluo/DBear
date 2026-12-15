@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use chrono::NaiveDateTime;
 use dbear_core::{ColumnDef, RowInsert, TableSchema};
-use dbear_import::{SheetData, infer_columns};
+use dbear_import::{SheetData, TargetEngine, infer_columns_for};
 use dtparse::Parser;
 
 use super::export::{
@@ -65,6 +65,8 @@ impl AppView {
             loading_sheets: false,
             target_table,
             existing_tables: Vec::new(),
+            engine: self.import_target_engine(connection_index),
+            load_token: 0,
             fields: BTreeMap::new(),
             mapping_sheet: 0,
             sheet_combo: None,
@@ -86,6 +88,29 @@ impl AppView {
         });
         self.open_import_window(cx);
         cx.notify();
+    }
+
+    /// The destination engine used to pick DDL types for tables the Import Wizard creates. The
+    /// driver id distinguishes Access (whose ODBC dialect is generic), and for a plain ODBC
+    /// connection the detected/hinted dialect fills in the engine where known.
+    fn import_target_engine(&self, connection_index: usize) -> TargetEngine {
+        let driver = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.driver.as_str().to_string())
+            .unwrap_or_default();
+        let by_id = TargetEngine::from_driver(&driver);
+        if by_id != TargetEngine::Generic {
+            return by_id;
+        }
+        match self.driver_dialect(connection_index) {
+            dbear_core::DriverDialect::Mysql => TargetEngine::MySql,
+            dbear_core::DriverDialect::Postgres => TargetEngine::Postgres,
+            dbear_core::DriverDialect::Sqlite => TargetEngine::Sqlite,
+            dbear_core::DriverDialect::SqlServer => TargetEngine::SqlServer,
+            dbear_core::DriverDialect::Oracle => TargetEngine::Oracle,
+            dbear_core::DriverDialect::Generic => TargetEngine::Generic,
+        }
     }
 
     /// Open the OS window hosting the import wizard (mirrors the Export Wizard window).
@@ -174,11 +199,13 @@ impl AppView {
         // applies; clear it and let the user pick a file of the new kind.
         if let Some(wizard) = self.import_wizard.as_mut() {
             wizard.format = format;
+            wizard.load_token = wizard.load_token.wrapping_add(1);
             wizard.file.clear();
             wizard.sheets.clear();
             wizard.fields.clear();
             wizard.mapping_rows.clear();
             wizard.sheet_combo = None;
+            wizard.loading_sheets = false;
             wizard.error = None;
         }
         if let Some(input) = input {
@@ -388,6 +415,27 @@ impl AppView {
         .detach();
     }
 
+    /// The source-file field was edited. Sheets loaded from the previous path no longer describe
+    /// it, so clear them (下一步 then reads the typed path); any in-flight read from the old path
+    /// is discarded via the bumped load token.
+    fn import_file_edited(&mut self, text: &str, cx: &mut Context<'_, Self>) {
+        let Some(wizard) = self.import_wizard.as_mut() else {
+            return;
+        };
+        if wizard.file == text {
+            return;
+        }
+        wizard.file = text.to_string();
+        wizard.load_token = wizard.load_token.wrapping_add(1);
+        wizard.sheets.clear();
+        wizard.fields.clear();
+        wizard.mapping_rows.clear();
+        wizard.sheet_combo = None;
+        wizard.loading_sheets = false;
+        wizard.error = None;
+        cx.notify();
+    }
+
     /// Read the chosen file's table names and build one plan per table. A worksheet (or a delimited
     /// file) whose name matches an existing table targets it; otherwise the name becomes a new
     /// table and "create table" is ticked.
@@ -400,11 +448,14 @@ impl AppView {
             self.set_import_error(t!("import.no_file").to_string(), cx);
             return;
         }
-        let kind = wizard.format.source_kind();
+        let format = wizard.format;
+        let kind = format.source_kind();
         let connection_index = wizard.connection_index;
         let database_index = wizard.database_index;
         let existing = self.database_table_names(connection_index, database_index);
-        if let Some(wizard) = self.import_wizard.as_mut() {
+        let token = if let Some(wizard) = self.import_wizard.as_mut() {
+            wizard.load_token = wizard.load_token.wrapping_add(1);
+            let token = wizard.load_token;
             wizard.sheets.clear();
             wizard.fields.clear();
             wizard.mapping_rows.clear();
@@ -412,27 +463,36 @@ impl AppView {
             wizard.existing_tables = existing;
             wizard.error = None;
             wizard.loading_sheets = true;
-        }
+            token
+        } else {
+            return;
+        };
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
-            let job = path.clone();
+            let job = path;
             let result = runtime
                 .spawn_blocking(move || kind.tables(Path::new(&job)))
                 .await;
-            let loaded = match result {
-                Ok(Ok(names)) => names,
+            let result = match result {
+                Ok(Ok(names)) => Ok(names),
                 Ok(Err(error)) => {
-                    let message = t!("import.read_failed", error = error.to_string()).to_string();
-                    let _ = this.update(cx, move |app, cx| app.set_import_error(message, cx));
-                    return;
+                    Err(t!("import.read_failed", error = error.to_string()).to_string())
                 }
-                Err(error) => {
-                    let message = t!("import.read_failed", error = error.to_string()).to_string();
-                    let _ = this.update(cx, move |app, cx| app.set_import_error(message, cx));
-                    return;
-                }
+                Err(error) => Err(t!("import.read_failed", error = error.to_string()).to_string()),
             };
-            let _ = this.update(cx, move |app, cx| app.import_sheets_loaded(loaded, cx));
+            let _ = this.update(cx, move |app, cx| {
+                let current = app
+                    .import_wizard
+                    .as_ref()
+                    .is_some_and(|wizard| wizard.load_token == token && wizard.format == format);
+                if !current {
+                    return;
+                }
+                match result {
+                    Ok(names) => app.import_sheets_loaded(names, cx),
+                    Err(message) => app.set_import_error(message, cx),
+                }
+            });
         })
         .detach();
     }
@@ -461,9 +521,9 @@ impl AppView {
                 // single source table; a multi-table source keeps its own names.
                 None if single_source => match target_table.as_deref() {
                     Some(table) => (table.to_string(), false),
-                    None => (name.clone(), true),
+                    None => (default_target_name(&name), true),
                 },
-                None => (name.clone(), true),
+                None => (default_target_name(&name), true),
             };
             let input = make_import_target_input(theme, target.clone(), sheets.len(), &weak, cx);
             sheets.push(ImportSheetPlan {
@@ -504,7 +564,9 @@ impl AppView {
         if let Some(name) = invalidated
             && let Some(wizard) = self.import_wizard.as_mut()
         {
+            wizard.load_token = wizard.load_token.wrapping_add(1);
             wizard.fields.remove(&name);
+            wizard.mapping_rows.remove(&name);
         }
         self.import_rebuild_mapping(cx);
         cx.notify();
@@ -521,11 +583,23 @@ impl AppView {
     }
 
     fn import_toggle_create(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let mut changed = None;
         if let Some(wizard) = self.import_wizard.as_mut()
             && let Some(sheet) = wizard.sheets.get_mut(index)
         {
             sheet.create = !sheet.create;
+            changed = Some(sheet.name.clone());
         }
+        if let Some(name) = changed
+            && let Some(wizard) = self.import_wizard.as_mut()
+        {
+            // The destination columns differ between creating (source headers) and importing into
+            // an existing table, so reload the field list on the next visit to the mapping page.
+            wizard.load_token = wizard.load_token.wrapping_add(1);
+            wizard.fields.remove(&name);
+            wizard.mapping_rows.remove(&name);
+        }
+        self.import_rebuild_mapping(cx);
         cx.notify();
     }
 
@@ -668,11 +742,12 @@ impl AppView {
     /// Read the sheet data (and, for an existing table, its columns) for every selected sheet that
     /// has not loaded yet.
     fn import_load_fields(&mut self, cx: &mut Context<'_, Self>) {
-        let (connection_index, database, file, kind, pending, pending_names) = {
+        let (connection_index, database, file, kind, token, pending, pending_names) = {
             let Some(wizard) = self.import_wizard.as_ref() else {
                 return;
             };
             let kind = wizard.format.source_kind();
+            let token = wizard.load_token;
             let pending: Vec<(String, String, bool)> = wizard
                 .sheets
                 .iter()
@@ -700,6 +775,7 @@ impl AppView {
                 wizard.database.clone(),
                 wizard.file.clone(),
                 kind,
+                token,
                 pending,
                 names,
             )
@@ -733,6 +809,13 @@ impl AppView {
                     Ok(Err(error)) => {
                         let message = error.to_string();
                         let _ = this.update(cx, move |app, cx| {
+                            if app
+                                .import_wizard
+                                .as_ref()
+                                .is_none_or(|wizard| wizard.load_token != token)
+                            {
+                                return;
+                            }
                             app.import_field_error(sheet.clone(), message, cx)
                         });
                         continue;
@@ -740,6 +823,13 @@ impl AppView {
                     Err(error) => {
                         let message = error.to_string();
                         let _ = this.update(cx, move |app, cx| {
+                            if app
+                                .import_wizard
+                                .as_ref()
+                                .is_none_or(|wizard| wizard.load_token != token)
+                            {
+                                return;
+                            }
                             app.import_field_error(sheet.clone(), message, cx)
                         });
                         continue;
@@ -760,6 +850,13 @@ impl AppView {
                     }
                 };
                 let _ = this.update(cx, move |app, cx| {
+                    if app
+                        .import_wizard
+                        .as_ref()
+                        .is_none_or(|wizard| wizard.load_token != token)
+                    {
+                        return;
+                    }
                     app.import_fields_loaded(sheet, data, columns, cx)
                 });
             }
@@ -789,6 +886,15 @@ impl AppView {
         columns: Result<Option<Vec<dbear_core::ColumnInfo>>, String>,
         cx: &mut Context<'_, Self>,
     ) {
+        if data.headers.is_empty() {
+            self.import_field_error(sheet, t!("import.empty_file").to_string(), cx);
+            return;
+        }
+        let engine = self
+            .import_wizard
+            .as_ref()
+            .map(|wizard| wizard.engine)
+            .unwrap_or_default();
         let fields = match columns {
             Ok(Some(columns)) => {
                 let primary_key = columns
@@ -815,7 +921,7 @@ impl AppView {
                 }
             }
             Ok(None) => {
-                let inferred = infer_columns(&data.headers, &data.rows);
+                let inferred = infer_columns_for(&data.headers, &data.rows, engine);
                 let primary_key = primary_key_from(&data.headers);
                 let source = data.headers.clone();
                 let mapped = data.headers.clone();
@@ -875,6 +981,7 @@ impl AppView {
                         sheet: sheet.name.clone(),
                         target: sheet.target.trim().to_string(),
                         create: sheet.create,
+                        engine: wizard.engine,
                         source: fields.source.clone(),
                         rows: fields.rows.clone(),
                         columns: fields.mapping_columns(),
@@ -1362,9 +1469,11 @@ impl AppView {
                     .py_1()
                     .text_size(px(11.0))
                     .text_color(rgb(theme.text_muted))
+                    .child(div().w(px(14.0)).flex_none())
+                    .child(div().w(px(16.0)).flex_none())
                     .child(
                         div()
-                            .w(px(214.0))
+                            .w(px(180.0))
                             .flex_none()
                             .child(t!("import.source_table").to_string()),
                     )
@@ -1923,6 +2032,8 @@ struct ImportRunSheet {
     sheet: String,
     target: String,
     create: bool,
+    /// The destination engine, used to infer created-table types and format date/time values.
+    engine: TargetEngine,
     source: Vec<String>,
     rows: Vec<Vec<Option<String>>>,
     /// `(source column index, destination column, destination type)`.
@@ -1939,7 +2050,7 @@ impl ImportRunSheet {
             .iter()
             .filter_map(|(index, target, data_type)| {
                 row.get(*index).cloned().map(|value| {
-                    let value = value.map(|value| normalize_value(&value, data_type));
+                    let value = value.map(|value| normalize_value(&value, data_type, self.engine));
                     (target.clone(), value)
                 })
             })
@@ -1951,7 +2062,7 @@ impl ImportRunSheet {
 /// Build the `CREATE TABLE` columns for a sheet the wizard creates: inferred from the data, keeping
 /// only the columns that are actually imported, with the inferred primary key flagged.
 fn create_columns(plan: &ImportRunSheet) -> Vec<ColumnDef> {
-    let mut columns = infer_columns(&plan.source, &plan.rows);
+    let mut columns = infer_columns_for(&plan.source, &plan.rows, plan.engine);
     columns.retain(|column| {
         plan.columns
             .iter()
@@ -1967,29 +2078,46 @@ fn create_columns(plan: &ImportRunSheet) -> Vec<ColumnDef> {
     columns
 }
 
-/// Normalise a text value for a destination column so MySQL accepts it: date/time columns get the
-/// canonical `YYYY-MM-DD[ HH:MM:SS]` form (text sources use many conventions, e.g. `26/6/2025`),
+/// Normalise a text value for a destination column: date/time columns get the canonical form
+/// the engine accepts (text sources use many conventions, e.g. `26/6/2025`; Oracle DATE needs a
+/// time part and TIMESTAMP a fractional part because of how the Oracle driver binds them),
 /// everything else is left untouched. An unparseable value is passed through so the server reports
 /// it rather than the wizard silently dropping data.
-fn normalize_value(value: &str, data_type: &str) -> String {
+fn normalize_value(value: &str, data_type: &str, engine: TargetEngine) -> String {
     let base = data_type
         .split('(')
         .next()
         .unwrap_or(data_type)
         .trim()
         .to_ascii_lowercase();
-    match base.as_str() {
-        "date" => parse_date_value(value)
-            .map(|parsed| parsed.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| value.to_string()),
-        "datetime" | "timestamp" => parse_date_value(value)
-            .map(|parsed| parsed.format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|| value.to_string()),
-        "time" => parse_date_value(value)
-            .map(|parsed| parsed.format("%H:%M:%S").to_string())
-            .unwrap_or_else(|| value.to_string()),
-        _ => value.to_string(),
+    if base == "date" {
+        return parse_date_value(value)
+            .map(|parsed| match engine {
+                // Oracle DATE carries a time component and the driver binds it through
+                // TO_DATE(.., 'YYYY-MM-DD HH24:MI:SS'), so a date-only string would fail.
+                TargetEngine::Oracle => parsed.format("%Y-%m-%d %H:%M:%S").to_string(),
+                _ => parsed.format("%Y-%m-%d").to_string(),
+            })
+            .unwrap_or_else(|| value.to_string());
     }
+    let timestamp = matches!(
+        base.as_str(),
+        "datetime" | "datetime2" | "datetimeoffset" | "smalldatetime" | "timestamp"
+    ) || base.starts_with("timestamp ");
+    if timestamp {
+        return parse_date_value(value)
+            .map(|parsed| match engine {
+                TargetEngine::Oracle => parsed.format("%Y-%m-%d %H:%M:%S.000000").to_string(),
+                _ => parsed.format("%Y-%m-%d %H:%M:%S").to_string(),
+            })
+            .unwrap_or_else(|| value.to_string());
+    }
+    if base == "time" || base.starts_with("time ") {
+        return parse_date_value(value)
+            .map(|parsed| parsed.format("%H:%M:%S").to_string())
+            .unwrap_or_else(|| value.to_string());
+    }
+    value.to_string()
 }
 
 /// Parse a date/time string with `dtparse` (a port of Python's `dateutil`), day-first so
@@ -2042,12 +2170,7 @@ fn make_import_file_input(
     cx.new(move |cx| {
         TextInput::new(theme, initial, TextInputOptions::default(), cx)
             .on_change(Rc::new(move |text, _window, cx| {
-                let _ = change.update(cx, |app, cx| {
-                    if let Some(wizard) = app.import_wizard.as_mut() {
-                        wizard.file = text.to_string();
-                    }
-                    cx.notify();
-                });
+                let _ = change.update(cx, |app, cx| app.import_file_edited(text, cx));
             }))
             .on_submit(Rc::new(move |_window, cx| {
                 let _ = submit.update(cx, |app, cx| app.import_load_file(cx));
@@ -2075,6 +2198,22 @@ fn find_existing<'a>(existing: &'a [String], name: &str) -> Option<&'a str> {
                 .next()
                 .is_some_and(|bare| normalize_key(bare) == key)
     })
+}
+
+/// The default destination table name for a source sheet/file that creates a new table. A dot in
+/// the source name (`report.2024`) would be read by the drivers as a `schema.table` qualifier, so
+/// it becomes an underscore; the target field stays editable.
+fn default_target_name(name: &str) -> String {
+    let sanitized: String = name
+        .trim()
+        .chars()
+        .map(|character| if character == '.' { '_' } else { character })
+        .collect();
+    if sanitized.is_empty() {
+        "import".to_string()
+    } else {
+        sanitized
+    }
 }
 
 /// The new table's primary key: the source column named `id`, if there is one.
@@ -2163,6 +2302,7 @@ mod tests {
             sheet: "s".to_string(),
             target: "t".to_string(),
             create: true,
+            engine: TargetEngine::MySql,
             source: vec!["id".to_string(), "name".to_string()],
             rows: vec![vec![Some("1".to_string()), Some("a".to_string())]],
             columns: vec![
@@ -2183,6 +2323,7 @@ mod tests {
 
     #[test]
     fn normalizes_common_date_formats_to_mysql() {
+        let mysql = TargetEngine::MySql;
         // Day-first numeric (the user's case) and other common shapes.
         for value in [
             "26/6/2025 14:02:23",
@@ -2194,24 +2335,73 @@ mod tests {
             "Jun 26, 2025 14:02:23",
         ] {
             assert_eq!(
-                normalize_value(value, "datetime"),
+                normalize_value(value, "datetime", mysql),
                 "2025-06-26 14:02:23",
                 "for {value:?}"
             );
         }
         // Ambiguous numeric dates read day-first locally.
-        assert_eq!(normalize_value("01/02/2025", "date"), "2025-02-01");
-        assert_eq!(normalize_value("26/6/2025", "date"), "2025-06-26");
+        assert_eq!(normalize_value("01/02/2025", "date", mysql), "2025-02-01");
+        assert_eq!(normalize_value("26/6/2025", "date", mysql), "2025-06-26");
         // A datetime value stored in a DATE column drops the time.
-        assert_eq!(normalize_value("2025-06-26 14:02:23", "date"), "2025-06-26");
-        assert_eq!(normalize_value("14:02:23", "time"), "14:02:23");
+        assert_eq!(
+            normalize_value("2025-06-26 14:02:23", "date", mysql),
+            "2025-06-26"
+        );
+        assert_eq!(normalize_value("14:02:23", "time", mysql), "14:02:23");
         // Non date/time columns and unparseable values are untouched.
-        assert_eq!(normalize_value("26/6/2025", "varchar"), "26/6/2025");
-        assert_eq!(normalize_value("hello", "datetime"), "hello");
+        assert_eq!(normalize_value("26/6/2025", "varchar", mysql), "26/6/2025");
+        assert_eq!(normalize_value("hello", "datetime", mysql), "hello");
         // A `datetime(6)` precision suffix is understood.
         assert_eq!(
-            normalize_value("26/6/2025 14:02:23", "datetime(6)"),
+            normalize_value("26/6/2025 14:02:23", "datetime(6)", mysql),
             "2025-06-26 14:02:23"
         );
+        // PostgreSQL's verbose timestamp/time spellings are recognised.
+        assert_eq!(
+            normalize_value(
+                "26/6/2025 14:02:23",
+                "timestamp without time zone",
+                TargetEngine::Postgres
+            ),
+            "2025-06-26 14:02:23"
+        );
+        assert_eq!(
+            normalize_value(
+                "26/6/2025 14:02:23",
+                "timestamp with time zone",
+                TargetEngine::Postgres
+            ),
+            "2025-06-26 14:02:23"
+        );
+        assert_eq!(
+            normalize_value("14:02:23", "time without time zone", TargetEngine::Postgres),
+            "14:02:23"
+        );
+        // SQL Server's datetime2 is recognised too.
+        assert_eq!(
+            normalize_value("26/6/2025 14:02:23", "datetime2", TargetEngine::SqlServer),
+            "2025-06-26 14:02:23"
+        );
+        // Oracle's driver binds DATE as YYYY-MM-DD HH24:MI:SS and TIMESTAMP with a fraction.
+        assert_eq!(
+            normalize_value("26/6/2025 14:02:23", "DATE", TargetEngine::Oracle),
+            "2025-06-26 14:02:23"
+        );
+        assert_eq!(
+            normalize_value("26/6/2025", "DATE", TargetEngine::Oracle),
+            "2025-06-26 00:00:00"
+        );
+        assert_eq!(
+            normalize_value("26/6/2025 14:02:23", "TIMESTAMP(6)", TargetEngine::Oracle),
+            "2025-06-26 14:02:23.000000"
+        );
+    }
+
+    #[test]
+    fn default_target_names_replace_dots_so_schema_qualifiers_are_not_invented() {
+        assert_eq!(default_target_name("report.2024"), "report_2024");
+        assert_eq!(default_target_name(" Orders 2025 "), "Orders 2025");
+        assert_eq!(default_target_name("   "), "import");
     }
 }
