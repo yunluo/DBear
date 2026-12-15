@@ -156,7 +156,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
-| 数据导出 | 导出向导(整表/当前页):xlsx/csv/sql/txt/json/markdown | 🔶 | JSON/MD `82c212a`;仍缺 HTML/XML |
+| 数据导出 | 导出向导(整表/当前页):xlsx/csv/sql/txt/json/markdown/html/xml | ✅ | JSON/MD `82c212a`;HTML/XML `e536a18`(输出形状对齐 DBeaver 的 HTML/XML exporter) |
 | 数据导入 | 导入向导(可从网格发起;xlsx/csv) | 🔶 | 格式少于 DBeaver |
 | 备份/恢复(mysqldump 等) | Backups 主页签(备份配置/文件,dump/还原) | ✅ | dbear-backup/dump |
 | 任务调度(定时备份) | — | ➖ | 无调度后端 |
@@ -205,9 +205,8 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-1. 导出 HTML/XML 格式
-2. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
-3. ER 图(工作量最大,放最后)
+1. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
+2. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 
