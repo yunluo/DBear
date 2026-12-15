@@ -235,6 +235,17 @@ impl AppView {
                 },
                 cx.listener(|this, _event, _window, cx| this.open_new_query(cx)),
             ))
+            .child(self.main_button(
+                "main-search",
+                "icons/search.svg",
+                t!("search.title").to_string(),
+                MainButtonState {
+                    active: false,
+                    enabled: true,
+                    caret: false,
+                },
+                cx.listener(|this, _event, _window, cx| this.start_metadata_search(cx)),
+            ))
             .child(main_separator(theme));
 
         // The management pages (用户/查询/备份/同步). 对象浏览 lives in the navigator tree —

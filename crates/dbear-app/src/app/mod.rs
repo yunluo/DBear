@@ -17,11 +17,12 @@ use dbear_core::{
     DatabaseEditorSpec, DatabaseEditorTab, DatabaseOptions, DefaultObjectType, DefaultPrivilege,
     DriverCapability, DriverDialect, DriverIconStyle, DriverId, DriverRegistry, Error,
     FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator, LockInfo,
-    ObjectGrant, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset,
-    PrivilegeScope, QueryResult, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, SavedBackup, SavedQuery, SavedTransfer, ServerSecurableGrant, SessionInfo,
-    TableStatus, TlsMode, TunnelAuth, TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit,
-    UserEditSection, UserEditorSpec, UserMapping, ViewEdit,
+    MetadataHit, MetadataHitKind, MetadataSearch, ObjectGrant, ObjectPrivilegeRow, PageRequest,
+    PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult, RoutineDetails,
+    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup, SavedQuery,
+    SavedTransfer, ServerSecurableGrant, SessionInfo, TableStatus, TlsMode, TunnelAuth, TunnelKind,
+    TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec, UserMapping,
+    ViewEdit,
 };
 use dbear_export::ExportFormat;
 use gpui::{
@@ -62,6 +63,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
+use metadata_search::MetadataSearchDialog;
 use ui::{
     ButtonKind, ColumnGrid, ComboBox, ComboOption, DetailColumns, DetailScroll, DetailSort,
     SortKey, TextInput, TextInputOptions, ViewMode, checkbox_box, main_separator, picker_date,
@@ -2450,6 +2452,8 @@ enum DialogKind {
     NewKey,
     /// The Redis 设置 TTL modal.
     KeyTtl,
+    /// The 全局搜索 (metadata search) modal.
+    MetadataSearch,
 }
 
 /// A transient notification queued by a path that has no `Window`, flushed through `Root` on the
@@ -2824,6 +2828,11 @@ pub struct AppView {
     /// The Redis 设置 TTL modal and its TTL field.
     key_ttl_dialog: Option<KeyTtlDialog>,
     key_ttl_input: Option<Entity<TextInput>>,
+    /// The 全局搜索 modal and its fields (search text, connection/database pickers).
+    metadata_search: Option<MetadataSearchDialog>,
+    metadata_search_input: Option<Entity<TextInput>>,
+    metadata_search_connection_combo: Option<Entity<ComboBox>>,
+    metadata_search_database_combo: Option<Entity<ComboBox>>,
     /// The save-query dialog's connection and database pickers.
     save_connection_combo: Option<Entity<ComboBox>>,
     save_database_combo: Option<Entity<ComboBox>>,
@@ -3469,6 +3478,7 @@ mod info_pane;
 mod keymap;
 pub(crate) mod line_edit;
 mod list_ops;
+mod metadata_search;
 mod objects;
 mod options;
 mod plan;
@@ -3960,6 +3970,10 @@ impl AppView {
             new_key_score_input: None,
             key_ttl_dialog: None,
             key_ttl_input: None,
+            metadata_search: None,
+            metadata_search_input: None,
+            metadata_search_connection_combo: None,
+            metadata_search_database_combo: None,
             save_connection_combo: None,
             save_database_combo: None,
             database_cache,

@@ -634,3 +634,120 @@ async fn script_session_uses_the_selected_schema() {
         .expect("drop the schema");
     connection.close().await.unwrap();
 }
+
+/// The 全局搜索 finds a table, its column and a routine by a case-insensitive name part, and
+/// a `%` in the pattern matches literally instead of widening the search.
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (DBEAR_PG_*)"]
+async fn metadata_search_finds_objects_columns_and_routines() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+
+    let schema = "dbear_live_meta";
+    let table = "dbear_meta_orders";
+    let function = "dbear_meta_total";
+    let _ = connection
+        .execute_query(
+            Some(&database),
+            &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        )
+        .await;
+    connection
+        .execute_query(Some(&database), &format!("CREATE SCHEMA {schema}"))
+        .await
+        .expect("create the schema");
+    connection
+        .execute_query(
+            Some(&database),
+            &format!("CREATE TABLE {schema}.{table} (id integer, amount numeric)"),
+        )
+        .await
+        .expect("create the table");
+    connection
+        .execute_query(
+            Some(&database),
+            &format!("COMMENT ON TABLE {schema}.{table} IS 'meta search orders'"),
+        )
+        .await
+        .expect("comment the table");
+    connection
+        .execute_query(
+            Some(&database),
+            &format!(
+                "CREATE FUNCTION {schema}.{function}(p numeric) \
+                 RETURNS numeric LANGUAGE sql AS 'SELECT p * 2'"
+            ),
+        )
+        .await
+        .expect("create the function");
+
+    use dbear_core::{MetadataHitKind, MetadataSearch};
+
+    let kinds = MetadataSearch {
+        tables: true,
+        views: true,
+        columns: true,
+        routines: true,
+    };
+    let hits = connection
+        .search_metadata(Some(&database), "DBEAR_META", kinds, 50)
+        .await
+        .expect("search");
+
+    let table_hit = hits
+        .iter()
+        .find(|hit| hit.kind == MetadataHitKind::Table && hit.name == table)
+        .expect("the table is found case-insensitively");
+    assert_eq!(table_hit.schema.as_deref(), Some(schema));
+    assert_eq!(table_hit.database, database);
+    assert_eq!(table_hit.comment.as_deref(), Some("meta search orders"));
+    assert!(
+        hits.iter()
+            .any(|hit| hit.kind == MetadataHitKind::Routine && hit.name == function)
+    );
+
+    // Column hits match column names and carry their container table.
+    let columns = connection
+        .search_metadata(Some(&database), "AMOUNT", kinds, 50)
+        .await
+        .expect("column search");
+    assert!(columns.iter().any(|hit| hit.kind == MetadataHitKind::Column
+        && hit.name == "amount"
+        && hit.container.as_deref() == Some(table)
+        && hit.schema.as_deref() == Some(schema)));
+
+    // A `%` in the search text is a literal character, not a wildcard.
+    let none = connection
+        .search_metadata(Some(&database), "%ORD", kinds, 50)
+        .await
+        .expect("literal percent search");
+    assert!(
+        !none.iter().any(|hit| hit.name == table),
+        "a % must not act as a wildcard"
+    );
+
+    // Tables only, capped at one hit.
+    let only_tables = MetadataSearch {
+        tables: true,
+        ..Default::default()
+    };
+    let limited = connection
+        .search_metadata(Some(&database), "dbear_meta", only_tables, 1)
+        .await
+        .expect("limited search");
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].kind, MetadataHitKind::Table);
+
+    connection
+        .execute_query(Some(&database), &format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .expect("drop the schema");
+    connection.close().await.unwrap();
+}
