@@ -105,7 +105,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 编辑器内查找/替换 | Ctrl+F 查找 / Ctrl+H 替换 / Esc 关闭(gpui-kit 内置) | ✅ | 无头回归测试验证(`1e5d527`) |
 | 事务模式(自动/手动提交) | 查询页签工具栏 自动提交/手动提交 开关;手动模式语句跑在同一钉住会话的事务里(方言 `BEGIN`,Oracle 隐式),工具栏 提交/回滚 + 「事务进行中」指示;关页签/断开连接自动回滚,事务中禁切连接/库/模式 (`661eb6b`) | ✅ | PG/MySQL/SQLite/Oracle;SQLServer/Redis/Access/ODBC 不提供;网格编辑仍走暂存-保存(不进事务) |
 | SQL 模板/自动替换 | — | ⏳ | — |
-| 参数绑定(:var) | 执行前「绑定参数」对话框:`:name` 按方言绑定为字符串字面量(MySQL 额外转义反斜杠),`${name}` 原样替换;值按页签记忆预填,参数在编辑器/信息日志着色;字符串/注释/dollar 引文/`::` 转换/数字时钟内不误识别,组查询同样生效 (`eb480ab`) | ✅ | |
+| 参数绑定(:var) | 执行前「绑定参数」对话框:`:name` 按方言绑定为字符串字面量(MySQL 转义反斜杠,PostgreSQL 用 `E'...'`),`${name}` 原样替换;值按页签记忆预填,参数在编辑器/信息日志着色;仅 SQL 页签生效(Redis/文档命令不扫描);字符串/注释/dollar 引文/`::` 转换/数字时钟/数组切片 `arr[:2]`/PG `E'...'` 转义串内不误识别;组查询按目标方言分别绑定 (`eb480ab`, `d95b379`) | ✅ | |
 
 ## 5. 对象信息与 DDL
 
@@ -156,7 +156,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
-| 数据导出 | 导出向导(整表/当前页):xlsx/csv/sql/txt/json/markdown/html/xml;表格网格导出携带当前筛选/排序(「全部筛选记录」分页导出,当前页快照保持所见即所得) | ✅ | JSON/MD `82c212a`;HTML/XML `e536a18`(输出形状对齐 DBeaver 的 HTML/XML exporter);筛选导出 `7815bc5` |
+| 数据导出 | 导出向导(整表/当前页):xlsx/csv/sql/txt/json/markdown/html/xml;表格网格导出携带当前筛选/排序(「全部筛选记录」分页导出,主键作并列 tiebreaker,当前页快照保持所见即所得;无效筛选节点按驱动规则剪枝) | ✅ | JSON/MD `82c212a`;HTML/XML `e536a18`(输出形状对齐 DBeaver 的 HTML/XML exporter);筛选导出 `7815bc5`,评审修正 `d95b379` |
 | 数据导入 | 导入向导(可从网格发起;xlsx/csv) | 🔶 | 格式少于 DBeaver |
 | 备份/恢复(mysqldump 等) | Backups 主页签(备份配置/文件,dump/还原) | ✅ | dbear-backup/dump |
 | 任务调度(定时备份) | — | ➖ | 无调度后端 |
