@@ -49,15 +49,19 @@ pub enum ExportFormat {
     Csv,
     Sql,
     Txt,
+    Json,
+    Markdown,
 }
 
 impl ExportFormat {
     /// Every format, in the order P1 presents them.
-    pub const ALL: [ExportFormat; 4] = [
+    pub const ALL: [ExportFormat; 6] = [
         ExportFormat::Xlsx,
         ExportFormat::Csv,
         ExportFormat::Sql,
         ExportFormat::Txt,
+        ExportFormat::Json,
+        ExportFormat::Markdown,
     ];
 
     /// The file extension, without the dot.
@@ -67,6 +71,8 @@ impl ExportFormat {
             ExportFormat::Csv => "csv",
             ExportFormat::Sql => "sql",
             ExportFormat::Txt => "txt",
+            ExportFormat::Json => "json",
+            ExportFormat::Markdown => "md",
         }
     }
 
@@ -77,6 +83,8 @@ impl ExportFormat {
             ExportFormat::Csv => "export.format.csv",
             ExportFormat::Sql => "export.format.sql",
             ExportFormat::Txt => "export.format.txt",
+            ExportFormat::Json => "export.format.json",
+            ExportFormat::Markdown => "export.format.markdown",
         }
     }
 }
@@ -343,6 +351,8 @@ enum Inner {
     Csv(TextSink),
     Txt(TextSink),
     Sql(SqlSink),
+    Json(JsonSink),
+    Markdown(MarkdownSink),
 }
 
 impl TableWriter {
@@ -393,6 +403,10 @@ impl TableWriter {
                 options.include_header,
                 dialect,
             )?),
+            // JSON objects carry the column names whatever the checkbox says; a Markdown table
+            // has no headerless form, so both formats accept the shared option but keep a header.
+            ExportFormat::Json => Inner::Json(JsonSink::create(path, columns)?),
+            ExportFormat::Markdown => Inner::Markdown(MarkdownSink::create(path, columns)?),
         };
         Ok(Self { inner })
     }
@@ -404,6 +418,8 @@ impl TableWriter {
             Inner::Csv(sink) => sink.write_rows(rows),
             Inner::Txt(sink) => sink.write_rows(rows),
             Inner::Sql(sink) => sink.write_rows(rows),
+            Inner::Json(sink) => sink.write_rows(rows),
+            Inner::Markdown(sink) => sink.write_rows(rows),
         }
     }
 
@@ -414,6 +430,8 @@ impl TableWriter {
             Inner::Csv(sink) => sink.finish(),
             Inner::Txt(sink) => sink.finish(),
             Inner::Sql(sink) => sink.finish(),
+            Inner::Json(sink) => sink.finish(),
+            Inner::Markdown(sink) => sink.finish(),
         }
     }
 }
@@ -919,6 +937,141 @@ fn text_cell(value: &CellValue) -> String {
     }
 }
 
+/// Write a JSON array of objects, streaming one item per row: `[` on create, one compact object
+/// per row (the column names are the keys, `NULL` is `null`), `]` on finish. No dependency: the
+/// escaping is the four required sequences plus the C0 controls.
+struct JsonSink {
+    out: BufWriter<File>,
+    columns: Vec<String>,
+    first: bool,
+}
+
+impl JsonSink {
+    fn create(path: &Path, columns: &[String]) -> Result<Self> {
+        let mut sink = Self {
+            out: file_writer(path)?,
+            columns: columns.to_vec(),
+            first: true,
+        };
+        write!(sink.out, "[")?;
+        Ok(sink)
+    }
+
+    fn write_rows(&mut self, rows: &[Vec<CellValue>]) -> Result<()> {
+        for row in rows {
+            if self.first {
+                self.first = false;
+            } else {
+                write!(self.out, ",")?;
+            }
+            write!(self.out, "\n  {{")?;
+            for (index, cell) in row.iter().enumerate() {
+                let Some(column) = self.columns.get(index) else {
+                    continue;
+                };
+                if index > 0 {
+                    write!(self.out, ", ")?;
+                }
+                write!(self.out, "{}: {}", json_string(column), json_value(cell))?;
+            }
+            write!(self.out, "}}")?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        writeln!(self.out, "\n]")?;
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
+/// A JSON string literal: the two required escapes, the three shorthand control escapes, and
+/// every other C0 control as `\u00XX`.
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            control if (control as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", control as u32))
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// One cell as a JSON value: `NULL`/non-finite floats are `null`, numbers stay numbers, bytes
+/// keep the same uppercase-hex form the CSV/TXT sinks use.
+fn json_value(value: &CellValue) -> String {
+    match value {
+        CellValue::Null => "null".to_string(),
+        CellValue::Bool(flag) => flag.to_string(),
+        CellValue::Int(number) => number.to_string(),
+        CellValue::Uint(number) => number.to_string(),
+        CellValue::Float(number) if number.is_finite() => number.to_string(),
+        CellValue::Float(_) => "null".to_string(),
+        CellValue::Text(text) => json_string(text),
+        other => json_string(&other.as_display()),
+    }
+}
+
+/// Write a Markdown table. The header is structural — Markdown has no headerless table — so the
+/// column names always come, whatever the shared include-header option says.
+struct MarkdownSink {
+    out: BufWriter<File>,
+}
+
+impl MarkdownSink {
+    fn create(path: &Path, columns: &[String]) -> Result<Self> {
+        let mut sink = Self {
+            out: file_writer(path)?,
+        };
+        let header = columns
+            .iter()
+            .map(|column| md_cell(column))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        writeln!(sink.out, "| {header} |")?;
+        let rule = std::iter::repeat("---")
+            .take(columns.len())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        writeln!(sink.out, "| {rule} |")?;
+        Ok(sink)
+    }
+
+    fn write_rows(&mut self, rows: &[Vec<CellValue>]) -> Result<()> {
+        for row in rows {
+            let cells = row
+                .iter()
+                .map(|cell| md_cell(&text_cell(cell)))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            writeln!(self.out, "| {cells} |")?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
+/// Escape one cell of a Markdown table: a raw `|` would split the row and a line break would end
+/// it, so pipes are escaped and line breaks become spaces.
+fn md_cell(value: &str) -> String {
+    value.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
 /// Write an engine-flavoured SQL script: a table comment, then batched multi-row `INSERT`s.
 struct SqlSink {
     out: BufWriter<File>,
@@ -1085,6 +1238,45 @@ mod tests {
         writer.finish().unwrap();
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         (path, text)
+    }
+
+    #[test]
+    fn json_is_an_array_of_objects_with_escapes() {
+        let (path, text) = write(ExportFormat::Json, ExportOptions::default());
+        assert_eq!(
+            text,
+            "[\n  {\"id\": 1, \"name\": \"a,b\"},\n  {\"id\": null, \"name\": \"say \\\"hi\\\"\"}\n]\n"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn json_renders_non_finite_floats_as_null() {
+        assert_eq!(json_value(&CellValue::Float(f64::NAN)), "null");
+        assert_eq!(json_value(&CellValue::Bool(true)), "true");
+        assert_eq!(json_value(&CellValue::Uint(7)), "7");
+    }
+
+    #[test]
+    fn markdown_is_a_pipe_table_with_the_header_always_present() {
+        let (path, text) = write(
+            ExportFormat::Markdown,
+            ExportOptions {
+                include_header: false,
+                ..Default::default()
+            },
+        );
+        // The header survives the shared option: a Markdown table has no headerless form.
+        assert_eq!(
+            text,
+            "| id | name |\n| --- | --- |\n| 1 | a,b |\n|  | say \"hi\" |\n"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn markdown_cells_escape_pipes_and_breaks() {
+        assert_eq!(md_cell("a|b\nc"), "a\\|b c");
     }
 
     #[test]
