@@ -231,6 +231,7 @@ impl SqlEditor {
 
     /// The editor's text right now (the selection offsets index into exactly this).
     /// Whether the inner editor's search panel is open (Ctrl+F / Ctrl+H, gpui-kit built-in).
+    #[cfg(test)]
     pub(crate) fn search_open(&self, cx: &App) -> bool {
         self.state
             .as_ref()
@@ -238,6 +239,7 @@ impl SqlEditor {
     }
 
     /// Whether the open search panel is in replace mode (Ctrl+H).
+    #[cfg(test)]
     pub(crate) fn search_replace_mode(&self, cx: &App) -> bool {
         self.state
             .as_ref()
