@@ -1829,6 +1829,13 @@ struct DatabaseRemarkDialog {
     remark: String,
 }
 
+/// The "Set Remark" dialog for one connection row in the connection tree.
+struct ConnectionRemarkDialog {
+    connection_id: String,
+    connection_name: String,
+    remark: String,
+}
+
 /// The Tables/Views object browser for one database. Owns its own list state and renders the
 /// list body independently of `AppView`; the surrounding toolbar/search stays on `AppView`.
 struct ObjectPane {
@@ -2426,6 +2433,7 @@ enum TableOperation {
 enum DialogKind {
     DbDialog,
     DatabaseRemark,
+    ConnectionRemark,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2924,6 +2932,12 @@ pub struct AppView {
     db_remark_dialog: Option<DatabaseRemarkDialog>,
     /// Focus and select the remark field on the next frame, once its inner state exists.
     db_remark_focus_pending: bool,
+    /// The remark field inside the connection's "Set Remark" dialog.
+    conn_remark_input: Option<Entity<TextInput>>,
+    /// The pending connection "Set Remark" dialog; `None` when it is closed.
+    conn_remark_dialog: Option<ConnectionRemarkDialog>,
+    /// Focus and select the connection remark field on the next frame.
+    conn_remark_focus_pending: bool,
     db_sql_focus: FocusHandle,
     db_sql_layout: RefCell<TextLayout>,
     db_sql_text: RefCell<String>,
@@ -3203,6 +3217,9 @@ pub struct AppView {
     /// Per-database user remarks shown beside the database name in the connection tree, keyed by
     /// profile id and then database name.
     database_remarks: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per-connection user remarks shown beside the connection name in the connection tree,
+    /// keyed by profile id.
+    connection_remarks: BTreeMap<String, String>,
     /// The group whose in-place rename editor is open, if any.
     group_rename: Option<GroupRenameEdit>,
     group_rename_focus_pending: bool,
@@ -3565,7 +3582,11 @@ fn language_from_system_locale(locale: Option<&str>) -> LanguageSetting {
     let Some(locale) = locale else {
         return LanguageSetting::En;
     };
-    if locale.to_ascii_lowercase().replace('_', "-").starts_with("zh") {
+    if locale
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .starts_with("zh")
+    {
         return LanguageSetting::ZhCn;
     }
     LanguageSetting::En
@@ -4000,6 +4021,9 @@ impl AppView {
             db_remark_input: None,
             db_remark_dialog: None,
             db_remark_focus_pending: false,
+            conn_remark_input: None,
+            conn_remark_dialog: None,
+            conn_remark_focus_pending: false,
             db_sql_focus: cx.focus_handle(),
             db_sql_layout: RefCell::new(TextLayout::default()),
             db_sql_text: RefCell::new(String::new()),
@@ -4224,6 +4248,7 @@ impl AppView {
             tree_layout,
             connection_colors: settings.connection_colors.clone(),
             database_remarks: settings.database_remarks.clone(),
+            connection_remarks: settings.connection_remarks.clone(),
             group_rename: None,
             group_rename_focus_pending: false,
             pending_group: None,
@@ -4719,7 +4744,7 @@ impl AppView {
         remark: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        let normalized = normalize_database_remark(remark);
+        let normalized = normalize_remark(remark);
         let changed = if normalized.is_empty() {
             let removed = self
                 .database_remarks
@@ -4746,6 +4771,41 @@ impl AppView {
                 entry.insert(database.to_string(), normalized);
                 true
             }
+        };
+        if changed {
+            self.persist_settings();
+            cx.notify();
+        }
+    }
+
+    /// The user remark configured for a connection, if any.
+    pub(super) fn connection_remark(&self, connection_id: &str) -> Option<&str> {
+        self.connection_remarks
+            .get(connection_id)
+            .map(String::as_str)
+    }
+
+    /// Save (or clear when blank) a connection's remark and persist settings.
+    pub(super) fn set_connection_remark(
+        &mut self,
+        connection_id: &str,
+        remark: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let normalized = normalize_remark(remark);
+        let changed = if normalized.is_empty() {
+            self.connection_remarks.remove(connection_id).is_some()
+        } else if self
+            .connection_remarks
+            .get(connection_id)
+            .map(String::as_str)
+            == Some(normalized.as_str())
+        {
+            false
+        } else {
+            self.connection_remarks
+                .insert(connection_id.to_string(), normalized);
+            true
         };
         if changed {
             self.persist_settings();
@@ -4801,6 +4861,7 @@ impl AppView {
             groups: self.tree_layout.clone(),
             connection_colors: self.connection_colors.clone(),
             database_remarks: self.database_remarks.clone(),
+            connection_remarks: self.connection_remarks.clone(),
             grid_field_layouts: self.grid_field_layouts.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
@@ -5277,6 +5338,7 @@ impl AppView {
         // invalidate the cached tree even when nothing else about the connection changed.
         self.connection_colors.hash(&mut hasher);
         self.database_remarks.hash(&mut hasher);
+        self.connection_remarks.hash(&mut hasher);
         self.group_rename
             .as_ref()
             .map(|edit| edit.id)
@@ -6132,6 +6194,18 @@ impl Render for AppView {
             }
         }
 
+        if self.conn_remark_focus_pending {
+            self.conn_remark_focus_pending = false;
+            if let Some(input) = self.conn_remark_input.clone() {
+                cx.on_next_frame(window, move |_this, window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.focus_state(window, cx);
+                        input.select_all(cx);
+                    });
+                });
+            }
+        }
+
         // When the shown tab changed (click, Ctrl+Tab, a close): give the newly shown pane the
         // keyboard focus, and clear the object search unless the user keeps it.
         let shown = self.current_tab(cx);
@@ -6665,8 +6739,8 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
     None
 }
 
-/// Collapse runs of whitespace in a database remark into single spaces so tree labels stay single-line.
-fn normalize_database_remark(raw: &str) -> String {
+/// Collapse runs of whitespace in a remark into single spaces so tree labels stay single-line.
+fn normalize_remark(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -6854,10 +6928,7 @@ mod tests {
 
     #[test]
     fn normalize_database_remark_collapses_whitespace_and_trims() {
-        assert_eq!(normalize_database_remark("   "), "");
-        assert_eq!(
-            normalize_database_remark("  国际版 \n  主库\t "),
-            "国际版 主库"
-        );
+        assert_eq!(normalize_remark("   "), "");
+        assert_eq!(normalize_remark("  国际版 \n  主库\t "), "国际版 主库");
     }
 }

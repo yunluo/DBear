@@ -209,6 +209,14 @@ impl AppView {
                             this.open_copy_form(index, window, cx);
                         }),
                     ))
+                    .child(self.context_item(
+                        "ctx-remark",
+                        t!("connection.set_remark").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_connection_remark(index, cx);
+                        }),
+                    ))
                     .child(self.color_submenu_item(index, window, cx))
                     .child(PopupMenuItem::separator())
                     .child(self.manage_group_submenu_item(index, window, cx));
@@ -1953,7 +1961,10 @@ impl AppView {
                 }
             }
             ContextTarget::ResourceNode { id } => {
-                use super::resources::{ResourceDeleteTarget, ResourceMoveSource, ResourceRenameTarget, ResourceRootKind};
+                use super::resources::{
+                    ResourceDeleteTarget, ResourceMoveSource, ResourceRenameTarget,
+                    ResourceRootKind,
+                };
 
                 let id = *id;
                 let kind = self.node_root(id);
@@ -2039,7 +2050,9 @@ impl AppView {
                 }
             }
             ContextTarget::ResourceScript { path } => {
-                use super::resources::{ResourceDeleteTarget, ResourceMoveSource, ResourceRenameTarget};
+                use super::resources::{
+                    ResourceDeleteTarget, ResourceMoveSource, ResourceRenameTarget,
+                };
 
                 let path = path.clone();
                 let is_dir = self.config.scripts_dir().join(&path).is_dir();
@@ -2052,7 +2065,11 @@ impl AppView {
                             t!("resources.new_folder").to_string(),
                             cx.listener(move |this, _event, window, cx| {
                                 this.context_menu = None;
-                                this.begin_scripts_folder_create(Some(folder_parent.clone()), window, cx);
+                                this.begin_scripts_folder_create(
+                                    Some(folder_parent.clone()),
+                                    window,
+                                    cx,
+                                );
                             }),
                         ))
                         .child(self.context_item(
@@ -2060,7 +2077,11 @@ impl AppView {
                             t!("resources.new_script").to_string(),
                             cx.listener(move |this, _event, window, cx| {
                                 this.context_menu = None;
-                                this.begin_resource_script_create(Some(script_parent.clone()), window, cx);
+                                this.begin_resource_script_create(
+                                    Some(script_parent.clone()),
+                                    window,
+                                    cx,
+                                );
                             }),
                         ))
                         .child(PopupMenuItem::separator());

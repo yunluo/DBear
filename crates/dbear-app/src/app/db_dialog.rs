@@ -265,6 +265,105 @@ impl AppView {
         });
     }
 
+    /// Opens the "Set Remark" dialog for one connection row in the connection tree.
+    pub(super) fn open_connection_remark_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let title = app.update(cx, |app, _| {
+                let name = app
+                    .conn_remark_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.connection_name.as_str())
+                    .unwrap_or_default();
+                t!("connection.remark_title", name = name).to_string()
+            });
+            let theme = app.read(cx).theme;
+            let on_close = app.downgrade();
+            let footer_cancel = app.downgrade();
+            let footer_ok = app.downgrade();
+            let content_app = app.clone();
+            let ok_app = app.downgrade();
+            let cancel_app = app.downgrade();
+            dialog
+                .entrance(super::dialogs::DIALOG_ENTRANCE)
+                .title(title)
+                .centered()
+                .content(move |content, _window, cx| {
+                    let body = content_app.update(cx, |app, _cx| {
+                        if app.conn_remark_dialog.is_none() {
+                            return div().into_any_element();
+                        }
+                        let field = match app.conn_remark_input.as_ref() {
+                            Some(input) => div().h(px(24.0)).w_full().child(input.clone()),
+                            None => div().w_full(),
+                        };
+                        let theme = app.theme;
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(field)
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(t!("connection.remark_hint").to_string()),
+                            )
+                            .into_any_element()
+                    });
+                    content.child(body)
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "conn-remark-cancel",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ =
+                                    footer_cancel.update(cx, |app, cx| app.conn_remark_cancel(cx));
+                            },
+                        ))
+                        .child(ui::button(
+                            "conn-remark-ok",
+                            t!("form.ok").to_string(),
+                            ButtonKind::Default,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = footer_ok.update(cx, |app, cx| app.conn_remark_submit(cx));
+                            },
+                        )),
+                )
+                .button_props(
+                    gpui_kit::component::dialog::DialogButtonProps::default()
+                        .ok_text(t!("form.ok").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = ok_app.update(cx, |app, cx| app.conn_remark_submit(cx));
+                            false
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = cancel_app.update(cx, |app, cx| app.conn_remark_cancel(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.conn_remark_cancel(cx));
+                })
+        });
+    }
+
     pub(super) fn db_cancel(&mut self, cx: &mut Context<'_, Self>) {
         self.db_dialog = None;
         self.db_name_input = None;

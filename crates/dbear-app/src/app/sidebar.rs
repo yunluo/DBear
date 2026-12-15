@@ -43,6 +43,8 @@ struct TreeConnection {
     /// The connection's environment colour, tinting this connection's whole subtree (参考 Navicat).
     color: Option<ConnectionColor>,
     databases: Loadable<Vec<TreeDatabase>>,
+    /// The connection's user remark, shown muted after its name (参考数据库备注).
+    remark: Option<String>,
     /// Saved queries belonging to this connection, across all its databases.
     saved_queries: Vec<TreeSavedQuery>,
     /// Backup files and saved backup configurations belonging to this connection.
@@ -440,6 +442,7 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
             };
             let key_value = app.driver_supports(index, DriverCapability::KeyValue);
             let name = node.profile.name.clone();
+            let remark = app.connection_remark(&node.profile.id);
             let group_path = group_paths.get(&node.profile.id).map(String::as_str);
             // Whether the group holding this connection matched on its own name/path. The group row
             // then lists this connection as a child; it must not also expand into every database.
@@ -450,6 +453,7 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
             // stay as the match's direct children.
             let connection_matches = search.is_some_and(|query| {
                 tree_search_matches(query, &name)
+                    || remark.is_some_and(|text| tree_search_matches(query, text))
                     || (!group_matched
                         && qualified_connection_matches(query, &name, group_path))
             });
@@ -519,6 +523,7 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 },
                 color: app.connection_color(index),
                 databases,
+                remark: remark.map(str::to_string),
                 saved_queries: app
                     .query_files
                     .iter()
@@ -1688,10 +1693,34 @@ impl TreePane {
             ))
             .child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
                     .flex_1()
+                    .min_w(px(0.0))
                     .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(connection.name.clone()),
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(connection.name.clone()),
+                    )
+                    .when_some(connection.remark.as_ref(), |label, remark| {
+                        label.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_color(rgb(if selected {
+                                    theme.tree_active_text
+                                } else {
+                                    theme.text_muted
+                                }))
+                                .when(selected, |el| el.opacity(0.8))
+                                .child(format!("({remark})")),
+                        )
+                    }),
             )
             .when(matches!(connection.status, TreeStatus::Connecting), |row| {
                 row.child(
@@ -1720,6 +1749,9 @@ impl TreePane {
                     ))
                 },
             )
+            .when_some(connection.remark.clone(), |row, remark| {
+                row.tooltip(ui::text_tooltip(format!("{} ({remark})", connection.name)))
+            })
             // Keep the environment colour readable on the selected row as a thin left strip.
             .when_some(node_accent, |row, color| {
                 row.child(

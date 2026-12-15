@@ -1254,7 +1254,14 @@ impl AppView {
             .unwrap_or_default()
             .to_string();
         let weak = cx.weak_entity();
-        self.db_remark_input = Some(make_db_remark_input(self.theme, initial.clone(), &weak, cx));
+        self.db_remark_input = Some(make_db_remark_input(
+            self.theme,
+            initial.clone(),
+            &weak,
+            t!("database.remark_placeholder").to_string(),
+            false,
+            cx,
+        ));
         self.db_remark_dialog = Some(DatabaseRemarkDialog {
             connection_id,
             database_name,
@@ -1274,6 +1281,63 @@ impl AppView {
         self.db_remark_dialog = None;
         self.db_remark_input = None;
         self.db_remark_focus_pending = false;
+        cx.notify();
+    }
+
+    /// Open the "Set Remark" dialog for a connection row in the connection tree.
+    pub(super) fn open_connection_remark(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let Some(node) = self.connections.get(index) else {
+            return;
+        };
+        let connection_id = node.profile.id.clone();
+        let connection_name = node.profile.name.clone();
+        let initial = self
+            .connection_remark(&connection_id)
+            .unwrap_or_default()
+            .to_string();
+        let weak = cx.weak_entity();
+        self.conn_remark_input = Some(make_db_remark_input(
+            self.theme,
+            initial.clone(),
+            &weak,
+            t!("database.remark_placeholder").to_string(),
+            true,
+            cx,
+        ));
+        self.conn_remark_dialog = Some(ConnectionRemarkDialog {
+            connection_id,
+            connection_name,
+            remark: initial,
+        });
+        self.conn_remark_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(super) fn conn_remark_changed(&mut self, value: &str, _cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.conn_remark_dialog.as_mut() {
+            dialog.remark = value.to_string();
+        }
+    }
+
+    pub(super) fn conn_remark_cancel(&mut self, cx: &mut Context<'_, Self>) {
+        self.conn_remark_dialog = None;
+        self.conn_remark_input = None;
+        self.conn_remark_focus_pending = false;
+        cx.notify();
+    }
+
+    pub(super) fn conn_remark_submit(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.conn_remark_dialog.take() else {
+            return;
+        };
+        let raw = self
+            .conn_remark_input
+            .as_ref()
+            .and_then(|input| input.read(cx).current_text(cx))
+            .unwrap_or(dialog.remark);
+        self.conn_remark_input = None;
+        self.conn_remark_focus_pending = false;
+        self.set_connection_remark(&dialog.connection_id, &raw, cx);
         cx.notify();
     }
 
@@ -1297,26 +1361,46 @@ fn make_db_remark_input(
     theme: Theme,
     initial: String,
     app: &WeakEntity<AppView>,
+    placeholder: String,
+    connection: bool,
     cx: &mut Context<'_, AppView>,
 ) -> Entity<TextInput> {
     let change = app.clone();
     let submit = app.clone();
     let cancel = app.clone();
     let options = TextInputOptions {
-        placeholder: t!("database.remark_placeholder").to_string().into(),
+        placeholder: placeholder.into(),
         clearable: true,
         ..Default::default()
     };
     cx.new(move |cx| {
         TextInput::new(theme, initial, options, cx)
             .on_change(Rc::new(move |text, _window, cx| {
-                let _ = change.update(cx, |app, cx| app.db_remark_changed(text, cx));
+                let _ = change.update(cx, |app, cx| {
+                    if connection {
+                        app.conn_remark_changed(text, cx)
+                    } else {
+                        app.db_remark_changed(text, cx)
+                    }
+                });
             }))
             .on_submit(Rc::new(move |_window, cx| {
-                let _ = submit.update(cx, |app, cx| app.db_remark_submit(cx));
+                let _ = submit.update(cx, |app, cx| {
+                    if connection {
+                        app.conn_remark_submit(cx)
+                    } else {
+                        app.db_remark_submit(cx)
+                    }
+                });
             }))
             .on_cancel(Rc::new(move |_window, cx| {
-                let _ = cancel.update(cx, |app, cx| app.db_remark_cancel(cx));
+                let _ = cancel.update(cx, |app, cx| {
+                    if connection {
+                        app.conn_remark_cancel(cx)
+                    } else {
+                        app.db_remark_cancel(cx)
+                    }
+                });
             }))
     })
 }
