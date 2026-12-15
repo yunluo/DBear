@@ -1069,10 +1069,52 @@ impl AppView {
         self.execute_query_source(index, plan, original, cx);
     }
 
+    /// Pre-flight the run against the tab connection's SQL safety policy. A match opens the
+    /// prompt and defers the run; otherwise [`Self::execute_query_source_now`] runs it.
+    fn execute_query_source(
+        &mut self,
+        index: usize,
+        plan: bool,
+        original: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection_index) = self.queries.get(index).and_then(|tab| tab.connection_index)
+        else {
+            self.execute_query_source_now(index, plan, original, cx);
+            return;
+        };
+        if self.connection_arc(connection_index).is_none() {
+            // Let the normal path report the not-connected error instead of prompting for SQL
+            // that cannot run anyway.
+            self.execute_query_source_now(index, plan, original, cx);
+            return;
+        }
+        let dialect = self.driver_dialect(connection_index);
+        let mysql = self.query_uses_hash_comments(index);
+        let policy = self.sql_safety_policy(connection_index);
+        if policy.enabled {
+            let statements = self.safety_statements(connection_index, &original, dialect, mysql);
+            let findings = sql_safety::check_statements(&statements, dialect, &policy);
+            if !findings.is_empty() {
+                self.show_sql_safety_prompt(
+                    findings,
+                    PendingSafetyRun::Query {
+                        index,
+                        plan,
+                        original,
+                    },
+                    cx,
+                );
+                return;
+            }
+        }
+        self.execute_query_source_now(index, plan, original, cx);
+    }
+
     /// The second half of a query run: the bound script in, statements out one at a time.
     /// Split off from [`Self::run_query_inner`] so the Bind-parameters dialog can resume a
     /// run once its values are known. Also the 解释执行计划 path (`plan`).
-    fn execute_query_source(
+    pub(super) fn execute_query_source_now(
         &mut self,
         index: usize,
         plan: bool,
@@ -1610,6 +1652,64 @@ impl AppView {
             && !self.driver_supports(connection_index, DriverCapability::Documents)
     }
 
+    /// The SQL safety policy for `connection_index`: the global settings plus the connection's
+    /// override. Redis/document connections never run SQL rules.
+    pub(super) fn sql_safety_policy(&self, connection_index: usize) -> sql_safety::SafetyPolicy {
+        if self.driver_supports(connection_index, DriverCapability::KeyValue)
+            || self.driver_supports(connection_index, DriverCapability::Documents)
+        {
+            return sql_safety::SafetyPolicy::disabled();
+        }
+        let mode = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.settings.sql_safety)
+            .unwrap_or_default();
+        sql_safety::SafetyPolicy::from_settings(self.sql_safety_enabled, &self.sql_safety_rules)
+            .for_connection(mode)
+    }
+
+    /// Show the SQL safety prompt and remember the run it guards.
+    pub(super) fn show_sql_safety_prompt(
+        &mut self,
+        findings: Vec<sql_safety::SafetyFinding>,
+        pending: PendingSafetyRun,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let blocked = findings
+            .iter()
+            .any(|finding| finding.level == dbear_config::SqlSafetyLevel::Block);
+        self.sql_safety_prompt = Some(SqlSafetyPrompt {
+            findings,
+            blocked,
+            pending,
+        });
+        cx.notify();
+    }
+
+    /// The statements a safety pre-check sees for `source` under the connection's splitter, capped
+    /// like the actual run.
+    fn safety_statements(
+        &self,
+        connection_index: usize,
+        source: &str,
+        dialect: DriverDialect,
+        mysql: bool,
+    ) -> Vec<String> {
+        let mut statements = if mysql {
+            safety_split_fallback(source, dialect)
+        } else if let Some(connection) = self.connection_arc(connection_index) {
+            connection.split_statements(&sql_lex::prepare_for_server(source, false))
+        } else {
+            safety_split_fallback(source, dialect)
+        };
+        let limit = self.max_statements_per_run as usize;
+        if limit > 0 && statements.len() > limit {
+            statements.truncate(limit);
+        }
+        statements
+    }
+
     /// A group tab's live target dialects, in display order. `None` when a target is not a SQL
     /// engine (Redis / documents) or the group has no live targets, so parameter scanning stays
     /// off. Resolved live rather than from `batch.targets`, which only refreshes after a run.
@@ -1693,12 +1793,81 @@ impl AppView {
         self.run_group_query_source(index, original, None, cx);
     }
 
+    /// Pre-flight a group run against every live target's effective SQL safety policy; a match
+    /// opens one prompt before any target executes.
+    fn run_group_query_source(
+        &mut self,
+        index: usize,
+        script: String,
+        param_values: Option<BTreeMap<String, String>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self
+            .queries
+            .get(index)
+            .is_some_and(|tab| tab.batch.is_some() && !tab.running)
+        {
+            return;
+        }
+        let Some(group_id) = self
+            .queries
+            .get(index)
+            .and_then(|tab| tab.batch.as_ref().map(|batch| batch.group_id))
+        else {
+            self.run_group_query_source_now(index, script, param_values, cx);
+            return;
+        };
+        let mut findings: Vec<sql_safety::SafetyFinding> = Vec::new();
+        for target in self.resolve_group_targets(group_id) {
+            let Some(connection_index) = target.connection_index else {
+                continue;
+            };
+            let policy = self.sql_safety_policy(connection_index);
+            if !policy.enabled {
+                continue;
+            }
+            let dialect = self.driver_dialect(connection_index);
+            let bound = bind_group_query_script(&script, dialect, param_values.as_ref());
+            let statements = self.safety_statements(
+                connection_index,
+                &bound,
+                dialect,
+                dialect == DriverDialect::Mysql,
+            );
+            for finding in sql_safety::check_statements(&statements, dialect, &policy) {
+                if let Some(existing) = findings.iter_mut().find(|existing| {
+                    existing.rule == finding.rule
+                        && existing.statement_index == finding.statement_index
+                }) {
+                    if finding.level == dbear_config::SqlSafetyLevel::Block {
+                        existing.level = finding.level;
+                    }
+                } else {
+                    findings.push(finding);
+                }
+            }
+        }
+        if !findings.is_empty() {
+            self.show_sql_safety_prompt(
+                findings,
+                PendingSafetyRun::GroupQuery {
+                    index,
+                    script,
+                    param_values,
+                },
+                cx,
+            );
+            return;
+        }
+        self.run_group_query_source_now(index, script, param_values, cx);
+    }
+
     /// The group run itself: `script` on every connection of the tab's tree group, one
     /// result page per connection. Split off from [`Self::run_group_query`] so the
     /// Bind-parameters dialog can resume a run once its values are known. `param_values`
     /// holds the Bind-parameters values: each target binds them with its own dialect, since
     /// a group may mix engines whose literal escaping differs.
-    fn run_group_query_source(
+    pub(super) fn run_group_query_source_now(
         &mut self,
         index: usize,
         script: String,
@@ -3984,6 +4153,53 @@ fn group_query_statements(
             .collect()
     } else {
         connection.split_statements(&sql_lex::prepare_for_server(source, false))
+    }
+}
+
+/// Split a script for the safety pre-check when no open connection scanner is available (a group
+/// target that is not connected yet): MySQL uses the app scanner, SQL Server cuts `GO` batch lines
+/// first, and the other engines use the shared splitter. Connected paths use the driver's own
+/// `split_statements`.
+fn safety_split_fallback(source: &str, dialect: dbear_core::DriverDialect) -> Vec<String> {
+    match dialect {
+        DriverDialect::Mysql => {
+            let prepared = sql_lex::prepare_for_server(source, true);
+            sql_lex::split_script(&prepared, true)
+                .into_iter()
+                .map(|range| prepared[range].trim().to_string())
+                .filter(|statement| sql_lex::has_code(statement, true))
+                .collect()
+        }
+        DriverDialect::SqlServer => {
+            let prepared = sql_lex::prepare_for_server(source, false);
+            let mut statements = Vec::new();
+            let mut batch = String::new();
+            for line in prepared.lines() {
+                let trimmed = line.trim();
+                let upper = trimmed.to_ascii_uppercase();
+                let is_go = upper == "GO"
+                    || upper
+                        .strip_prefix("GO ")
+                        .or_else(|| upper.strip_prefix("GO\t"))
+                        .is_some_and(|rest| {
+                            let rest = rest.split("--").next().unwrap_or("").trim();
+                            rest.is_empty()
+                                || rest.chars().all(|character| character.is_ascii_digit())
+                        });
+                if is_go {
+                    statements.extend(dbear_core::split::split_statements(&batch));
+                    batch.clear();
+                } else {
+                    batch.push_str(line);
+                    batch.push('\n');
+                }
+            }
+            if !batch.trim().is_empty() {
+                statements.extend(dbear_core::split::split_statements(&batch));
+            }
+            statements
+        }
+        _ => dbear_core::split::split_statements(&sql_lex::prepare_for_server(source, false)),
     }
 }
 

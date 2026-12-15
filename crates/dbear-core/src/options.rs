@@ -130,6 +130,37 @@ impl TunnelLayer {
     }
 }
 
+/// Per-connection override for the SQL safety rules configured in Options → 安全.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlSafetyMode {
+    /// Follow the global SQL safety switch and rules.
+    #[default]
+    Inherit,
+    /// Run the SQL safety rules on this connection even when the global switch is off.
+    Enabled,
+    /// Do not run the SQL safety rules on this connection.
+    Disabled,
+}
+
+impl SqlSafetyMode {
+    /// Every mode, in the order the connection form offers them.
+    pub const ALL: [SqlSafetyMode; 3] = [
+        SqlSafetyMode::Inherit,
+        SqlSafetyMode::Enabled,
+        SqlSafetyMode::Disabled,
+    ];
+
+    /// The locale key naming the mode.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            SqlSafetyMode::Inherit => "form.advanced.sql_safety.inherit",
+            SqlSafetyMode::Enabled => "form.advanced.sql_safety.enabled",
+            SqlSafetyMode::Disabled => "form.advanced.sql_safety.disabled",
+        }
+    }
+}
+
 /// Engine-agnostic connection settings edited in the New/Edit Connection window and interpreted by
 /// each driver's `connect`. Everything here is optional; the defaults reproduce the plain
 /// (no TLS, no tunnel, no timeouts) connection.
@@ -155,6 +186,9 @@ pub struct ConnectionOptions {
     /// Open the session read-only (`SET SESSION transaction_read_only = 1`).
     #[serde(default)]
     pub read_only: bool,
+    /// Per-connection SQL safety override (Options → 安全); inherits the global policy by default.
+    #[serde(default)]
+    pub sql_safety: SqlSafetyMode,
     /// The databases to show in the tree; empty means every database.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub visible_databases: Vec<String>,

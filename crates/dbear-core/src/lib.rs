@@ -44,7 +44,9 @@ pub use model::{
     strip_odbc_password,
 };
 pub use model::{query_row_limit, set_query_row_limit};
-pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};
+pub use options::{
+    ConnectionOptions, SqlSafetyMode, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer,
+};
 pub use portable::{LogicalType, map_schema, map_table_name};
 pub use properties::{
     PrivilegeAction, PropertyColumn, PropertyConstraint, PropertyDependency, PropertyForeignKey,

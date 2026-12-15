@@ -2666,6 +2666,90 @@ impl AppView {
                     ),
             );
         }
+        // SQL 安全检查 — every SQL engine; Redis commands are outside the rule set.
+        if form.driver.as_str() != "redis" {
+            let mode = form.settings.sql_safety;
+            page = page.child(
+                div()
+                    .id("form-sql-safety")
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(t!("form.advanced.sql_safety").to_string()),
+                                    )
+                                    .child(small_pill(
+                                        t!("form.advanced.guard").to_string(),
+                                        theme,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(t!("form.advanced.sql_safety_hint").to_string()),
+                            ),
+                    )
+                    .child(div().flex().flex_row().items_center().gap_2().children(
+                        dbear_core::SqlSafetyMode::ALL.into_iter().map(|option| {
+                            let active = mode == option;
+                            let label_key = option.label_key();
+                            div()
+                                .id(SharedString::from(format!("form-sql-safety-{label_key}")))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .h(px(26.0))
+                                .px(px(12.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgb(if active {
+                                    theme.primary
+                                } else {
+                                    theme.border
+                                }))
+                                .when(active, move |style| {
+                                    style.bg(rgb(theme.primary)).text_color(rgb(0xffffff))
+                                })
+                                .when(!active, move |style| {
+                                    style
+                                        .bg(rgb(theme.dialog_face))
+                                        .text_color(rgb(theme.text_muted))
+                                })
+                                .text_size(px(12.0))
+                                .cursor_pointer()
+                                .child(t!(label_key).to_string())
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    if let Some(form) = this.form.as_mut() {
+                                        form.settings.sql_safety = option;
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    )),
+            );
+        }
         // 连接初始化 SQL — engines that run a session-init script on connect.
         if advanced.init_sql {
             page = page.child(form_field(

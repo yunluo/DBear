@@ -230,11 +230,6 @@ impl AppView {
         }
 
         let runtime = self.runtime.clone();
-        let cancel = self
-            .run_sql_dialog
-            .as_ref()
-            .map(|dialog| dialog.cancel.clone())
-            .unwrap_or_default();
 
         cx.spawn(async move |this, cx| {
             let bytes = {
@@ -261,21 +256,127 @@ impl AppView {
 
             let (text, _, had_errors) = encoding.decode(&bytes);
             let statements = connection.split_statements(&text);
-            let total = statements.len();
-            let _ = this.update(cx, |app, cx| {
-                if let Some(dialog) = app.run_sql_dialog.as_mut() {
-                    dialog.total = total;
-                    if had_errors {
-                        dialog.log.push(t!("sqlfile.decode_lossy").to_string());
-                    }
-                    dialog
-                        .log
-                        .push(t!("sqlfile.run_start", count = total).to_string());
-                    dialog.log_scroll.scroll_to_bottom();
-                }
-                cx.notify();
+            let _ = this.update(cx, move |app, cx| {
+                app.run_sql_file_loaded(
+                    connection_index,
+                    database,
+                    schema,
+                    continue_on_error,
+                    had_errors,
+                    statements,
+                    cx,
+                );
             });
+        })
+        .detach();
+    }
 
+    /// After the script file is read, decoded and split: pre-flight it against the connection's
+    /// SQL safety policy; a match opens the prompt and defers execution, otherwise the run starts.
+    #[allow(clippy::too_many_arguments)]
+    fn run_sql_file_loaded(
+        &mut self,
+        connection_index: usize,
+        database: Option<String>,
+        schema: Option<String>,
+        continue_on_error: bool,
+        lossy: bool,
+        statements: Vec<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.run_sql_dialog.is_none() {
+            return;
+        }
+        let dialect = self.driver_dialect(connection_index);
+        let policy = self.sql_safety_policy(connection_index);
+        if policy.enabled {
+            let findings = sql_safety::check_statements(&statements, dialect, &policy);
+            if !findings.is_empty() {
+                if let Some(dialog) = self.run_sql_dialog.as_mut() {
+                    dialog.running = false;
+                    dialog.log.clear();
+                    dialog.total = 0;
+                    dialog.started = None;
+                    dialog.elapsed = None;
+                }
+                self.show_sql_safety_prompt(
+                    findings,
+                    PendingSafetyRun::RunSqlFile {
+                        connection_index,
+                        database,
+                        schema,
+                        continue_on_error,
+                        lossy,
+                        statements,
+                    },
+                    cx,
+                );
+                return;
+            }
+        }
+        self.start_run_sql_statements(
+            connection_index,
+            database,
+            schema,
+            continue_on_error,
+            lossy,
+            statements,
+            cx,
+        );
+    }
+
+    /// Execute the already-split statements one at a time on a pinned session with live progress.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_run_sql_statements(
+        &mut self,
+        connection_index: usize,
+        database: Option<String>,
+        schema: Option<String>,
+        continue_on_error: bool,
+        lossy: bool,
+        statements: Vec<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.run_sql_dialog.is_none() {
+            return;
+        }
+        let Some(connection) = self.connection_arc(connection_index) else {
+            self.finish_run_sql(Some(t!("sqlfile.not_connected").to_string()), cx);
+            return;
+        };
+        let total = statements.len();
+        let runtime = self.runtime.clone();
+        let cancel = self
+            .run_sql_dialog
+            .as_ref()
+            .map(|dialog| dialog.cancel.clone())
+            .unwrap_or_default();
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(dialog) = self.run_sql_dialog.as_mut() {
+            dialog.running = true;
+            dialog.error = None;
+            dialog.tab = BackupDialogTab::Log;
+            dialog.log.clear();
+            dialog.total = total;
+            dialog.success = 0;
+            dialog.failed = 0;
+            dialog.records = 0;
+            dialog.elapsed = None;
+            dialog.started = Some(std::time::Instant::now());
+            dialog
+                .log
+                .push(t!("backup.log.started", time = now_timestamp()).to_string());
+            if lossy {
+                dialog.log.push(t!("sqlfile.decode_lossy").to_string());
+            }
+            dialog
+                .log
+                .push(t!("sqlfile.run_start", count = total).to_string());
+            dialog.log_scroll.scroll_to_bottom();
+        }
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
             // Open a pinned session so a session-scoped statement (MySQL's
             // `SET FOREIGN_KEY_CHECKS`, PostgreSQL's `SET`, …) applies to every later statement.
             // Drivers that cannot pin a connection return `None` and we fall back to
@@ -459,6 +560,14 @@ impl AppView {
         }
         self.run_sql_dialog = None;
         self.backup_window = None;
+        if self
+            .sql_safety_prompt
+            .as_ref()
+            .is_some_and(|prompt| matches!(prompt.pending, PendingSafetyRun::RunSqlFile { .. }))
+        {
+            self.sql_safety_prompt = None;
+        }
+        self.backup_safety_dialog_open = false;
         window.remove_window();
         cx.notify();
     }

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 20;
+const SETTINGS_VERSION: u32 = 21;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -279,6 +279,12 @@ struct SettingsFile {
     /// `false` until the user chooses to reveal it.
     #[serde(default)]
     show_info_pane: bool,
+    /// Whether the SQL safety rules are enabled globally (Options → 安全); on by default.
+    #[serde(default = "default_true", skip_serializing_if = "default_true_bool")]
+    sql_safety_enabled: bool,
+    /// Per-rule SQL safety level overrides keyed by rule id; rules not listed keep their default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sql_safety_rules: BTreeMap<String, SqlSafetyLevel>,
     /// The remembered list layout per page, keyed by a stable page id (e.g. `"queries"`).
     #[serde(default)]
     view_modes: BTreeMap<String, String>,
@@ -425,6 +431,23 @@ fn default_true() -> bool {
     true
 }
 
+/// `skip_serializing_if` helper mirroring [`default_true`].
+fn default_true_bool(value: &bool) -> bool {
+    *value
+}
+
+/// How a SQL safety rule reacts when it matches (Options → 安全).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlSafetyLevel {
+    /// The rule is disabled.
+    Off,
+    /// Show a confirmation dialog; the user may continue.
+    Confirm,
+    /// Refuse to send the statement to the server.
+    Block,
+}
+
 /// Fold version 11's two run keystrokes into the keymap overrides. A keystroke still at its old
 /// default is not an override, and an existing override for the command wins.
 fn fold_legacy_shortcuts(
@@ -479,6 +502,10 @@ pub struct AppSettings {
     pub theme_dark: Option<String>,
     pub language: LanguageSetting,
     pub show_info_pane: bool,
+    /// Whether the SQL safety rules are enabled globally (Options → 安全); on by default.
+    pub sql_safety_enabled: bool,
+    /// Per-rule SQL safety level overrides keyed by rule id; rules not listed keep their default.
+    pub sql_safety_rules: BTreeMap<String, SqlSafetyLevel>,
     pub view_modes: BTreeMap<String, String>,
     /// The SQL editor font family; empty means the built-in default.
     pub editor_font_family: String,
@@ -558,6 +585,8 @@ impl Default for AppSettings {
             theme_dark: None,
             language: LanguageSetting::default(),
             show_info_pane: false,
+            sql_safety_enabled: true,
+            sql_safety_rules: BTreeMap::new(),
             view_modes: BTreeMap::new(),
             editor_font_family: String::new(),
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
@@ -1024,6 +1053,8 @@ impl ConfigStore {
             theme_dark: file.theme_dark,
             language: file.language,
             show_info_pane: file.show_info_pane,
+            sql_safety_enabled: file.sql_safety_enabled,
+            sql_safety_rules: file.sql_safety_rules,
             view_modes: file.view_modes,
             editor_font_family: file.editor_font_family,
             editor_font_size: file.editor_font_size,
@@ -1072,6 +1103,8 @@ impl ConfigStore {
             theme_dark: settings.theme_dark.clone(),
             language: settings.language,
             show_info_pane: settings.show_info_pane,
+            sql_safety_enabled: settings.sql_safety_enabled,
+            sql_safety_rules: settings.sql_safety_rules.clone(),
             view_modes: settings.view_modes.clone(),
             editor_font_family: settings.editor_font_family.clone(),
             editor_font_size: settings.editor_font_size,
@@ -1563,6 +1596,27 @@ mod tests {
             serde_json::from_str(r#"{ "version": 15, "sync_hide_same": false }"#)
                 .expect("parse v15");
         assert!(!chosen.sync_hide_same);
+    }
+
+    #[test]
+    fn sql_safety_defaults_on_and_keeps_saved_levels() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 20 }"#).expect("parse v20");
+        assert!(older.sql_safety_enabled, "SQL safety checks default on");
+        assert!(older.sql_safety_rules.is_empty());
+
+        let chosen: SettingsFile = serde_json::from_str(
+            r#"{ "version": 21, "sql_safety_enabled": false, "sql_safety_rules": { "drop_object": "block", "delete_without_where": "off" } }"#,
+        )
+        .expect("parse v21");
+        assert!(!chosen.sql_safety_enabled);
+        assert_eq!(
+            chosen.sql_safety_rules.get("drop_object"),
+            Some(&SqlSafetyLevel::Block)
+        );
+        assert_eq!(
+            chosen.sql_safety_rules.get("delete_without_where"),
+            Some(&SqlSafetyLevel::Off)
+        );
     }
 
     #[test]

@@ -2365,6 +2365,43 @@ struct SortRuleDrag {
     start_y: f32,
 }
 
+/// The SQL safety prompt guarding a run whose statements matched rules.
+struct SqlSafetyPrompt {
+    /// Every rule match across the run's statements (at least one).
+    findings: Vec<sql_safety::SafetyFinding>,
+    /// Whether any finding is at the `Block` level; a blocked run offers no confirmation.
+    blocked: bool,
+    /// What to run when the user confirms a confirm-only prompt.
+    pending: PendingSafetyRun,
+}
+
+/// The run deferred behind a [`SqlSafetyPrompt`].
+#[derive(Clone)]
+enum PendingSafetyRun {
+    /// Query editor: resume the run with the original SQL (before any EXPLAIN wrapping).
+    Query {
+        index: usize,
+        plan: bool,
+        original: String,
+    },
+    /// Group query: resume with the script and any bound parameter values.
+    GroupQuery {
+        index: usize,
+        script: String,
+        param_values: Option<BTreeMap<String, String>>,
+    },
+    /// Run SQL file: the decoded statements ready to run.
+    RunSqlFile {
+        connection_index: usize,
+        database: Option<String>,
+        schema: Option<String>,
+        continue_on_error: bool,
+        /// Whether decoding the file reported lossy bytes (logged when the run starts).
+        lossy: bool,
+        statements: Vec<String>,
+    },
+}
+
 /// Pending destructive action that needs confirmation before it runs.
 enum DeleteConfirm {
     /// Delete a connection (and its open grids/query tabs).
@@ -2499,6 +2536,8 @@ enum DialogKind {
     TableRemark,
     /// The Bind-parameters dialog (a query run hit `:name` / `${name}` tokens).
     ParamBind,
+    /// The SQL safety prompt: confirm or block a run whose statements matched rules.
+    SqlSafety,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2686,6 +2725,8 @@ enum OptionsSection {
     /// The 数据 page: where the connections, queries, backups and session are stored.
     Data,
     Editor,
+    /// The 安全 page: SQL safety checks (dangerous-statement rules and their levels).
+    Security,
     /// The 快捷键 page: the query editor's run shortcuts (Navicat's Ctrl+R / Ctrl+Shift+R).
     Shortcuts,
     /// The 表格 page: grid display preferences (the field-comment toggle).
@@ -3109,6 +3150,14 @@ pub struct AppView {
     query_max_rows: u32,
     /// Stop a script at its first failing statement (Options → General).
     stop_on_error: bool,
+    /// Whether the SQL safety rules are enabled globally (Options → 安全); on by default.
+    sql_safety_enabled: bool,
+    /// Per-rule SQL safety level overrides keyed by rule id; missing rules keep their defaults.
+    sql_safety_rules: BTreeMap<String, dbear_config::SqlSafetyLevel>,
+    /// The pending SQL safety prompt (confirm/block) guarding a query run, if any.
+    sql_safety_prompt: Option<SqlSafetyPrompt>,
+    /// Whether the Run SQL file window's Root dialog stack is showing the SQL safety prompt.
+    backup_safety_dialog_open: bool,
     /// Each query tab's 信息 text, in a read-only editor (select, Shift+arrows, Ctrl+C), by tab id.
     query_info_editors: std::collections::HashMap<u64, Entity<ui::SqlEditor>>,
     /// A group query's current connection/statement error, in a read-only editor (select and
@@ -3267,6 +3316,10 @@ pub struct AppView {
     options_query_max_rows: String,
     options_query_max_rows_input: Option<Entity<TextInput>>,
     options_stop_on_error: bool,
+    /// The staged 安全 page master switch, applied on OK.
+    options_sql_safety_enabled: bool,
+    /// The staged 安全 page per-rule overrides, applied on OK.
+    options_sql_safety_rules: BTreeMap<String, dbear_config::SqlSafetyLevel>,
     /// The Options window's right-click menu on a setting: where, and the setting's label.
     options_copy_menu: Option<(Point<Pixels>, String)>,
     /// The setting the Options window points out (e.g. from the query's statement-limit notice).
@@ -3581,6 +3634,7 @@ pub(crate) mod runsql;
 mod sidebar;
 mod sql_completion;
 pub(crate) mod sql_lex;
+mod sql_safety;
 mod sync;
 mod tabs;
 mod toolbar;
@@ -4179,6 +4233,10 @@ impl AppView {
             max_statements_per_run: settings.max_statements_per_run,
             query_max_rows: settings.query_max_rows,
             stop_on_error: settings.stop_on_error,
+            sql_safety_enabled: settings.sql_safety_enabled,
+            sql_safety_rules: settings.sql_safety_rules.clone(),
+            sql_safety_prompt: None,
+            backup_safety_dialog_open: false,
             query_info_editors: std::collections::HashMap::new(),
             batch_error_editors: std::collections::HashMap::new(),
             last_shown_tab: None,
@@ -4338,6 +4396,8 @@ impl AppView {
             options_query_max_rows: settings.query_max_rows.to_string(),
             options_query_max_rows_input: None,
             options_stop_on_error: settings.stop_on_error,
+            options_sql_safety_enabled: settings.sql_safety_enabled,
+            options_sql_safety_rules: settings.sql_safety_rules.clone(),
             options_copy_menu: None,
             options_highlight: None,
             options_shortcuts: settings.shortcuts.clone(),
@@ -5126,6 +5186,8 @@ impl AppView {
             preserve_object_search: self.preserve_object_search,
             restore_session: self.restore_session,
             single_click_open: self.single_click_open,
+            sql_safety_enabled: self.sql_safety_enabled,
+            sql_safety_rules: self.sql_safety_rules.clone(),
             max_statements_per_run: self.max_statements_per_run,
             query_max_rows: self.query_max_rows,
             stop_on_error: self.stop_on_error,

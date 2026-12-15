@@ -11,9 +11,10 @@
 
 use std::path::{Path, PathBuf};
 
+use super::sql_safety::RuleId;
 use super::*;
 use crate::theme::ThemeEntry;
-use dbear_config::{ConfigError, PendingDataDir};
+use dbear_config::{ConfigError, PendingDataDir, SqlSafetyLevel};
 use gpui_kit::component::switch::Switch;
 use rfd::AsyncFileDialog;
 
@@ -443,6 +444,8 @@ impl AppView {
         self.options_restore_session = self.restore_session;
         self.options_single_click_open = self.single_click_open;
         self.options_stop_on_error = self.stop_on_error;
+        self.options_sql_safety_enabled = self.sql_safety_enabled;
+        self.options_sql_safety_rules = self.sql_safety_rules.clone();
         self.options_data_dir = self.config.root().display().to_string();
         self.options_data_dir_error = None;
         self.options_data_dir_moving = false;
@@ -1208,6 +1211,8 @@ impl AppView {
         self.restore_session = self.options_restore_session;
         self.single_click_open = self.options_single_click_open;
         self.stop_on_error = self.options_stop_on_error;
+        self.sql_safety_enabled = self.options_sql_safety_enabled;
+        self.sql_safety_rules = self.options_sql_safety_rules.clone();
         // The 编辑器 settings reach the editors that are already open, not only the next one: the
         // font is rendered from the wrapper's options every frame, and 显示行号 / 自动换行 are
         // pushed into each editor's state here.
@@ -1409,6 +1414,7 @@ impl AppView {
                 OptionsSection::General => t!("options.general").to_string(),
                 OptionsSection::Data => String::new(),
                 OptionsSection::Editor => t!("options.editor").to_string(),
+                OptionsSection::Security => t!("options.security").to_string(),
                 OptionsSection::Shortcuts => t!("options.shortcuts").to_string(),
                 OptionsSection::Grid => t!("options.grid").to_string(),
                 OptionsSection::About => t!("options.about").to_string(),
@@ -1600,6 +1606,19 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.options_section = OptionsSection::Editor;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.options_nav_item(
+                    "options-security",
+                    "icons/lock.svg",
+                    t!("options.security").to_string(),
+                    self.options_section == OptionsSection::Security,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.options_section = OptionsSection::Security;
+                    this.recording_shortcut = None;
                     cx.notify();
                 })),
             )
@@ -2077,6 +2096,7 @@ impl AppView {
             OptionsSection::General => self.options_general_body(cx).into_any_element(),
             OptionsSection::Data => self.options_data_body(cx).into_any_element(),
             OptionsSection::Editor => self.options_editor_body(cx).into_any_element(),
+            OptionsSection::Security => self.options_security_body(cx).into_any_element(),
             OptionsSection::Shortcuts => self.options_shortcuts_body(cx).into_any_element(),
             OptionsSection::Grid => self.options_grid_body(cx).into_any_element(),
             OptionsSection::About => self.options_about_body(cx).into_any_element(),
@@ -2352,6 +2372,136 @@ impl AppView {
                 })),
             )
             .into_any_element()
+    }
+
+    /// The 安全 page: the global SQL safety switch and the per-rule off/confirm/block pickers.
+    fn options_security_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let mut rules = settings_card(theme);
+        let total = RuleId::CONFIGURABLE.len();
+        for (index, rule) in RuleId::CONFIGURABLE.into_iter().enumerate() {
+            let current = self
+                .options_sql_safety_rules
+                .get(rule.key())
+                .copied()
+                .unwrap_or_else(|| rule.default_level());
+            let title_key = rule.title_key();
+            let description_key = rule.description_key();
+            let mut picker = div().flex().flex_row().items_center().gap_1().flex_none();
+            for (level, label_key) in [
+                (SqlSafetyLevel::Off, "options.security.off"),
+                (SqlSafetyLevel::Confirm, "options.security.confirm"),
+                (SqlSafetyLevel::Block, "options.security.block"),
+            ] {
+                let active = current == level;
+                let label = t!(label_key).to_string();
+                picker = picker.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "options-safety-{}-{}",
+                            rule.key(),
+                            label_key
+                        )))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(rgb(if active { theme.primary } else { theme.border }))
+                        .when(active, move |style| {
+                            style.bg(rgb(theme.primary)).text_color(rgb(0xffffff))
+                        })
+                        .when(!active, move |style| {
+                            style
+                                .bg(rgb(theme.dialog_face))
+                                .text_color(rgb(theme.text_muted))
+                        })
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            if rule.default_level() == level {
+                                this.options_sql_safety_rules.remove(rule.key());
+                            } else {
+                                this.options_sql_safety_rules
+                                    .insert(rule.key().to_string(), level);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            rules = rules.child(
+                div()
+                    .id(SharedString::from(format!("options-safety-{}", rule.key())))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .when(index + 1 < total, move |row| {
+                        row.border_b_1().border_color(rgb(theme.border))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.text))
+                                    .child(t!(title_key).to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(t!(description_key).to_string()),
+                            ),
+                    )
+                    .child(picker),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(
+                settings_card(theme).child(
+                    toggle_row(
+                        theme,
+                        "options-sql-safety-enabled",
+                        t!("options.security.enable").to_string(),
+                        Some(t!("options.security.enable_hint").to_string()),
+                        self.options_sql_safety_enabled,
+                        false,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.security.enable").to_string(), cx),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_sql_safety_enabled = !this.options_sql_safety_enabled;
+                        cx.notify();
+                    })),
+                ),
+            )
+            .child(section_label(
+                theme,
+                t!("options.security.rules").to_string(),
+            ))
+            .child(rules)
     }
 
     /// The 数据 page: where the connections, queries, backups and session are stored.
@@ -2997,6 +3147,8 @@ impl AppView {
             || self.options_restore_session != self.restore_session
             || self.options_single_click_open != self.single_click_open
             || self.options_stop_on_error != self.stop_on_error
+            || self.options_sql_safety_enabled != self.sql_safety_enabled
+            || self.options_sql_safety_rules != self.sql_safety_rules
             || self.options_data_dir_changed()
             || self
                 .options_max_statements
@@ -3064,6 +3216,8 @@ impl AppView {
                     this.options_restore_session = true;
                     this.options_single_click_open = false;
                     this.options_stop_on_error = false;
+                    this.options_sql_safety_enabled = true;
+                    this.options_sql_safety_rules.clear();
                     this.restore_default_data_dir(cx);
                     this.set_options_max_statements(
                         dbear_config::DEFAULT_MAX_STATEMENTS.to_string(),
@@ -3194,6 +3348,7 @@ fn options_section_label(section: OptionsSection) -> String {
         OptionsSection::General => t!("options.general"),
         OptionsSection::Data => t!("options.data"),
         OptionsSection::Editor => t!("options.editor"),
+        OptionsSection::Security => t!("options.security"),
         OptionsSection::Shortcuts => t!("options.shortcuts"),
         OptionsSection::Grid => t!("options.grid"),
         OptionsSection::About => t!("options.about"),

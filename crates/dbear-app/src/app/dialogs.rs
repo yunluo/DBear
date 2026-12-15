@@ -37,43 +37,48 @@ pub(super) fn take_dialog_focus(done: &mut bool) -> bool {
 impl AppView {
     /// Reconciles AppView dialog state with the `Root`-owned dialog stack. Called every render.
     pub(super) fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let desired = if self.db_dialog.is_some() {
-            Some(DialogKind::DbDialog)
-        } else if self.db_remark_dialog.is_some() {
-            Some(DialogKind::DatabaseRemark)
-        } else if self.conn_remark_dialog.is_some() {
-            Some(DialogKind::ConnectionRemark)
-        } else if self.table_remark_dialog.is_some() {
-            Some(DialogKind::TableRemark)
-        } else if self.param_bind_dialog.is_some() {
-            Some(DialogKind::ParamBind)
-        } else if self.schema_dialog.is_some() {
-            Some(DialogKind::Schema)
-        } else if self.create_table_dialog.is_some() {
-            Some(DialogKind::CreateTable)
-        } else if self.collection_dialog.is_some() {
-            Some(DialogKind::Collection)
-        } else if self.password_prompt.is_some() {
-            Some(DialogKind::Password)
-        } else if self.save_query_dialog.is_some() {
-            Some(DialogKind::SaveQuery)
-        } else if self.unsaved_confirm.is_some() {
-            Some(DialogKind::Unsaved)
-        } else if self.export_choice.is_some() {
-            Some(DialogKind::ExportChoice)
-        } else if self.new_key_dialog.is_some() {
-            Some(DialogKind::NewKey)
-        } else if self.key_ttl_dialog.is_some() {
-            Some(DialogKind::KeyTtl)
-        } else if self.metadata_search.is_some() {
-            Some(DialogKind::MetadataSearch)
-        } else if self.error_dialog.is_some() {
-            Some(DialogKind::Error)
-        } else if self.delete_confirm.is_some() {
-            Some(DialogKind::Confirm)
-        } else {
-            None
-        };
+        let desired =
+            if self.db_dialog.is_some() {
+                Some(DialogKind::DbDialog)
+            } else if self.db_remark_dialog.is_some() {
+                Some(DialogKind::DatabaseRemark)
+            } else if self.conn_remark_dialog.is_some() {
+                Some(DialogKind::ConnectionRemark)
+            } else if self.table_remark_dialog.is_some() {
+                Some(DialogKind::TableRemark)
+            } else if self.param_bind_dialog.is_some() {
+                Some(DialogKind::ParamBind)
+            } else if self.sql_safety_prompt.as_ref().is_some_and(|prompt| {
+                !matches!(prompt.pending, PendingSafetyRun::RunSqlFile { .. })
+            }) {
+                Some(DialogKind::SqlSafety)
+            } else if self.schema_dialog.is_some() {
+                Some(DialogKind::Schema)
+            } else if self.create_table_dialog.is_some() {
+                Some(DialogKind::CreateTable)
+            } else if self.collection_dialog.is_some() {
+                Some(DialogKind::Collection)
+            } else if self.password_prompt.is_some() {
+                Some(DialogKind::Password)
+            } else if self.save_query_dialog.is_some() {
+                Some(DialogKind::SaveQuery)
+            } else if self.unsaved_confirm.is_some() {
+                Some(DialogKind::Unsaved)
+            } else if self.export_choice.is_some() {
+                Some(DialogKind::ExportChoice)
+            } else if self.new_key_dialog.is_some() {
+                Some(DialogKind::NewKey)
+            } else if self.key_ttl_dialog.is_some() {
+                Some(DialogKind::KeyTtl)
+            } else if self.metadata_search.is_some() {
+                Some(DialogKind::MetadataSearch)
+            } else if self.error_dialog.is_some() {
+                Some(DialogKind::Error)
+            } else if self.delete_confirm.is_some() {
+                Some(DialogKind::Confirm)
+            } else {
+                None
+            };
 
         if desired == self.opened_dialog {
             return;
@@ -91,6 +96,7 @@ impl AppView {
             Some(DialogKind::ConnectionRemark) => self.open_connection_remark_dialog(window, cx),
             Some(DialogKind::TableRemark) => self.open_table_remark_dialog(window, cx),
             Some(DialogKind::ParamBind) => self.open_param_bind_dialog(window, cx),
+            Some(DialogKind::SqlSafety) => self.open_sql_safety_dialog(window, cx),
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),
@@ -265,6 +271,292 @@ impl AppView {
                     let _ = on_close.update(cx, |app, cx| app.cancel_delete(cx));
                 })
         });
+    }
+
+    /// Reconcile the SQL safety prompt for the Run SQL file window, which has its own Root dialog
+    /// stack (the main window's [`Self::sync_dialog`] skips this prompt).
+    pub(super) fn sync_backup_safety_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let desired = self
+            .sql_safety_prompt
+            .as_ref()
+            .is_some_and(|prompt| matches!(prompt.pending, PendingSafetyRun::RunSqlFile { .. }));
+        if desired == self.backup_safety_dialog_open {
+            return;
+        }
+        self.backup_safety_dialog_open = desired;
+        window.close_all_dialogs(cx);
+        if desired {
+            self.open_sql_safety_dialog(window, cx);
+        }
+    }
+
+    /// The SQL safety prompt: lists every rule match across the run and blocks it before any
+    /// statement is sent. With a `Block` finding there is no continue button; otherwise the red
+    /// run-anyway button resumes the deferred run. Esc and Enter always cancel.
+    fn open_sql_safety_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (findings, blocked, theme) = {
+                let view = app.read(cx);
+                match view.sql_safety_prompt.as_ref() {
+                    Some(prompt) => (prompt.findings.clone(), prompt.blocked, view.theme),
+                    None => (Vec::new(), false, view.theme),
+                }
+            };
+            let title = if blocked {
+                t!("safety.title.block").to_string()
+            } else {
+                t!("safety.title.confirm").to_string()
+            };
+            let message = if blocked {
+                t!("safety.message.block").to_string()
+            } else {
+                t!("safety.message.confirm").to_string()
+            };
+            let on_ok = app.downgrade();
+            let on_cancel = app.downgrade();
+            let on_close = app.downgrade();
+            let footer_cancel = app.downgrade();
+            let footer_confirm = app.downgrade();
+            let footer_settings = app.downgrade();
+
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .width(px(600.0))
+                .centered()
+                .content(move |content, _window, _cx| {
+                    let mut list = div()
+                        .id("safety-list")
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .max_h(px(320.0))
+                        .overflow_y_scroll();
+                    for finding in &findings {
+                        let title_key = finding.rule.title_key();
+                        let description_key = finding.rule.description_key();
+                        let rule_title = t!(title_key).to_string();
+                        let rule_desc = t!(description_key).to_string();
+                        let statement_index = finding.statement_index + 1;
+                        let statement = t!("safety.statement", index = statement_index).to_string();
+                        let level_label = if finding.level == dbear_config::SqlSafetyLevel::Block {
+                            t!("safety.level.block").to_string()
+                        } else {
+                            t!("safety.level.confirm").to_string()
+                        };
+                        let level_color = if finding.level == dbear_config::SqlSafetyLevel::Block {
+                            theme.danger
+                        } else {
+                            theme.warning
+                        };
+                        list = list.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgb(theme.border))
+                                .bg(rgb(theme.dialog_face))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .flex_none()
+                                                .h(px(18.0))
+                                                .px(px(6.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgb(level_color))
+                                                .text_color(rgb(0xffffff))
+                                                .text_size(px(10.5))
+                                                .child(level_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme.text))
+                                                .child(rule_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(theme.text_muted))
+                                                .child(statement),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(theme.text_muted))
+                                        .whitespace_normal()
+                                        .child(rule_desc),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .text_size(px(12.0))
+                                        .font_family("Consolas")
+                                        .text_color(rgb(theme.text))
+                                        .whitespace_normal()
+                                        .child(finding.snippet.clone()),
+                                ),
+                        );
+                    }
+                    content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.text))
+                                    .child(message.clone()),
+                            )
+                            .child(list),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "safety-cancel",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ =
+                                    footer_cancel.update(cx, |app, cx| app.cancel_sql_safety(cx));
+                            },
+                        ))
+                        .when(blocked, |row| {
+                            row.child(ui::button(
+                                "safety-settings",
+                                t!("safety.open_settings").to_string(),
+                                ButtonKind::Normal,
+                                theme,
+                                move |_event, _window, cx| {
+                                    let _ = footer_settings
+                                        .update(cx, |app, cx| app.open_sql_safety_settings(cx));
+                                },
+                            ))
+                        })
+                        .when(!blocked, |row| {
+                            row.child(ui::button(
+                                "safety-run-anyway",
+                                t!("safety.run_anyway").to_string(),
+                                ButtonKind::Danger,
+                                theme,
+                                move |_event, _window, cx| {
+                                    let _ = footer_confirm
+                                        .update(cx, |app, cx| app.confirm_sql_safety(cx));
+                                },
+                            ))
+                        }),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.cancel").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        // Enter and Esc both cancel: the dialog opens with the safe action
+                        // focused, and only a click on the red button may continue the run.
+                        .on_ok(move |_, _, cx| {
+                            let _ = on_ok.update(cx, |app, cx| app.cancel_sql_safety(cx));
+                            true
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = on_cancel.update(cx, |app, cx| app.cancel_sql_safety(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_sql_safety(cx));
+                })
+        });
+    }
+
+    /// 安全设置… in a blocked SQL safety prompt: close the prompt and open Options → 安全.
+    pub(super) fn open_sql_safety_settings(&mut self, cx: &mut Context<'_, Self>) {
+        self.sql_safety_prompt = None;
+        self.open_options_at(OptionsSection::Security, "", cx);
+        cx.notify();
+    }
+
+    /// Cancel a pending SQL safety prompt (the run does not happen).
+    pub(super) fn cancel_sql_safety(&mut self, cx: &mut Context<'_, Self>) {
+        self.sql_safety_prompt = None;
+        cx.notify();
+    }
+
+    /// Continue a confirm-level SQL safety prompt: clear it and resume the deferred run.
+    pub(super) fn confirm_sql_safety(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(prompt) = self.sql_safety_prompt.take() else {
+            return;
+        };
+        if prompt.blocked {
+            self.sql_safety_prompt = Some(prompt);
+            return;
+        }
+        cx.notify();
+        match prompt.pending {
+            PendingSafetyRun::Query {
+                index,
+                plan,
+                original,
+            } => self.execute_query_source_now(index, plan, original, cx),
+            PendingSafetyRun::GroupQuery {
+                index,
+                script,
+                param_values,
+            } => self.run_group_query_source_now(index, script, param_values, cx),
+            PendingSafetyRun::RunSqlFile {
+                connection_index,
+                database,
+                schema,
+                continue_on_error,
+                lossy,
+                statements,
+            } => self.start_run_sql_statements(
+                connection_index,
+                database,
+                schema,
+                continue_on_error,
+                lossy,
+                statements,
+                cx,
+            ),
+        }
     }
 
     /// The 导出 scope prompt: a radio list for the table scope, or a multi-select dropdown for

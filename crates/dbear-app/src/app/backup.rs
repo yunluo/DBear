@@ -3429,6 +3429,8 @@ impl AppView {
             self.extract_dialog = None;
             self.dump_dialog = None;
             self.run_sql_dialog = None;
+            self.sql_safety_prompt = None;
+            self.backup_safety_dialog_open = false;
             cx.notify();
             return;
         }
@@ -4337,7 +4339,10 @@ impl Render for BackupWindow {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
         };
-        app.update(cx, |app, cx| app.backup_window_contents(window, cx))
+        app.update(cx, |app, cx| {
+            app.sync_backup_safety_dialog(window, cx);
+            app.backup_window_contents(window, cx)
+        })
     }
 }
 
