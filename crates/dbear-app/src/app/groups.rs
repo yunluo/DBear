@@ -288,9 +288,9 @@ impl AppView {
         group_of_connection(&self.tree_layout, &id)
     }
 
-    /// Persist the tree layout together with the rest of the settings.
-    fn persist_tree(&self) {
-        self.persist_settings();
+    /// Persist the tree layout together with the rest of the settings (debounced).
+    fn persist_tree(&mut self, cx: &mut Context<'_, Self>) {
+        self.schedule_settings_save(cx);
     }
 
     /// Create a new empty group at the root, named 新分组, and start renaming it in place.
@@ -302,7 +302,7 @@ impl AppView {
             expanded: true,
             children: Vec::new(),
         }));
-        self.persist_tree();
+        self.persist_tree(cx);
         self.begin_group_rename(id, window, cx);
         cx.notify();
     }
@@ -311,7 +311,7 @@ impl AppView {
     pub(super) fn toggle_group(&mut self, id: u64, cx: &mut Context<'_, Self>) {
         if let Some(group) = find_group_mut(&mut self.tree_layout, id) {
             group.expanded = !group.expanded;
-            self.persist_tree();
+            self.persist_tree(cx);
             cx.notify();
         }
     }
@@ -401,7 +401,7 @@ impl AppView {
             && let Some(group) = find_group_mut(&mut self.tree_layout, edit.id)
         {
             group.name = name;
-            self.persist_tree();
+            self.persist_tree(cx);
         }
         cx.notify();
     }
@@ -417,7 +417,7 @@ impl AppView {
         let key = format!("group-{id}");
         self.tree_selection
             .retain(|selected| selected != key.as_str());
-        self.persist_tree();
+        self.persist_tree(cx);
         cx.notify();
     }
 
@@ -531,7 +531,7 @@ impl AppView {
                 group.children.push(entry);
                 group.expanded = true;
             }
-            self.persist_tree();
+            self.persist_tree(cx);
         }
         cx.notify();
     }
@@ -555,7 +555,7 @@ impl AppView {
         }
         if let Some(entry) = remove_entry(&mut self.tree_layout, &TreeDragPayload::Connection(id)) {
             self.tree_layout.push(entry);
-            self.persist_tree();
+            self.persist_tree(cx);
         }
         cx.notify();
     }
@@ -663,7 +663,7 @@ impl AppView {
                 }
             }
         }
-        self.persist_tree();
+        self.persist_tree(cx);
         cx.notify();
     }
 

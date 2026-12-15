@@ -997,12 +997,22 @@ impl TreePane {
             .when(!selected, |style| {
                 style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
             })
-            .on_click(cx.listener(move |this, _event, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.commit_pending_rename(cx);
                 this.selected_table = None;
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
-                this.activate_tree_id(&route_id.clone(), cx);
+                // The second click of a double-click is ignored (like the connection and
+                // database rows), so double-clicking a folder toggles it once instead of
+                // opening and immediately closing it again, and a leaf is not re-opened.
+                let click_count = event.click_count();
+                let plain = this
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
+                if plain {
+                    this.activate_tree_id(&route_id.clone(), cx);
+                }
                 cx.notify();
             }))
             .child(tree_chevron(open, theme.chevron))
@@ -1063,12 +1073,22 @@ impl TreePane {
             .when(!selected, |style| {
                 style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
             })
-            .on_click(cx.listener(move |this, _event, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.commit_pending_rename(cx);
                 this.selected_table = None;
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
-                this.activate_tree_id(&route_id.clone(), cx);
+                // The second click of a double-click is ignored (like the connection and
+                // database rows), so double-clicking a folder toggles it once instead of
+                // opening and immediately closing it again, and a leaf is not re-opened.
+                let click_count = event.click_count();
+                let plain = this
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
+                if plain {
+                    this.activate_tree_id(&route_id.clone(), cx);
+                }
                 cx.notify();
             }))
             .child(chevron_spacer())
@@ -3421,7 +3441,17 @@ impl TreePane {
             .cursor_pointer()
             .overflow_hidden()
             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(move |_this, _event, _window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+                // Ignore the second click of a double-click, so a folder toggles once per
+                // gesture instead of opening and immediately closing again.
+                let click_count = event.click_count();
+                let plain = this
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
+                if !plain {
+                    return;
+                }
                 let _ = toggle_app.update(cx, |app, cx| {
                     if toggle_folder == "columns" {
                         app.toggle_tree_table_columns(

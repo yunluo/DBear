@@ -139,7 +139,7 @@ impl AppView {
             changed = true;
         }
         if changed {
-            self.persist_settings();
+            self.schedule_settings_save(cx);
             self.redraw_tree(cx);
             cx.notify();
         }
@@ -636,7 +636,7 @@ impl AppView {
         // Through `persist_profiles`, which encrypts the profile's secret fields first.
         self.persist_profiles(cx);
         self.persist_secrets(cx);
-        self.persist_settings();
+        self.schedule_settings_save(cx);
 
         // Connection indices shift when one is removed, so any `conn-*` selection is now stale.
         self.tree_selection.clear();
@@ -1283,7 +1283,7 @@ impl AppView {
             self.active_design = None;
         }
 
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         self.redraw_tree(cx);
         cx.notify();
     }
@@ -2052,7 +2052,7 @@ impl AppView {
             _ => None,
         };
         self.clear_tree_selection(cx);
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         let pane = self.tree_pane.clone();
         // Deferred like the tree's other cursor moves: `locate_active_tab` may one day be reached
         // from a tree row listener, which must not update the tree twice in one pass.
@@ -2088,7 +2088,7 @@ impl AppView {
             tree.pending_reveal = None;
             cx.notify();
         });
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
     }
 

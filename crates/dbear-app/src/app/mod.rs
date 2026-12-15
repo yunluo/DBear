@@ -2751,6 +2751,10 @@ pub struct AppView {
     query_list_focus: FocusHandle,
     /// A repaint is scheduled for the running query's timer.
     query_timer_scheduled: bool,
+    /// The settings changed and the debounced background save will pick them up.
+    settings_dirty: bool,
+    /// The debounced settings save is already waiting; further changes just mark `settings_dirty`.
+    settings_save_scheduled: bool,
     /// The Queries 详细列表's current sort column and direction.
     query_sort: QuerySort,
     /// The Queries 平铺网格's horizontal scroll state.
@@ -3776,6 +3780,8 @@ impl AppView {
         })
         .detach();
         cx.on_app_quit(|view, cx| {
+            // The debounced settings save may not have fired yet: write the file once, now.
+            view.persist_settings();
             view.save_session_now(cx);
             async {}
         })
@@ -3900,6 +3906,8 @@ impl AppView {
             query_rename_focus_pending: false,
             query_list_focus: cx.focus_handle(),
             query_timer_scheduled: false,
+            settings_dirty: false,
+            settings_save_scheduled: false,
             query_sort: QuerySort::default(),
             query_grid: ColumnGrid::default(),
             backup_configs,
@@ -4437,7 +4445,7 @@ impl AppView {
         // draft that 应用 would write back.
         self.options_theme = setting;
         self.sync_theme_combo(cx);
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         // The resolved palette needs the window's appearance, so it is computed at the next render;
         // that render pushes it into the cached children (see `sync_input_themes`). Notifying the
         // object pane here would send it the *old* palette for one frame.
@@ -4472,7 +4480,7 @@ impl AppView {
             self.theme_scheme_light = scheme.to_string();
         }
         // The Options page's cards follow the live value, so its selection never drifts.
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
     }
 
@@ -4565,7 +4573,7 @@ impl AppView {
         install_app_menus(&mut **cx);
         self.menu_bar.update(cx, |bar, cx| bar.reload(cx));
         self.sync_search_placeholders(cx);
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         self.notify_object_pane(cx);
         cx.notify();
     }
@@ -4702,7 +4710,7 @@ impl AppView {
             return;
         }
         self.info_open = open;
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         if form_closed {
             self.notify_grids(cx);
         }
@@ -4739,7 +4747,7 @@ impl AppView {
                 self.connection_colors.remove(&id);
             }
         }
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
     }
 
@@ -4788,7 +4796,7 @@ impl AppView {
             }
         };
         if changed {
-            self.persist_settings();
+            self.schedule_settings_save(cx);
             cx.notify();
         }
     }
@@ -4823,16 +4831,47 @@ impl AppView {
             true
         };
         if changed {
-            self.persist_settings();
+            self.schedule_settings_save(cx);
             cx.notify();
         }
     }
 
     /// Write the current settings to disk. Every preference change funnels through here so new
     /// fields are persisted once.
-    fn persist_settings(&self) {
-        // Derive the expanded connection/database sets from the live tree so the next launch can
-        // restore them.
+    /// Mark the settings dirty and save them once the clicks settle. Tree interactions toggle
+    /// expanded state on every click; serializing and writing the settings file on the UI thread
+    /// each time shows up as a stall (Windows Defender scans every write), so the write is
+    /// debounced and runs on a background thread. `persist_settings` still runs synchronously at
+    /// quit so the last moments' changes are not lost.
+    pub(super) fn schedule_settings_save(&mut self, cx: &mut Context<'_, Self>) {
+        self.settings_dirty = true;
+        if self.settings_save_scheduled {
+            return;
+        }
+        self.settings_save_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |view, _cx| {
+                view.settings_save_scheduled = false;
+                if !view.settings_dirty {
+                    return;
+                }
+                view.settings_dirty = false;
+                let settings = view.settings_snapshot();
+                let config = view.config.clone();
+                view.runtime.clone().spawn(async move {
+                    let _ = config.save_settings(&settings);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// The current settings, with the expanded connection/database sets derived from the live
+    /// tree so the next launch can restore them.
+    fn settings_snapshot(&self) -> AppSettings {
         let expanded_connections: Vec<String> = self
             .connections
             .iter()
@@ -4852,7 +4891,7 @@ impl AppView {
                 }
             }
         }
-        if let Err(error) = self.config.save_settings(&AppSettings {
+        AppSettings {
             theme: self.theme_setting,
             theme_light: Some(self.theme_scheme_light.clone()),
             theme_dark: Some(self.theme_scheme_dark.clone()),
@@ -4889,7 +4928,13 @@ impl AppView {
             max_statements_per_run: self.max_statements_per_run,
             query_max_rows: self.query_max_rows,
             stop_on_error: self.stop_on_error,
-        }) {
+        }
+    }
+
+    /// Write the settings file right now — the quit path only; click paths use the debounced
+    /// [`Self::schedule_settings_save`].
+    pub(super) fn persist_settings(&self) {
+        if let Err(error) = self.config.save_settings(&self.settings_snapshot()) {
             // Preferences failing to persist is not worth a modal; note it in the log line only.
             let _ = error;
         }
@@ -4950,6 +4995,7 @@ impl AppView {
         database: &str,
         table: &str,
         layout: FieldLayout,
+        cx: &mut Context<'_, Self>,
     ) -> bool {
         let key = field_layout_key(connection_id, database, table);
         let current = self.grid_field_layouts.get(&key);
@@ -4961,7 +5007,7 @@ impl AppView {
         } else {
             self.grid_field_layouts.insert(key, layout);
         }
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         true
     }
 
@@ -5020,7 +5066,7 @@ impl AppView {
         self.nav_font_size = next;
         self.options_nav_font_size = next;
         self.tree_pane.update(cx, |_, cx| cx.notify());
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
         true
     }
@@ -5035,7 +5081,7 @@ impl AppView {
         };
         self.main_font_size = next;
         self.options_main_font_size = next;
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
         true
     }
@@ -5053,7 +5099,7 @@ impl AppView {
         for grid in &self.grids {
             grid.update(cx, |_, cx| cx.notify());
         }
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
         true
     }
@@ -5081,7 +5127,7 @@ impl AppView {
         // zoom and a later 确定 does not put the old size back.
         self.options_editor_font_size = next;
         self.apply_editor_font(cx);
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
         true
     }
@@ -5168,7 +5214,7 @@ impl AppView {
         }
         self.view_modes
             .insert(page.to_string(), mode.id().to_string());
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
         // The 平铺 grid scrolls horizontally, and its scroll extents are only known after a layout
         // pass; schedule one more frame so the scrollbar appears without waiting for a resize.

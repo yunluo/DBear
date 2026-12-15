@@ -4521,7 +4521,7 @@ impl AppView {
                     app.sync.hide_same = !app.sync.hide_same;
                     let same_engine = app.sync_same_engine();
                     app.sync.keep_selection_visible(same_engine);
-                    app.persist_settings();
+                    app.schedule_settings_save(cx);
                     cx.notify();
                 });
             })

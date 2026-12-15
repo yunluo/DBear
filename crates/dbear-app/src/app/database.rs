@@ -530,7 +530,7 @@ impl AppView {
                                 removed
                             });
                         if remark_removed {
-                            view.persist_settings();
+                            view.schedule_settings_save(cx);
                         }
                         view.load_databases(connection_index, cx);
                     }

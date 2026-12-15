@@ -331,7 +331,7 @@ impl GridView {
         let table = self.state.table.clone();
         let layout = self.field_layout_snapshot();
         app.update(cx, |app, cx| {
-            app.set_field_layout(&connection_id, &database, &table, layout);
+            app.set_field_layout(&connection_id, &database, &table, layout, cx);
             cx.notify();
         });
     }

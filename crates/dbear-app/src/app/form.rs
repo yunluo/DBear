@@ -223,7 +223,7 @@ impl AppView {
 
                     view.persist_profiles(cx);
                     view.persist_secrets(cx);
-                    view.persist_settings();
+                    view.schedule_settings_save(cx);
 
                     view.close_connection_window(cx);
                     view.load_databases(index, cx);

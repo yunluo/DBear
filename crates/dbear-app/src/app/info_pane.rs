@@ -2079,7 +2079,7 @@ impl AppView {
             self.form_open = true;
             if self.info_open {
                 self.info_open = false;
-                self.persist_settings();
+                self.schedule_settings_save(cx);
             }
         }
         cx.notify();

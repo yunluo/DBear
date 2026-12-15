@@ -234,7 +234,7 @@ impl AppView {
 
         self.persist_profiles(cx);
         self.persist_secrets(cx);
-        self.persist_settings();
+        self.schedule_settings_save(cx);
 
         let mut message = t!("connection.import_done", count = imported).to_string();
         if unsupported > 0 {

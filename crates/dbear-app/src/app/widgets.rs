@@ -1904,6 +1904,7 @@ impl AppView {
                                         &database,
                                         &table,
                                         layout,
+                                        cx,
                                     );
                                 }
                                 cx.notify();

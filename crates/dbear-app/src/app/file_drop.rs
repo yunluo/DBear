@@ -301,7 +301,7 @@ impl AppView {
                     let index = view.connections.len() - 1;
                     view.add_connection_to_tree(profile_id.clone(), None);
                     view.persist_profiles(cx);
-                    view.persist_settings();
+                    view.schedule_settings_save(cx);
                     view.tree_selection.select_one(format!("conn-{index}"));
                     view.pending_open_databases.insert(profile_id);
                     view.load_databases(index, cx);

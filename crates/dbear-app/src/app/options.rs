@@ -1229,7 +1229,7 @@ impl AppView {
         self.set_theme(theme, cx);
         let language = self.options_language;
         self.set_language(language, cx);
-        self.persist_settings();
+        self.schedule_settings_save(cx);
         cx.notify();
         true
     }
