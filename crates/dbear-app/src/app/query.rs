@@ -1491,17 +1491,28 @@ impl AppView {
         group: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let mysql = self.query_uses_hash_comments(index);
-        let mut names: Vec<String> = Vec::new();
-        let mut labels: Vec<String> = Vec::new();
-        for param in sql_lex::parameters(&script, mysql) {
-            if names.contains(&param.name) {
-                continue;
-            }
-            names.push(param.name.clone());
-            // The row shows the token as written (`:id` / `${id}`).
-            labels.push(script[param.range].to_string());
-        }
+        // A group can mix engines: each live target's dialect decides what a `#` is, so the
+        // dialog lists the union of every target's scan; a single tab uses its connection's
+        // dialect.
+        let dialects = if group {
+            self.queries
+                .get(index)
+                .and_then(|tab| tab.batch.as_ref())
+                .and_then(|batch| self.group_query_dialects(batch.group_id))
+                .unwrap_or_default()
+        } else {
+            let dialect = self
+                .queries
+                .get(index)
+                .and_then(|tab| tab.connection_index)
+                .map(|connection_index| self.driver_dialect(connection_index))
+                .unwrap_or_default();
+            vec![dialect]
+        };
+        let params = parameter_rows(&script, &dialects);
+        let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
+        // The row shows the token as written (`:id` / `${id}`).
+        let labels: Vec<String> = params.iter().map(|(_, label)| label.clone()).collect();
         let values = self
             .queries
             .get(index)
@@ -1590,26 +1601,32 @@ impl AppView {
         };
         if let Some(batch) = tab.batch.as_ref() {
             // Group query: only when every live target is a SQL engine.
-            let targets = self.resolve_group_targets(batch.group_id);
-            let mut any = false;
-            for target in targets {
-                let Some(connection_index) = target.connection_index else {
-                    continue;
-                };
-                any = true;
-                if self.driver_supports(connection_index, DriverCapability::KeyValue)
-                    || self.driver_supports(connection_index, DriverCapability::Documents)
-                {
-                    return false;
-                }
-            }
-            return any;
+            return self.group_query_dialects(batch.group_id).is_some();
         }
         let Some(connection_index) = tab.connection_index else {
             return false;
         };
         !self.driver_supports(connection_index, DriverCapability::KeyValue)
             && !self.driver_supports(connection_index, DriverCapability::Documents)
+    }
+
+    /// A group tab's live target dialects, in display order. `None` when a target is not a SQL
+    /// engine (Redis / documents) or the group has no live targets, so parameter scanning stays
+    /// off. Resolved live rather than from `batch.targets`, which only refreshes after a run.
+    fn group_query_dialects(&self, group_id: u64) -> Option<Vec<dbear_core::DriverDialect>> {
+        let mut dialects = Vec::new();
+        for target in self.resolve_group_targets(group_id) {
+            let Some(connection_index) = target.connection_index else {
+                continue;
+            };
+            if self.driver_supports(connection_index, DriverCapability::KeyValue)
+                || self.driver_supports(connection_index, DriverCapability::Documents)
+            {
+                return None;
+            }
+            dialects.push(self.driver_dialect(connection_index));
+        }
+        (!dialects.is_empty()).then_some(dialects)
     }
 
     /// The Bind-parameters dialog's 取消 / Esc: forget the pending run, run nothing.
@@ -1660,10 +1677,15 @@ impl AppView {
             return;
         }
         // Group runs bind parameters the same way: the dialog asks once, then each target
-        // binds the values with its own dialect (see `run_group_query_source`).
-        let mysql = self.query_uses_hash_comments(index);
-        if self.query_supports_parameters(index)
-            && !sql_lex::parameters(&original, mysql).is_empty()
+        // binds the values with its own dialect (see `run_group_query_source`). The scan is the
+        // union across every live target's dialect, not the previous run's `batch.targets`.
+        let dialects = self
+            .queries
+            .get(index)
+            .and_then(|tab| tab.batch.as_ref())
+            .and_then(|batch| self.group_query_dialects(batch.group_id));
+        if let Some(dialects) = dialects
+            && !parameter_rows(&original, &dialects).is_empty()
         {
             self.ask_param_values(index, false, original, true, cx);
             return;
@@ -3965,6 +3987,30 @@ fn group_query_statements(
     }
 }
 
+/// The parameter tokens of a query script under each supplied dialect, merged in script order
+/// (one row per name: `name`, token as written). A group tab passes one dialect per live target
+/// because `#` starts a comment only on MySQL, so the same text can hide a `:name` under one
+/// target's lexer and expose one under another's; a single tab passes its connection's dialect.
+fn parameter_rows(script: &str, dialects: &[dbear_core::DriverDialect]) -> Vec<(String, String)> {
+    let mut found: Vec<(usize, String, std::ops::Range<usize>)> = Vec::new();
+    for &dialect in dialects {
+        for parameter in sql_lex::parameters(script, dialect == dbear_core::DriverDialect::Mysql) {
+            found.push((parameter.range.start, parameter.name, parameter.range));
+        }
+    }
+    found.sort_by_key(|(start, _, _)| *start);
+    let mut seen: Vec<String> = Vec::new();
+    let mut rows = Vec::new();
+    for (_, name, range) in found {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        rows.push((name, script[range].to_string()));
+    }
+    rows
+}
+
 /// Bind a group query's parameter values with one target's own dialect: a group may mix
 /// engines, so the same script becomes a different literal per target (MySQL backslash
 /// escaping vs PostgreSQL `E'...'`). No values leaves the script as typed.
@@ -4297,6 +4343,40 @@ mod tests {
                 Some(&values)
             ),
             r"SELECT E'C:\\temp\\it''s'"
+        );
+    }
+
+    /// A group can mix engines whose lexers disagree about `#`: the dialog has to ask for the
+    /// union of every live target's scan, keeping script order and one row per name.
+    #[test]
+    fn group_parameter_scan_unions_every_target_dialect() {
+        use dbear_core::DriverDialect::{Mysql, Postgres, SqlServer};
+        // MySQL reads `#temp WHERE id = :id` as a comment and misses :id; SQL Server finds it.
+        let script = "SELECT * FROM #temp WHERE id = :id";
+        assert!(parameter_rows(script, &[Mysql]).is_empty());
+        assert_eq!(
+            parameter_rows(script, &[Mysql, SqlServer]),
+            vec![("id".to_string(), ":id".to_string())]
+        );
+        // PostgreSQL's `#` is an operator, so a `:mask` after it is a parameter there while
+        // MySQL still reads the line as a comment.
+        let script = "SELECT a # :mask FROM t WHERE id = :id AND b = :id";
+        assert_eq!(
+            parameter_rows(script, &[Mysql, Postgres]),
+            vec![
+                ("mask".to_string(), ":mask".to_string()),
+                ("id".to_string(), ":id".to_string()),
+            ]
+        );
+        assert_eq!(parameter_rows(script, &[Postgres]).len(), 2);
+        // `${name}` keeps its raw spelling, and repeated names share one row in script order.
+        let script = "SELECT ${path}, :path, :id";
+        assert_eq!(
+            parameter_rows(script, &[Postgres, SqlServer]),
+            vec![
+                ("path".to_string(), "${path}".to_string()),
+                ("id".to_string(), ":id".to_string()),
+            ]
         );
     }
 }

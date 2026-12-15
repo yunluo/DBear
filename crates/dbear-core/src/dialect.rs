@@ -61,10 +61,11 @@ impl DriverDialect {
             .join(".")
     }
 
-    /// `value` as a SQL string literal in this dialect. MySQL / MariaDB also double
-    /// backslashes, because their strings honour `\` escapes unless `NO_BACKSLASH_ESCAPES`
-    /// is set; everywhere else a literal quotes its quotes and keeps everything else as
-    /// written. Used by the query editor's parameter binding.
+    /// `value` as a SQL string literal in this dialect, used by the query editor's parameter
+    /// binding. MySQL / MariaDB doubles backslashes (their strings honour `\` escapes unless
+    /// `NO_BACKSLASH_ESCAPES` is set); PostgreSQL wraps an `E'...'` escape string, where
+    /// backslash escapes apply whether `standard_conforming_strings` is on or off; the other
+    /// dialects only double their quotes and keep everything else as written.
     pub fn string_literal(self, value: &str) -> String {
         match self {
             // MySQL treats `\` as an escape in string literals (unless the server runs with

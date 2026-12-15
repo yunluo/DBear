@@ -7068,7 +7068,9 @@ fn move_table_remark(
     old_name: &str,
     new_name: &str,
 ) -> bool {
-    let new_key = match old_name.rsplit_once('.') {
+    // Same split as `objects::schema_of`/`object_display`: the first dot separates the schema
+    // prefix from the object name.
+    let new_key = match old_name.split_once('.') {
         Some((schema, _)) if !new_name.contains('.') => format!("{schema}.{new_name}"),
         _ => new_name.to_string(),
     };
@@ -7319,6 +7321,19 @@ mod tests {
         assert!(remove_schema_table_remarks(&mut tree, "c1", "db", "sales"));
         assert!(tree.is_empty());
 
+        // A schema prefix must distinguish `public` from `public2` (the dot is part of the key).
+        put(&mut tree, "c1", "db", "public.users", "客户表");
+        put(&mut tree, "c1", "db", "public2.users", "另一个");
+        assert!(remove_schema_table_remarks(&mut tree, "c1", "db", "public"));
+        assert_eq!(
+            tree["c1"]["db"].keys().collect::<Vec<_>>(),
+            ["public2.users"]
+        );
+        assert!(remove_schema_table_remarks(
+            &mut tree, "c1", "db", "public2"
+        ));
+        assert!(tree.is_empty());
+
         // Renaming a table moves its remark, keeping the schema prefix of the old key.
         put(&mut tree, "c1", "db", "public.users", "客户表");
         assert!(move_table_remark(
@@ -7340,6 +7355,27 @@ mod tests {
             "public.missing",
             "x"
         ));
+
+        // Schema-less engines rename the bare key; a qualified new name is taken as given.
+        put(&mut tree, "c1", "db", "users", "客户表");
+        assert!(move_table_remark(
+            &mut tree, "c1", "db", "users", "accounts"
+        ));
+        assert_eq!(
+            tree["c1"]["db"].get("accounts").map(String::as_str),
+            Some("客户表")
+        );
+        assert!(move_table_remark(
+            &mut tree,
+            "c1",
+            "db",
+            "accounts",
+            "sales.accounts"
+        ));
+        assert_eq!(
+            tree["c1"]["db"].get("sales.accounts").map(String::as_str),
+            Some("客户表")
+        );
     }
 
     /// Flipping the appearance redraws the kit's components with the new palette — the same

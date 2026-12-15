@@ -787,21 +787,29 @@ impl AppView {
     }
 
     /// Whether query tab `index` runs against MySQL / MariaDB, where `#` also starts a comment
-    /// (so the comment toggle removes it).
+    /// (so the comment toggle uses it). A group tab counts as MySQL only when every live target
+    /// is MySQL — a mixed group toggles `--`, which MySQL accepts as well. The group's members
+    /// are resolved live, not from the previous run's `batch.targets` snapshot.
     pub(super) fn query_uses_hash_comments(&self, index: usize) -> bool {
-        self.queries
-            .get(index)
-            .and_then(|tab| {
-                tab.connection_index.or_else(|| {
-                    tab.batch
-                        .as_ref()
-                        .and_then(|batch| batch.targets.first())
-                        .and_then(|target| target.connection_index)
-                })
-            })
-            .is_some_and(|connection| {
-                self.driver_dialect(connection) == dbear_core::DriverDialect::Mysql
-            })
+        let Some(tab) = self.queries.get(index) else {
+            return false;
+        };
+        if let Some(batch) = tab.batch.as_ref() {
+            let mut any = false;
+            for target in self.resolve_group_targets(batch.group_id) {
+                let Some(connection_index) = target.connection_index else {
+                    continue;
+                };
+                any = true;
+                if self.driver_dialect(connection_index) != dbear_core::DriverDialect::Mysql {
+                    return false;
+                }
+            }
+            return any;
+        }
+        tab.connection_index.is_some_and(|connection| {
+            self.driver_dialect(connection) == dbear_core::DriverDialect::Mysql
+        })
     }
 
     /// The toolbar's run timer: live while the query runs, then how long the last run took.

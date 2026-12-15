@@ -1211,6 +1211,14 @@ impl AppView {
         let Some(database) = self.database_name(connection_index, database_index) else {
             return;
         };
+        // Capture the identity before the round-trip: a disconnect while DROP is in flight must
+        // not skip the remark cleanup (the schema is gone on the server either way).
+        let database_name = database.clone();
+        let connection_id = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.id.clone())
+            .unwrap_or_default();
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let result = match runtime
@@ -1229,22 +1237,14 @@ impl AppView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(()) => {
-                        let connection = view.connection_arc(connection_index);
-                        let database_name = view.database_name(connection_index, database_index);
-                        if let (Some(connection), Some(database_name)) = (connection, database_name)
-                        {
-                            let connection_id = view
-                                .connections
-                                .get(connection_index)
-                                .map(|node| node.profile.id.clone())
-                                .unwrap_or_default();
-                            // The dropped schema's tables carried `schema.table` remark keys.
-                            view.forget_schema_table_remarks(
-                                &connection_id,
-                                &database_name,
-                                &schema,
-                                cx,
-                            );
+                        // The dropped schema's tables carried `schema.table` remark keys.
+                        view.forget_schema_table_remarks(
+                            &connection_id,
+                            &database_name,
+                            &schema,
+                            cx,
+                        );
+                        if let Some(connection) = view.connection_arc(connection_index) {
                             view.load_schemas(
                                 connection_index,
                                 database_index,

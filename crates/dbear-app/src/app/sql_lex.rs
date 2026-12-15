@@ -362,7 +362,9 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
             b'\'' => {
                 // On PostgreSQL `E'...'` (the escape-string literal) honours backslash
                 // escapes inside the quotes, so `E'it\'s :id'` is one string, not one that
-                // ends before `:id`.
+                // ends before `:id`. Residual limits shared with the lexer's MySQL mode:
+                // `U&'...'` prefixes and a server running `standard_conforming_strings=off`
+                // are not detected, since the client does not know the server's mode.
                 let escape_prefix = !mysql
                     && i >= 1
                     && matches!(bytes[i - 1], b'e' | b'E')
@@ -465,11 +467,11 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
                 .is_some_and(|&byte| is_word_byte(byte) && !byte.is_ascii_digit())
                 && (i == 0 || (bytes[i - 1] != b':' && !bytes[i - 1].is_ascii_digit())) =>
             {
-                // `:name`: a bind parameter (DBeaver's); the name starts with a letter or
-                // underscore, so a PostgreSQL slice (`arr[:2]`) or a bare clock time
-                // (`12:30`) is not one. A `::type` cast is two stray colons: the first
-                // falls through here (no word follows), the second is skipped by the
-                // `!= ':'` check.
+                // `:name`: a bind parameter (DBeaver's); the name starts with a word byte
+                // other than a digit (letters, underscore, `$`, non-ASCII), so a PostgreSQL
+                // slice (`arr[:2]`), a bare clock time (`12:30`) and `:1` positional tokens
+                // are not ones. A `::type` cast is two stray colons: the first falls through
+                // here (no word follows), the second is skipped by the `!= ':'` check.
                 let mut end = i + 1;
                 while end < len
                     && is_word_byte(bytes[end])
@@ -947,7 +949,7 @@ mod tests {
         // a PostgreSQL escape string (`E'it\'s :id'`) are not parameters where they should
         // not be.
         assert_eq!(
-            param_names("SELECT 1::numeric, @@x, 12:30, :v", false),
+            param_names("SELECT 1::numeric, @@x, 12:30, :1, :v", false),
             [("v".to_string(), true)]
         );
         assert_eq!(
