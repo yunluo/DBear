@@ -230,6 +230,20 @@ impl SqlEditor {
     }
 
     /// The editor's text right now (the selection offsets index into exactly this).
+    /// Whether the inner editor's search panel is open (Ctrl+F / Ctrl+H, gpui-kit built-in).
+    pub(crate) fn search_open(&self, cx: &App) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.read(cx).search_session().open)
+    }
+
+    /// Whether the open search panel is in replace mode (Ctrl+H).
+    pub(crate) fn search_replace_mode(&self, cx: &App) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.read(cx).search_session().replace_mode)
+    }
+
     pub(crate) fn live_text(&self, cx: &App) -> String {
         match self.state.as_ref() {
             Some(state) => state.read(cx).value().to_string(),
@@ -869,6 +883,56 @@ mod tests {
             .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
             .unwrap_or_default();
         assert_eq!(copied, selected, "Ctrl+C should copy the selected script");
+    }
+
+    /// Ctrl+F / Ctrl+H open the built-in find/replace panel of the wrapped editor, and Escape
+    /// closes it again — the same keymap the information log and the error pages rely on.
+    #[gpui_kit::test]
+    fn ctrl_f_opens_find_and_ctrl_h_adds_replace(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let harness = cx.update(|cx| {
+            cx.new(|cx| PreviewHarness {
+                editor: cx.new(SqlEditor::new),
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        // Click into the editor so its inner state holds focus (and its key context).
+        cx.simulate_mouse_down(
+            point(px(20.), px(30.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(20.), px(30.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+
+        let search_state = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let editor = harness.read(cx).editor.clone();
+                let editor = editor.read(cx);
+                (editor.search_open(cx), editor.search_replace_mode(cx))
+            })
+        };
+        cx.simulate_keystrokes("ctrl-f");
+        let (open, replace) = search_state(&mut cx);
+        assert!(open, "Ctrl+F should open the find panel");
+        assert!(!replace, "plain Ctrl+F should not switch to replace mode");
+        cx.simulate_keystrokes("escape");
+        let (open, _) = search_state(&mut cx);
+        assert!(!open, "Escape should close the find panel");
+        cx.simulate_keystrokes("ctrl-h");
+        let (open, replace) = search_state(&mut cx);
+        assert!(
+            open && replace,
+            "Ctrl+H should open the find panel in replace mode"
+        );
     }
 
     #[gpui_kit::test]
