@@ -34,12 +34,13 @@ pub use model::{
     BackupObjectKind, CatalogKind, CatalogList, CellValue, CheckDef, CollectionDefinition,
     ColumnDef, ColumnInfo, ConnectionConfig, ConnectionProfile, DatabaseInfo, DatabaseOptions,
     DriverId, ExcludeDef, FilterCondition, FilterConjunction, FilterGroup, FilterNode,
-    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, LockInfo, ObjectCreate, ObjectDump,
-    ObjectKind, ObjectNamespace, PageRequest, QueryResult, RowInsert, RowUpdate, RuleDef,
-    SECRET_ODBC_CONNECTION_STRING, SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection,
-    SavedQuery, SavedTransfer, SessionInfo, SortColumn, TableInfo, TableOptions, TablePage,
-    TableSchema, TableStatus, TransferMode, TriggerDef, UniqueKeyDef, profile_secret_fields,
-    reference_order, set_profile_secret_field, strip_odbc_password,
+    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, LockInfo, MetadataHit,
+    MetadataHitKind, MetadataSearch, ObjectCreate, ObjectDump, ObjectKind, ObjectNamespace,
+    PageRequest, QueryResult, RowInsert, RowUpdate, RuleDef, SECRET_ODBC_CONNECTION_STRING,
+    SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection, SavedQuery, SavedTransfer,
+    SessionInfo, SortColumn, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
+    TransferMode, TriggerDef, UniqueKeyDef, like_pattern, profile_secret_fields, reference_order,
+    set_profile_secret_field, strip_odbc_password,
 };
 pub use model::{query_row_limit, set_query_row_limit};
 pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};

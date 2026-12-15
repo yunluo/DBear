@@ -270,6 +270,80 @@ pub struct ObjectCreate {
     pub values: Vec<(String, Option<String>)>,
 }
 
+/// The kind of object a metadata search found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataHitKind {
+    Table,
+    View,
+    Column,
+    Routine,
+}
+
+/// Which object types a metadata search considers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MetadataSearch {
+    pub tables: bool,
+    pub views: bool,
+    pub columns: bool,
+    pub routines: bool,
+}
+
+impl MetadataSearch {
+    /// Whether at least one object type is selected.
+    pub fn any(self) -> bool {
+        self.tables || self.views || self.columns || self.routines
+    }
+}
+
+/// One object found by a metadata search (the 全局搜索 dialog).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataHit {
+    /// What matched.
+    pub kind: MetadataHitKind,
+    /// The database the object lives in (empty when the engine has no databases).
+    pub database: String,
+    /// The schema holding the object (PostgreSQL); `None` on engines without schemas.
+    pub schema: Option<String>,
+    /// For a column hit, the table that holds the column; `None` otherwise.
+    pub container: Option<String>,
+    /// The matched object's own (unqualified) name.
+    pub name: String,
+    /// The object's comment/remarks, when the engine stores one.
+    pub comment: Option<String>,
+}
+
+impl MetadataHit {
+    /// The fully qualified object name a navigator can open, e.g. `public.users` or
+    /// `public.orders.customer_id`.
+    pub fn qualified_name(&self) -> String {
+        let mut name = String::new();
+        if let Some(schema) = &self.schema {
+            name.push_str(schema);
+            name.push('.');
+        }
+        if let Some(container) = &self.container {
+            name.push_str(container);
+            name.push('.');
+        }
+        name.push_str(&self.name);
+        name
+    }
+}
+
+/// Escape a search substring into a LIKE/ILIKE pattern body: `%`/`_`/`\` lose their wildcard
+/// meaning, so callers wrap the result with `%` on both ends and pass `ESCAPE '\'` where the
+/// engine has no default escape character.
+pub fn like_pattern(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnInfo {
     pub name: String,

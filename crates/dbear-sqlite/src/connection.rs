@@ -4,9 +4,10 @@ use async_trait::async_trait;
 use dbear_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterCondition, FilterConjunction, FilterNode,
-    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, ObjectDump, ObjectKind, PageRequest,
-    QueryResult, Result, RowInsert, RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage,
-    TableSchema, TableStatus, TriggerDef, UniqueKeyDef, ViewDetails, ViewEdit, ViewInfo,
+    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, MetadataHit, MetadataHitKind,
+    MetadataSearch, ObjectDump, ObjectKind, PageRequest, QueryResult, Result, RowInsert, RowUpdate,
+    ScriptSession, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef,
+    UniqueKeyDef, ViewDetails, ViewEdit, ViewInfo, like_pattern,
 };
 use futures_util::TryStreamExt;
 use sqlx::error::DatabaseError;
@@ -241,6 +242,97 @@ impl Connection for SqliteConnection {
             });
         }
         Ok(tables)
+    }
+
+    async fn search_metadata(
+        &self,
+        _database: Option<&str>,
+        pattern: &str,
+        kinds: MetadataSearch,
+        limit: usize,
+    ) -> Result<Vec<MetadataHit>> {
+        // A file database: the tree shows `main` (plus attached files), and `sqlite_master`
+        // covers the main file's objects, so the database scope is ignored.
+        let like = format!("%{}%", like_pattern(pattern));
+        let mut hits = Vec::new();
+
+        if kinds.tables || kinds.views {
+            let types = match (kinds.tables, kinds.views) {
+                (true, true) => "('table', 'view')",
+                (true, false) => "('table')",
+                (false, true) => "('view')",
+                (false, false) => unreachable!(),
+            };
+            let sql = format!(
+                "SELECT name, type FROM sqlite_master \
+                 WHERE type IN {types} AND name NOT LIKE 'sqlite_%' \
+                   AND name LIKE ?1 ESCAPE '\\' ORDER BY name LIMIT ?2"
+            );
+            let rows = sqlx::query(AssertSqlSafe(sql))
+                .bind(&like)
+                .bind(limit as i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_query_error)?;
+            for row in rows {
+                let name: String = row.try_get("name").map_err(map_query_error)?;
+                let kind: String = row.try_get("type").map_err(map_query_error)?;
+                hits.push(MetadataHit {
+                    kind: if kind == "view" {
+                        MetadataHitKind::View
+                    } else {
+                        MetadataHitKind::Table
+                    },
+                    database: String::new(),
+                    schema: None,
+                    container: None,
+                    name,
+                    comment: None,
+                });
+            }
+        }
+
+        if kinds.columns && hits.len() < limit {
+            // SQLite has no column catalog: read every object's columns via `table_xinfo`
+            // (it also reports generated columns) and keep the matches. Like `LIKE`, the
+            // match ignores ASCII case.
+            let rows = sqlx::query(
+                "SELECT name FROM sqlite_master \
+                 WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_query_error)?;
+            for table_row in rows {
+                let table: String = table_row.try_get("name").map_err(map_query_error)?;
+                let columns = sqlx::query(AssertSqlSafe(format!(
+                    "PRAGMA table_xinfo({})",
+                    quote_identifier(&table)
+                )))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_query_error)?;
+                for column in columns {
+                    let name: String = column.try_get("name").map_err(map_query_error)?;
+                    if !name.to_lowercase().contains(&pattern.to_lowercase()) {
+                        continue;
+                    }
+                    hits.push(MetadataHit {
+                        kind: MetadataHitKind::Column,
+                        database: String::new(),
+                        schema: None,
+                        container: Some(table.clone()),
+                        name,
+                        comment: None,
+                    });
+                    if hits.len() >= limit {
+                        return Ok(hits);
+                    }
+                }
+            }
+        }
+
+        Ok(hits)
     }
 
     async fn columns(&self, _database: &str, table: &str) -> Result<Vec<ColumnInfo>> {

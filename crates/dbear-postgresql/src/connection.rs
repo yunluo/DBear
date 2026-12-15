@@ -5,11 +5,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbear_core::{
     BackupObjectKind, CatalogKind, CatalogList, CellValue, ColumnInfo, Connection, DatabaseInfo,
-    DatabaseOptions, DriverId, Error, FilterNode, LockInfo, ObjectDump, ObjectKind,
-    ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
-    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, SessionInfo,
-    TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit,
-    UserEditSection, ViewDetails, ViewEdit,
+    DatabaseOptions, DriverId, Error, FilterNode, LockInfo, MetadataHit, MetadataHitKind,
+    MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
+    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
+    RowUpdate, ScriptSession, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus,
+    UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit, like_pattern,
 };
 use futures_util::TryStreamExt;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -452,6 +452,138 @@ impl Connection for PostgresConnection {
             });
         }
         Ok(tables)
+    }
+
+    async fn search_metadata(
+        &self,
+        database: Option<&str>,
+        pattern: &str,
+        kinds: MetadataSearch,
+        limit: usize,
+    ) -> Result<Vec<MetadataHit>> {
+        // One database, or every database the server exposes. Databases that refuse a
+        // connection are skipped: the sweep is best-effort, one unreadable database should
+        // not hide the hits in the rest.
+        let databases: Vec<String> = match database.map(str::trim).filter(|d| !d.is_empty()) {
+            Some(name) => vec![name.to_string()],
+            None => match self.list_databases().await {
+                Ok(list) => list.into_iter().map(|db| db.name).collect(),
+                Err(_) => Vec::new(),
+            },
+        };
+        let like = format!("%{}%", like_pattern(pattern));
+        let mut hits = Vec::new();
+        for database in &databases {
+            let Ok(pool) = self.pool(Some(database)).await else {
+                continue;
+            };
+            if (kinds.tables || kinds.views) && hits.len() < limit {
+                let relkinds = match (kinds.tables, kinds.views) {
+                    (true, true) => "('r','p','v','m','f')",
+                    (true, false) => "('r','p')",
+                    (false, true) => "('v','m','f')",
+                    (false, false) => unreachable!(),
+                };
+                let sql = format!(
+                    "SELECT n.nspname, c.relname, c.relkind::text, \
+                            obj_description(c.oid, 'pg_class') \
+                     FROM pg_class c \
+                     JOIN pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
+                       AND c.relkind IN {relkinds} \
+                       AND c.relname ILIKE $1 \
+                     ORDER BY n.nspname, c.relname LIMIT $2"
+                );
+                let rows = sqlx::query(AssertSqlSafe(sql))
+                    .bind(&like)
+                    .bind((limit - hits.len()) as i64)
+                    .fetch_all(&pool)
+                    .await
+                    .map_err(map_query_error)?;
+                for row in rows {
+                    let schema: String = row.try_get(0).map_err(map_query_error)?;
+                    let object: String = row.try_get(1).map_err(map_query_error)?;
+                    let relkind: String = row.try_get(2).map_err(map_query_error)?;
+                    let comment: Option<String> = row.try_get(3).unwrap_or(None);
+                    let kind = match relkind.as_str() {
+                        "v" | "m" | "f" => MetadataHitKind::View,
+                        _ => MetadataHitKind::Table,
+                    };
+                    hits.push(MetadataHit {
+                        kind,
+                        database: database.clone(),
+                        schema: Some(schema),
+                        container: None,
+                        name: object,
+                        comment,
+                    });
+                }
+            }
+            if kinds.columns && hits.len() < limit {
+                let sql = "SELECT n.nspname, c.relname, a.attname, \
+                                  col_description(c.oid, a.attnum) \
+                           FROM pg_attribute a \
+                           JOIN pg_class c ON c.oid = a.attrelid \
+                           JOIN pg_namespace n ON n.oid = c.relnamespace \
+                           WHERE n.nspname NOT LIKE 'pg\\_%' \
+                             AND n.nspname <> 'information_schema' \
+                             AND c.relkind IN ('r','p','v','m','f') \
+                             AND a.attnum > 0 AND NOT a.attisdropped \
+                             AND a.attname ILIKE $1 \
+                           ORDER BY n.nspname, c.relname, a.attnum LIMIT $2";
+                let rows = sqlx::query(sql)
+                    .bind(&like)
+                    .bind((limit - hits.len()) as i64)
+                    .fetch_all(&pool)
+                    .await
+                    .map_err(map_query_error)?;
+                for row in rows {
+                    let schema: String = row.try_get(0).map_err(map_query_error)?;
+                    let table: String = row.try_get(1).map_err(map_query_error)?;
+                    let column: String = row.try_get(2).map_err(map_query_error)?;
+                    let comment: Option<String> = row.try_get(3).unwrap_or(None);
+                    hits.push(MetadataHit {
+                        kind: MetadataHitKind::Column,
+                        database: database.clone(),
+                        schema: Some(schema),
+                        container: Some(table),
+                        name: column,
+                        comment,
+                    });
+                }
+            }
+            if kinds.routines && hits.len() < limit {
+                let sql = "SELECT n.nspname, p.proname \
+                           FROM pg_proc p \
+                           JOIN pg_namespace n ON n.oid = p.pronamespace \
+                           WHERE n.nspname NOT LIKE 'pg\\_%' \
+                             AND n.nspname <> 'information_schema' \
+                             AND p.proname ILIKE $1 \
+                           ORDER BY n.nspname, p.proname LIMIT $2";
+                let rows = sqlx::query(sql)
+                    .bind(&like)
+                    .bind((limit - hits.len()) as i64)
+                    .fetch_all(&pool)
+                    .await
+                    .map_err(map_query_error)?;
+                for row in rows {
+                    let schema: String = row.try_get(0).map_err(map_query_error)?;
+                    let name: String = row.try_get(1).map_err(map_query_error)?;
+                    hits.push(MetadataHit {
+                        kind: MetadataHitKind::Routine,
+                        database: database.clone(),
+                        schema: Some(schema),
+                        container: None,
+                        name,
+                        comment: None,
+                    });
+                }
+            }
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        Ok(hits)
     }
 
     async fn columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>> {

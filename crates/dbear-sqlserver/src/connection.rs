@@ -5,11 +5,11 @@ use async_trait::async_trait;
 use dbear_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef, IndexDef,
-    ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result,
-    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate,
-    ServerSecurableGrant, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef,
-    UniqueKeyDef, UserAccount, UserDetails, UserEdit, UserEditSection, UserMapping, ViewDetails,
-    ViewEdit, ViewInfo,
+    MetadataHit, MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow,
+    PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
+    RoutineKind, RowInsert, RowUpdate, ServerSecurableGrant, TableInfo, TableOptions, TablePage,
+    TableSchema, TableStatus, TriggerDef, UniqueKeyDef, UserAccount, UserDetails, UserEdit,
+    UserEditSection, UserMapping, ViewDetails, ViewEdit, ViewInfo, like_pattern,
 };
 use futures_util::TryStreamExt;
 use tiberius::{QueryItem, Row, ToSql};
@@ -412,6 +412,127 @@ impl Connection for SqlServerConnection {
             });
         }
         Ok(tables)
+    }
+
+    async fn search_metadata(
+        &self,
+        database: Option<&str>,
+        pattern: &str,
+        kinds: MetadataSearch,
+        limit: usize,
+    ) -> Result<Vec<MetadataHit>> {
+        // One database, or every user database (`sys.databases`, as `list_databases` shows
+        // them). In a sweep a database whose objects cannot be read is skipped; an explicitly
+        // picked database reports its error.
+        let explicit = database.map(str::trim).filter(|name| !name.is_empty());
+        let databases: Vec<String> = match explicit {
+            Some(name) => vec![name.to_string()],
+            None => match self.list_databases().await {
+                Ok(list) => list.into_iter().map(|db| db.name).collect(),
+                Err(_) => Vec::new(),
+            },
+        };
+        let like = format!("%{}%", like_pattern(pattern));
+        let mut hits = Vec::new();
+        for database in &databases {
+            let db = quote_identifier(database);
+            if (kinds.tables || kinds.views) && hits.len() < limit {
+                let sql = format!(
+                    "SELECT TOP {limit} t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE, \
+                            CAST(ep.value AS nvarchar(max)) \
+                     FROM {db}.INFORMATION_SCHEMA.TABLES t \
+                     LEFT JOIN {db}.sys.extended_properties ep \
+                       ON ep.class = 1 AND ep.minor_id = 0 AND ep.name = N'MS_Description' \
+                      AND ep.major_id = OBJECT_ID(QUOTENAME(t.TABLE_SCHEMA) + N'.' \
+                                                 + QUOTENAME(t.TABLE_NAME)) \
+                     WHERE t.TABLE_NAME LIKE @P1 ESCAPE '\\' \
+                     ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME",
+                    db = db
+                );
+                match self.run(None, &sql, &[Some(like.clone())]).await {
+                    Ok(result) => {
+                        for row in &result.rows {
+                            let schema = text_cell(row, 0);
+                            let name = text_cell(row, 1);
+                            let table_type = text_cell(row, 2);
+                            let comment = text_cell(row, 3);
+                            hits.push(MetadataHit {
+                                kind: if table_type.eq_ignore_ascii_case("VIEW") {
+                                    MetadataHitKind::View
+                                } else {
+                                    MetadataHitKind::Table
+                                },
+                                database: database.clone(),
+                                schema: Some(schema),
+                                container: None,
+                                name,
+                                comment: if comment.is_empty() {
+                                    None
+                                } else {
+                                    Some(comment)
+                                },
+                            });
+                        }
+                    }
+                    Err(_) if explicit.is_none() => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            if kinds.columns && hits.len() < limit {
+                let sql = format!(
+                    "SELECT TOP {limit} c.TABLE_SCHEMA, c.TABLE_NAME, c.COLUMN_NAME \
+                     FROM {db}.INFORMATION_SCHEMA.COLUMNS c \
+                     WHERE c.COLUMN_NAME LIKE @P1 ESCAPE '\\' \
+                     ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION",
+                    db = db
+                );
+                match self.run(None, &sql, &[Some(like.clone())]).await {
+                    Ok(result) => {
+                        for row in &result.rows {
+                            hits.push(MetadataHit {
+                                kind: MetadataHitKind::Column,
+                                database: database.clone(),
+                                schema: Some(text_cell(row, 0)),
+                                container: Some(text_cell(row, 1)),
+                                name: text_cell(row, 2),
+                                comment: None,
+                            });
+                        }
+                    }
+                    Err(_) if explicit.is_none() => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            if kinds.routines && hits.len() < limit {
+                let sql = format!(
+                    "SELECT TOP {limit} ROUTINE_SCHEMA, ROUTINE_NAME, ROUTINE_TYPE \
+                     FROM {db}.INFORMATION_SCHEMA.ROUTINES \
+                     WHERE ROUTINE_NAME LIKE @P1 ESCAPE '\\' \
+                     ORDER BY ROUTINE_SCHEMA, ROUTINE_NAME",
+                    db = db
+                );
+                match self.run(None, &sql, &[Some(like.clone())]).await {
+                    Ok(result) => {
+                        for row in &result.rows {
+                            hits.push(MetadataHit {
+                                kind: MetadataHitKind::Routine,
+                                database: database.clone(),
+                                schema: Some(text_cell(row, 0)),
+                                container: None,
+                                name: text_cell(row, 1),
+                                comment: None,
+                            });
+                        }
+                    }
+                    Err(_) if explicit.is_none() => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        Ok(hits)
     }
 
     async fn columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>> {

@@ -8,9 +8,9 @@ use crate::dialect::DriverDialect;
 use crate::error::{Error, Result};
 use crate::model::{
     BackupObjectKind, CatalogKind, CatalogList, CollectionDefinition, ColumnInfo, ConnectionConfig,
-    ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, FilterNode, LockInfo, ObjectCreate,
-    ObjectDump, ObjectNamespace, PageRequest, QueryResult, RowInsert, RowUpdate, SessionInfo,
-    TableInfo, TablePage, TableSchema, TableStatus,
+    ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, FilterNode, LockInfo, MetadataHit,
+    MetadataSearch, ObjectCreate, ObjectDump, ObjectNamespace, PageRequest, QueryResult, RowInsert,
+    RowUpdate, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus,
 };
 use crate::properties::{PrivilegeAction, TableProperties, TablePropertyChanges};
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
@@ -705,6 +705,24 @@ pub trait Connection: Send + Sync {
     /// List the stored routines (functions and procedures) of a database, ordered by name, for
     /// the backup object tree.
     async fn list_routines(&self, database: &str) -> Result<Vec<String>>;
+
+    /// Search metadata objects (tables/views/columns/routines) whose name matches `pattern`
+    /// (case-insensitive; on SQL engines `%`/`_` also work as LIKE wildcards), for the
+    /// 全局搜索 dialog. `database` scopes the search — `None` lets the engine search
+    /// everything it can reach in one pass (server-wide catalogs), `Some(db)` restricts it.
+    /// `kinds` selects which object types count; at most `limit` hits are returned. Engines
+    /// without a searchable catalog keep the error default.
+    async fn search_metadata(
+        &self,
+        _database: Option<&str>,
+        _pattern: &str,
+        _kinds: MetadataSearch,
+        _limit: usize,
+    ) -> Result<Vec<MetadataHit>> {
+        Err(Error::Query(
+            "This engine does not support metadata search.".into(),
+        ))
+    }
 
     /// List the scheduled events of a database, ordered by name, for the backup object tree.
     async fn list_events(&self, database: &str) -> Result<Vec<String>>;

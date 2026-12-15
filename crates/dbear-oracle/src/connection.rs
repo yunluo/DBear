@@ -4,10 +4,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dbear_core::{
     BackupObjectKind, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId, Error,
-    FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit,
-    UserEditSection, ViewDetails, ViewEdit,
+    FilterNode, MetadataHit, MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind,
+    ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
+    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema,
+    TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
+    like_pattern,
 };
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
 
@@ -240,6 +241,65 @@ pub(crate) fn bind_refs(binds: &[String]) -> Vec<&dyn ToDbValue> {
     binds.iter().map(|value| value as &dyn ToDbValue).collect()
 }
 
+/// Run one metadata-search query and map its rows to [`MetadataHit`]s. The first column is the
+/// owner (the schema); a column query carries the table name in column 2 and the hit name in
+/// column 3, an object query the name in column 2.
+async fn oracle_hits(
+    connection: &OracleConnection,
+    sql: String,
+    binds: Vec<String>,
+    kind: MetadataHitKind,
+    with_comment: bool,
+) -> Result<Vec<MetadataHit>> {
+    connection
+        .with_conn(move |raw| {
+            let refs = bind_refs(&binds);
+            let cursor = raw.query(&sql, &refs).map_err(map_query_error)?;
+            let mut hits = Vec::new();
+            for row in cursor {
+                let row = row.map_err(map_query_error)?;
+                let owner = row
+                    .get::<Option<String>>(0)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let container = if kind == MetadataHitKind::Column {
+                    row.get::<Option<String>>(1).ok().flatten()
+                } else {
+                    None
+                };
+                let name_column = if kind == MetadataHitKind::Column {
+                    2
+                } else {
+                    1
+                };
+                let name = row
+                    .get::<Option<String>>(name_column)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let comment = if with_comment {
+                    row.get::<Option<String>>(3).ok().flatten()
+                } else {
+                    None
+                };
+                if owner.is_empty() || name.is_empty() {
+                    continue;
+                }
+                hits.push(MetadataHit {
+                    kind,
+                    database: String::new(),
+                    schema: Some(owner),
+                    container,
+                    name,
+                    comment: comment.filter(|text| !text.is_empty()),
+                });
+            }
+            Ok(hits)
+        })
+        .await
+}
+
 /// Map an `oracledb` error to a Navicat-style message: `ORA-nnnnn - <message>` for server errors.
 pub(crate) fn map_query_error(error: oracledb::Error) -> Error {
     if let oracledb::ErrorKind::DbError(db_error) = error.kind() {
@@ -365,6 +425,114 @@ impl Connection for OracleConnection {
             Ok(tables)
         })
         .await
+    }
+
+    async fn search_metadata(
+        &self,
+        _database: Option<&str>,
+        pattern: &str,
+        kinds: MetadataSearch,
+        limit: usize,
+    ) -> Result<Vec<MetadataHit>> {
+        // Oracle connects to one instance (the tree shows it as a single database), so the
+        // whole visible catalog is searched — matching what `list_tables` shows.
+        let like = format!("%{}%", like_pattern(pattern));
+        let mut hits = Vec::new();
+
+        if kinds.tables || kinds.views {
+            let object_types = match (kinds.tables, kinds.views) {
+                (true, true) => "('TABLE','VIEW')",
+                (true, false) => "('TABLE')",
+                (false, true) => "('VIEW')",
+                (false, false) => unreachable!(),
+            };
+            let sql = format!(
+                "SELECT owner, object_name, object_type, comments FROM ( \
+                   SELECT o.owner, o.object_name, o.object_type, c.comments \
+                   FROM all_objects o \
+                   LEFT JOIN all_tab_comments c \
+                     ON c.owner = o.owner AND c.table_name = o.object_name \
+                   WHERE o.object_type IN {object_types} \
+                     AND UPPER(o.object_name) LIKE UPPER(:1) ESCAPE '\\' \
+                   ORDER BY o.owner, o.object_name \
+                 ) WHERE ROWNUM <= {limit}"
+            );
+            let binds = vec![like.clone()];
+            hits.extend(
+                self.with_conn(move |connection| {
+                    let refs = bind_refs(&binds);
+                    let cursor = connection.query(&sql, &refs).map_err(map_query_error)?;
+                    let mut hits = Vec::new();
+                    for row in cursor {
+                        let row = row.map_err(map_query_error)?;
+                        let owner = row
+                            .get::<Option<String>>(0)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        let name = row
+                            .get::<Option<String>>(1)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        let object_type = row
+                            .get::<Option<String>>(2)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        let comment = row.get::<Option<String>>(3).ok().flatten();
+                        if owner.is_empty() || name.is_empty() {
+                            continue;
+                        }
+                        hits.push(MetadataHit {
+                            kind: if object_type.eq_ignore_ascii_case("VIEW") {
+                                MetadataHitKind::View
+                            } else {
+                                MetadataHitKind::Table
+                            },
+                            database: String::new(),
+                            schema: Some(owner),
+                            container: None,
+                            name,
+                            comment: comment.filter(|text| !text.is_empty()),
+                        });
+                    }
+                    Ok(hits)
+                })
+                .await?,
+            );
+        }
+        if kinds.columns && hits.len() < limit {
+            let sql = format!(
+                "SELECT owner, table_name, column_name, comments FROM ( \
+                   SELECT c.owner, c.table_name, c.column_name, cc.comments \
+                   FROM all_tab_cols c \
+                   LEFT JOIN all_col_comments cc \
+                     ON cc.owner = c.owner AND cc.table_name = c.table_name \
+                        AND cc.column_name = c.column_name \
+                   WHERE c.hidden_column = 'NO' \
+                     AND UPPER(c.column_name) LIKE UPPER(:1) ESCAPE '\\' \
+                   ORDER BY c.owner, c.table_name, c.column_id \
+                 ) WHERE ROWNUM <= {limit}"
+            );
+            let binds = vec![like.clone()];
+            hits.extend(oracle_hits(self, sql, binds, MetadataHitKind::Column, true).await?);
+        }
+        if kinds.routines && hits.len() < limit {
+            let sql = format!(
+                "SELECT owner, object_name, '' FROM ( \
+                   SELECT owner, object_name, '' \
+                   FROM all_objects \
+                   WHERE object_type IN ('FUNCTION','PROCEDURE','PACKAGE','TRIGGER') \
+                     AND UPPER(object_name) LIKE UPPER(:1) ESCAPE '\\' \
+                   ORDER BY owner, object_name \
+                 ) WHERE ROWNUM <= {limit}"
+            );
+            let binds = vec![like];
+            hits.extend(oracle_hits(self, sql, binds, MetadataHitKind::Routine, false).await?);
+        }
+        hits.truncate(limit);
+        Ok(hits)
     }
 
     async fn columns(&self, _database: &str, table: &str) -> Result<Vec<ColumnInfo>> {

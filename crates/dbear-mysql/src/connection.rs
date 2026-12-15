@@ -6,12 +6,12 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use dbear_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterCondition, FilterConjunction, FilterNode,
-    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, ObjectDump, ObjectKind,
-    ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
-    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, TableInfo,
-    TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UserAccount, UserDetails,
-    UserEdit, ViewDetails, ViewEdit, format_member_list, is_member_list_type, is_numeric_type,
-    parse_member_list,
+    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, MetadataHit, MetadataHitKind,
+    MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
+    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
+    RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
+    TriggerDef, UserAccount, UserDetails, UserEdit, ViewDetails, ViewEdit, format_member_list,
+    is_member_list_type, is_numeric_type, like_pattern, parse_member_list,
 };
 use futures_util::TryStreamExt;
 use sqlx::mysql::{MySqlColumn, MySqlRow};
@@ -1632,6 +1632,137 @@ impl Connection for MysqlConnection {
 
     fn storage_engines(&self) -> Vec<&'static str> {
         MYSQL_STORAGE_ENGINES.to_vec()
+    }
+
+    async fn search_metadata(
+        &self,
+        database: Option<&str>,
+        pattern: &str,
+        kinds: MetadataSearch,
+        limit: usize,
+    ) -> Result<Vec<MetadataHit>> {
+        let scope = database.map(str::trim).filter(|name| !name.is_empty());
+        // `information_schema` is server-wide, but the proxy fallback path selects a database
+        // first; it exists on every MySQL-protocol engine, whatever the search scope is.
+        let fallback = scope.unwrap_or("information_schema");
+        let mut connection = self.database_connection(fallback).await?;
+        let like = format!("%{}%", like_pattern(pattern));
+        // The escape character travels as a bind: the text-protocol literal (`_utf8mb4 0x5c`)
+        // is one backslash whatever `sql_mode` says about backslashes.
+        let escape: &str = "\\";
+        let mut hits = Vec::new();
+
+        if kinds.tables || kinds.views {
+            let table_types = match (kinds.tables, kinds.views) {
+                (true, true) => "('BASE TABLE', 'VIEW')",
+                (true, false) => "('BASE TABLE')",
+                (false, true) => "('VIEW')",
+                (false, false) => unreachable!(),
+            };
+            let scope_clause = if scope.is_some() {
+                " AND table_schema = ?"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "SELECT table_schema, table_name, table_type, table_comment \
+                 FROM information_schema.tables \
+                 WHERE table_name LIKE ? ESCAPE ? AND table_type IN {table_types}{scope_clause} \
+                 ORDER BY table_schema, table_name LIMIT {limit}"
+            );
+            let mut binds: Vec<&str> = scope.into_iter().collect();
+            binds.push(&like);
+            binds.push(escape);
+            let rows = self
+                .metadata_rows(&mut connection, fallback, &sql, &binds)
+                .await?;
+            for row in rows {
+                let schema: String = row.try_get(0).map_err(map_query_error)?;
+                let name: String = row.try_get(1).map_err(map_query_error)?;
+                let table_type: String = row.try_get(2).map_err(map_query_error)?;
+                let comment: Option<String> = row.try_get(3).unwrap_or(None);
+                hits.push(MetadataHit {
+                    kind: if table_type.eq_ignore_ascii_case("VIEW") {
+                        MetadataHitKind::View
+                    } else {
+                        MetadataHitKind::Table
+                    },
+                    database: schema,
+                    schema: None,
+                    container: None,
+                    name,
+                    comment: comment.filter(|text| !text.is_empty()),
+                });
+            }
+        }
+
+        if kinds.columns && hits.len() < limit {
+            let scope_clause = if scope.is_some() {
+                " AND table_schema = ?"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "SELECT table_schema, table_name, column_name, column_comment \
+                 FROM information_schema.columns \
+                 WHERE column_name LIKE ? ESCAPE ?{scope_clause} \
+                 ORDER BY table_schema, table_name, ordinal_position LIMIT {limit}"
+            );
+            let mut binds: Vec<&str> = scope.into_iter().collect();
+            binds.push(&like);
+            binds.push(escape);
+            let rows = self
+                .metadata_rows(&mut connection, fallback, &sql, &binds)
+                .await?;
+            for row in rows {
+                let schema: String = row.try_get(0).map_err(map_query_error)?;
+                let table: String = row.try_get(1).map_err(map_query_error)?;
+                let column: String = row.try_get(2).map_err(map_query_error)?;
+                let comment: Option<String> = row.try_get(3).unwrap_or(None);
+                hits.push(MetadataHit {
+                    kind: MetadataHitKind::Column,
+                    database: schema,
+                    schema: None,
+                    container: Some(table),
+                    name: column,
+                    comment: comment.filter(|text| !text.is_empty()),
+                });
+            }
+        }
+
+        if kinds.routines && hits.len() < limit {
+            let scope_clause = if scope.is_some() {
+                " AND routine_schema = ?"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "SELECT routine_schema, routine_name, routine_type, routine_comment \
+                 FROM information_schema.routines \
+                 WHERE routine_name LIKE ? ESCAPE ?{scope_clause} \
+                 ORDER BY routine_schema, routine_name LIMIT {limit}"
+            );
+            let mut binds: Vec<&str> = scope.into_iter().collect();
+            binds.push(&like);
+            binds.push(escape);
+            let rows = self
+                .metadata_rows(&mut connection, fallback, &sql, &binds)
+                .await?;
+            for row in rows {
+                let schema: String = row.try_get(0).map_err(map_query_error)?;
+                let name: String = row.try_get(1).map_err(map_query_error)?;
+                hits.push(MetadataHit {
+                    kind: MetadataHitKind::Routine,
+                    database: schema,
+                    schema: None,
+                    container: None,
+                    name,
+                    comment: None,
+                });
+            }
+        }
+
+        Ok(hits)
     }
 
     async fn list_routines(&self, database: &str) -> Result<Vec<String>> {
