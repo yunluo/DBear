@@ -141,6 +141,79 @@ impl SentinelSetup {
             .map_err(connect_error)
     }
 
+    /// Finds the master address by asking the sentinels directly: the shared connection talks to
+    /// the master, and a Redis master does not implement the `SENTINEL` command.
+    async fn master_address(&self) -> Result<(String, u16)> {
+        let mut last_error = None;
+        for addr in &self.nodes {
+            let mut info = match addr.clone().into_connection_info() {
+                Ok(info) => info,
+                Err(error) => {
+                    last_error = Some(connect_error(error));
+                    continue;
+                }
+            };
+            let mut redis_info =
+                RedisConnectionInfo::default().set_protocol(ProtocolVersion::RESP2);
+            if let Some(password) = &self.sentinel_password {
+                redis_info = redis_info.set_password(password.clone());
+            }
+            info = info.set_redis_settings(redis_info);
+            let client = match &self.tls.certs {
+                Some(certs) => match Client::build_with_tls(info, certs.clone()) {
+                    Ok(client) => client,
+                    Err(error) => {
+                        last_error = Some(connect_error(error));
+                        continue;
+                    }
+                },
+                None => match Client::open(info) {
+                    Ok(client) => client,
+                    Err(error) => {
+                        last_error = Some(connect_error(error));
+                        continue;
+                    }
+                },
+            };
+            let mut connection = match connect_client(&client, self.connect_timeout, None).await {
+                Ok(connection) => connection,
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            };
+            let command = cmd_value(
+                "SENTINEL",
+                &["get-master-addr-by-name", self.master.as_str()],
+            );
+            let reply = match connection.req_packed_command(&command).await {
+                Ok(reply) => reply,
+                Err(error) => {
+                    last_error = Some(query_error(error));
+                    continue;
+                }
+            };
+            let Value::Array(parts) = reply else {
+                last_error = Some(Error::Query(format!(
+                    "the sentinels do not know the master {}",
+                    self.master
+                )));
+                continue;
+            };
+            let host = parts.first().and_then(reply::reply_text);
+            let port = parts
+                .get(1)
+                .and_then(reply::reply_integer)
+                .map(|port| port as u16);
+            if let (Some(host), Some(port)) = (host, port) {
+                return Ok((host, port));
+            }
+            last_error = Some(Error::Query("the sentinel returned no master".to_string()));
+        }
+        Err(last_error
+            .unwrap_or_else(|| Error::Connection("no sentinel node could be reached".to_string())))
+    }
+
     /// A plain client for the master this setup discovered, used by the live streams (`MONITOR`
     /// and pub/sub need a `Client`, not the sentinel-wrapped connection).
     fn client_for(&self, host: &str, port: u16, db: i64) -> Result<Client> {
@@ -315,48 +388,40 @@ impl RedisConnection {
                 } else {
                     seeds
                 };
-                let mut builder = ClusterClient::builder(
-                    seeds
-                        .iter()
-                        .map(|(host, port)| {
-                            connection_info(host, *port, 0, &tls, &username, &password)
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                if let Some(username) = &username {
-                    builder = builder.username(username.clone());
-                }
-                if let Some(password) = &password {
-                    builder = builder.password(password.clone());
-                }
-                if tls.enabled {
-                    if tls.insecure {
-                        // `certs()` would force full verification; "Required" means encrypt only.
-                        builder = builder.tls(redis::TlsMode::Insecure);
-                    } else if let Some(certs) = &tls.certs {
-                        builder = builder.certs(certs.clone());
-                    } else {
-                        builder = builder.tls(redis::TlsMode::Secure);
+                let mut cluster_tls = tls.clone();
+                let plain_fallback = cluster_tls.plain_fallback;
+                let cluster = match open_cluster(
+                    &seeds,
+                    &cluster_tls,
+                    &username,
+                    &password,
+                    connect_timeout,
+                    response_timeout,
+                )
+                .await
+                {
+                    Ok(cluster) => cluster,
+                    Err(error) if plain_fallback => {
+                        cluster_tls = TlsPlan::default();
+                        open_cluster(
+                            &seeds,
+                            &cluster_tls,
+                            &username,
+                            &password,
+                            connect_timeout,
+                            response_timeout,
+                        )
+                        .await
+                        .map_err(|_| error)?
                     }
-                }
-                let client = builder.build().map_err(connect_error)?;
-                let mut cluster_config = redis::cluster::ClusterConfig::new();
-                if let Some(timeout) = connect_timeout {
-                    cluster_config = cluster_config.set_connection_timeout(timeout);
-                }
-                if let Some(timeout) = response_timeout {
-                    cluster_config = cluster_config.set_response_timeout(timeout);
-                }
-                let cluster = client
-                    .get_async_connection_with_config(cluster_config)
-                    .await
-                    .map_err(connect_error)?;
+                    Err(error) => return Err(error),
+                };
                 connection.mode = Mode::Cluster;
                 connection.info = read_server_info_cluster(&cluster).await;
                 connection.node_setup = Some(SingleSetup {
                     host: String::new(),
                     port: 0,
-                    tls: tls.clone(),
+                    tls: cluster_tls,
                     username: username.clone(),
                     password: password.clone(),
                     connect_timeout,
@@ -398,7 +463,7 @@ impl RedisConnection {
                     .get(OPT_SENTINEL_PASSWORD)
                     .filter(|value| !value.is_empty())
                     .cloned();
-                let setup = SentinelSetup {
+                let mut setup = SentinelSetup {
                     nodes,
                     master,
                     sentinel_password,
@@ -407,13 +472,35 @@ impl RedisConnection {
                     password,
                     connect_timeout,
                 };
-                let mut conn = setup.connect(default_db, response_timeout).await?;
+                let plain_fallback = setup.tls.plain_fallback;
+                let mut conn = match setup.connect(default_db, response_timeout).await {
+                    Ok(conn) => conn,
+                    Err(error) if plain_fallback => {
+                        let plain_nodes = setup
+                            .nodes
+                            .iter()
+                            .map(|addr| match addr {
+                                ConnectionAddr::TcpTls { host, port, .. } => {
+                                    ConnectionAddr::Tcp(host.clone(), *port)
+                                }
+                                other => other.clone(),
+                            })
+                            .collect::<Vec<_>>();
+                        setup.nodes = plain_nodes;
+                        setup.tls = TlsPlan::default();
+                        setup
+                            .connect(default_db, response_timeout)
+                            .await
+                            .map_err(|_| error)?
+                    }
+                    Err(error) => return Err(error),
+                };
                 connection.info = read_server_info(&mut conn).await;
                 connection.connections.lock().await.insert(default_db, conn);
                 connection.mode = Mode::Sentinel(Box::new(setup));
             }
             _ => {
-                let setup = SingleSetup {
+                let mut setup = SingleSetup {
                     host,
                     port,
                     tls,
@@ -421,14 +508,15 @@ impl RedisConnection {
                     password,
                     connect_timeout,
                 };
+                let plain_fallback = setup.tls.plain_fallback;
                 let mut conn = match open_single(&setup, default_db, response_timeout).await {
                     Ok(connection) => connection,
                     // `Preferred` means "encrypt when the server speaks TLS"; a server on the
-                    // plaintext port answers the handshake with garbage, so retry without it.
-                    Err(error) if setup.tls.plain_fallback => {
-                        let mut plain = setup.clone();
-                        plain.tls = TlsPlan::default();
-                        open_single(&plain, default_db, response_timeout)
+                    // plaintext port answers the handshake with garbage, so retry without it and
+                    // remember the plaintext choice for the other per-database connections.
+                    Err(error) if plain_fallback => {
+                        setup.tls = TlsPlan::default();
+                        open_single(&setup, default_db, response_timeout)
                             .await
                             .map_err(|_| error)?
                     }
@@ -699,7 +787,10 @@ impl Watch for RedisWatch {
             })),
             Self::PubSub(stream) => Ok(stream.next().await.map(|message| WatchEvent {
                 channel: message.get_channel_name().to_string(),
-                text: message.get_payload::<String>().unwrap_or_default(),
+                text: message
+                    .get_payload::<Vec<u8>>()
+                    .map(|payload| String::from_utf8_lossy(&payload).into_owned())
+                    .unwrap_or_default(),
             })),
         }
     }
@@ -730,6 +821,50 @@ async fn open_single(
 ) -> Result<MultiplexedConnection> {
     let client = setup.client(db)?;
     connect_client(&client, setup.connect_timeout, response_timeout).await
+}
+
+async fn open_cluster(
+    seeds: &[(String, u16)],
+    tls: &TlsPlan,
+    username: &Option<String>,
+    password: &Option<String>,
+    connect_timeout: Option<Duration>,
+    response_timeout: Option<Duration>,
+) -> Result<ClusterConnection> {
+    let mut builder = ClusterClient::builder(
+        seeds
+            .iter()
+            .map(|(host, port)| connection_info(host, *port, 0, tls, username, password))
+            .collect::<Vec<_>>(),
+    );
+    if let Some(username) = username {
+        builder = builder.username(username.clone());
+    }
+    if let Some(password) = password {
+        builder = builder.password(password.clone());
+    }
+    if tls.enabled {
+        if tls.insecure {
+            // `certs()` would force full verification; "Required" means encrypt only.
+            builder = builder.tls(redis::TlsMode::Insecure);
+        } else if let Some(certs) = &tls.certs {
+            builder = builder.certs(certs.clone());
+        } else {
+            builder = builder.tls(redis::TlsMode::Secure);
+        }
+    }
+    let client = builder.build().map_err(connect_error)?;
+    let mut cluster_config = redis::cluster::ClusterConfig::new();
+    if let Some(timeout) = connect_timeout {
+        cluster_config = cluster_config.set_connection_timeout(timeout);
+    }
+    if let Some(timeout) = response_timeout {
+        cluster_config = cluster_config.set_response_timeout(timeout);
+    }
+    client
+        .get_async_connection_with_config(cluster_config)
+        .await
+        .map_err(connect_error)
 }
 
 async fn read_server_info(connection: &mut MultiplexedConnection) -> ServerInfo {
@@ -830,9 +965,7 @@ impl RedisConnection {
                 key_type.label()
             )));
         };
-        let page_number = page.page.max(1);
-        let page_size = page.page_size.max(1);
-        let offset = (page_number - 1) * page_size;
+        let (offset, page_size) = page_bounds(&page);
         let offset_usize = offset as usize;
         let page_size_usize = page_size as usize;
 
@@ -958,7 +1091,7 @@ impl RedisConnection {
         Ok(TablePage {
             columns,
             rows,
-            page: page_number,
+            page: page.page,
             page_size,
             total_rows: total,
         })
@@ -968,6 +1101,15 @@ impl RedisConnection {
         let value = self.run(db, &cmd_value(command, &[key])).await?;
         Ok(reply::reply_integer(&value).unwrap_or(0).max(0) as u64)
     }
+}
+
+/// A [`PageRequest`]'s zero-based row window as `(offset, page_size)`.
+///
+/// `PageRequest::page` is zero-based across the drivers (`PageRequest::offset()` is
+/// `page * page_size`); the grid sends its `page_index` straight through.
+fn page_bounds(page: &PageRequest) -> (u64, u64) {
+    let page_size = page.page_size.max(1);
+    (page.page.saturating_mul(page_size), page_size)
 }
 
 #[async_trait]
@@ -1074,7 +1216,11 @@ impl Connection for RedisConnection {
                     }
                 }
                 KeyType::List => {
-                    let (Some(index), Some(value)) = (key("index"), set("value")) else {
+                    let Some(index) = key("index") else { continue };
+                    let Some(value) = set("value") else {
+                        if set("index").is_some() {
+                            return Err(Error::Query("list indexes cannot be edited".to_string()));
+                        }
                         continue;
                     };
                     let index: i64 = index
@@ -1086,14 +1232,26 @@ impl Connection for RedisConnection {
                 }
                 KeyType::Hash => {
                     let Some(field) = key("field") else { continue };
-                    let value = set("value").unwrap_or_default();
+                    // A rename edits only the `field` cell, so `value` is absent from `set`:
+                    // keep the existing value (raw bytes, so non-UTF-8 values survive too).
+                    let value = match set("value") {
+                        Some(value) => value.into_bytes(),
+                        None => {
+                            let existing = self
+                                .run(db, &cmd_value("HGET", &[table, field.as_str()]))
+                                .await?;
+                            reply_bytes(&existing).unwrap_or_default()
+                        }
+                    };
                     if let Some(new_field) = set("field")
                         && new_field != field
                     {
-                        self.run(db, &cmd_value("HDEL", &[table, field.as_str()]))
-                            .await?;
+                        // Write the new field first so a failed HSET cannot lose the value.
                         let mut cmd = cmd_value("HSET", &[table]);
                         cmd.arg(new_field).arg(value);
+                        self.run(db, &cmd).await?;
+                        let mut cmd = cmd_value("HDEL", &[table]);
+                        cmd.arg(field);
                         self.run(db, &cmd).await?;
                     } else {
                         let mut cmd = cmd_value("HSET", &[table]);
@@ -1108,27 +1266,46 @@ impl Connection for RedisConnection {
                     if let Some(new_member) = set("member")
                         && new_member != member
                     {
-                        self.run(db, &cmd_value("SREM", &[table, member.as_str()]))
-                            .await?;
-                        self.run(db, &cmd_value("SADD", &[table, new_member.as_str()]))
-                            .await?;
+                        // Add the new member before removing the old one.
+                        let mut add = cmd_value("SADD", &[table]);
+                        add.arg(&new_member);
+                        self.run(db, &add).await?;
+                        let mut remove = cmd_value("SREM", &[table]);
+                        remove.arg(&member);
+                        self.run(db, &remove).await?;
                     }
                 }
                 KeyType::ZSet => {
                     let Some(member) = key("member") else {
                         continue;
                     };
-                    let score = set("score")
-                        .filter(|score| !score.trim().is_empty())
-                        .unwrap_or_else(|| "0".to_string());
-                    let new_member = set("member").unwrap_or_else(|| member.clone());
-                    if new_member != member {
-                        self.run(db, &cmd_value("ZREM", &[table, member.as_str()]))
-                            .await?;
+                    // Renaming a member must keep its score; only read ZSCORE when the score cell
+                    // itself was not edited.
+                    let score = match set("score").filter(|score| !score.trim().is_empty()) {
+                        Some(score) => score.into_bytes(),
+                        None => match self
+                            .run(db, &cmd_value("ZSCORE", &[table, member.as_str()]))
+                            .await
+                        {
+                            Ok(value) => reply_bytes(&value).unwrap_or_else(|| b"0".to_vec()),
+                            Err(_) => b"0".to_vec(),
+                        },
+                    };
+                    if let Some(new_member) = set("member")
+                        && new_member != member
+                    {
+                        // Add the renamed member with the preserved score before removing the old.
+                        let mut add = cmd_value("ZADD", &[table]);
+                        add.arg(score).arg(&new_member);
+                        self.run(db, &add).await?;
+                        let mut remove = cmd_value("ZREM", &[table]);
+                        remove.arg(&member);
+                        self.run(db, &remove).await?;
+                    } else {
+                        let mut add = cmd_value("ZADD", &[table]);
+                        add.arg(score).arg(&member);
+                        self.run(db, &add).await?;
                     }
-                    let mut cmd = cmd_value("ZADD", &[table]);
-                    cmd.arg(score).arg(new_member);
-                    self.run(db, &cmd).await?;
                 }
                 KeyType::Stream | KeyType::Json | KeyType::Unknown(_) => {
                     return Err(Error::Query(format!(
@@ -1222,7 +1399,13 @@ impl Connection for RedisConnection {
                     .filter_map(|index| index.parse().ok())
                     .collect();
                 indices.sort_unstable_by(|left, right| right.cmp(left));
-                let marker = format!("__dbear_deleted_{}__", std::process::id());
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_nanos())
+                    .unwrap_or(0);
+                // A list has no "delete by index"; overwrite the slot with a marker that cannot
+                // collide with real entries and LREM the marker.
+                let marker = format!("__dbear_deleted_{}_{nanos}__", std::process::id());
                 for index in indices {
                     let mut cmd = cmd_value("LSET", &[table]);
                     cmd.arg(index).arg(&marker);
@@ -1327,9 +1510,15 @@ impl Connection for RedisConnection {
     async fn rename_table(&self, database: &str, table: &str, new_name: &str) -> Result<()> {
         let db = self.db_for(Some(database))?;
         self.ensure_writable()?;
-        let mut cmd = cmd_value("RENAME", &[table]);
+        // RENAMENX refuses to overwrite an existing key; RENAME would silently destroy it.
+        let mut cmd = cmd_value("RENAMENX", &[table]);
         cmd.arg(new_name);
-        self.run(db, &cmd).await?;
+        let renamed = self.run(db, &cmd).await?;
+        if reply::reply_integer(&renamed).is_some_and(|renamed| renamed == 0) {
+            return Err(Error::Query(format!(
+                "a key named {new_name} already exists"
+            )));
+        }
         Ok(())
     }
 
@@ -1409,6 +1598,10 @@ impl Connection for RedisConnection {
         if name.trim().is_empty() {
             return Err(Error::Query("the key name is required".to_string()));
         }
+        let exists = self.run(db, &cmd_value("EXISTS", &[name])).await?;
+        if reply::reply_integer(&exists).unwrap_or(0) > 0 {
+            return Err(Error::Query(format!("a key named {name} already exists")));
+        }
         let value = |column: &str| {
             spec.values
                 .iter()
@@ -1482,7 +1675,8 @@ impl Connection for RedisConnection {
         let db = self.db_for(Some(database))?;
         self.ensure_writable()?;
         match ttl {
-            Some(seconds) if seconds >= 0 => {
+            // `EXPIRE key 0` deletes the key immediately; like create_object, zero means no expiry.
+            Some(seconds) if seconds > 0 => {
                 let mut cmd = cmd_value("EXPIRE", &[name]);
                 cmd.arg(seconds);
                 self.run(db, &cmd).await?;
@@ -1653,30 +1847,7 @@ impl RedisConnection {
                 .ok_or_else(|| Error::Connection("the connection has no client".to_string()))?
                 .client(db),
             Mode::Sentinel(setup) => {
-                let reply = self
-                    .run(
-                        0,
-                        &cmd_value(
-                            "SENTINEL",
-                            &["get-master-addr-by-name", setup.master.as_str()],
-                        ),
-                    )
-                    .await?;
-                let Value::Array(parts) = reply else {
-                    return Err(Error::Query(format!(
-                        "the sentinels do not know the master {}",
-                        setup.master
-                    )));
-                };
-                let host = parts
-                    .first()
-                    .and_then(reply::reply_text)
-                    .ok_or_else(|| Error::Query("the sentinel returned no master".to_string()))?;
-                let port = parts
-                    .get(1)
-                    .and_then(reply::reply_integer)
-                    .ok_or_else(|| Error::Query("the sentinel returned no port".to_string()))?
-                    as u16;
+                let (host, port) = setup.master_address().await?;
                 setup.client_for(&host, port, db)
             }
             Mode::Cluster => {
@@ -1747,7 +1918,7 @@ impl RedisConnection {
                  the query editor"
             )));
         }
-        if command::blocking_command(&name) {
+        if command::blocking_command_with_args(&name, &parsed.args) {
             return Err(Error::Query(format!(
                 "{} blocks the connection and is not available in the query editor",
                 parsed.name
@@ -1949,6 +2120,7 @@ impl TlsPlan {
         if tls.mode == TlsMode::Disabled {
             return Ok(Self::default());
         }
+        install_tls_provider();
         let read = |path: &str| -> Result<Option<Vec<u8>>> {
             let path = path.trim();
             if path.is_empty() {
@@ -2058,14 +2230,35 @@ fn parse_nodes(
         if entry.is_empty() {
             continue;
         }
-        let (host, port) = match entry.rsplit_once(':') {
-            // A bare IPv6 address contains colons too; a port is all digits after the last colon.
-            Some((host, port)) if port.chars().all(|character| character.is_ascii_digit()) => (
-                host.trim_matches(['[', ']']).to_string(),
-                port.parse()
-                    .map_err(|_| Error::Config(format!("invalid port in {entry}")))?,
-            ),
-            _ => (entry.to_string(), bare_port),
+        let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
+            let Some((host, after)) = rest.split_once(']') else {
+                return Err(Error::Config(format!("invalid address {entry}")));
+            };
+            let host = host.to_string();
+            if after.is_empty() {
+                (host, bare_port)
+            } else if let Some(port) = after.strip_prefix(':') {
+                let port: u16 = port
+                    .parse()
+                    .map_err(|_| Error::Config(format!("invalid port in {entry}")))?;
+                (host, port)
+            } else {
+                return Err(Error::Config(format!("invalid address {entry}")));
+            }
+        } else if entry.matches(':').count() == 1 {
+            let Some((host, port)) = entry.rsplit_once(':') else {
+                unreachable!("one colon always splits");
+            };
+            if port.is_empty() || !port.chars().all(|character| character.is_ascii_digit()) {
+                return Err(Error::Config(format!("invalid address {entry}")));
+            }
+            let port: u16 = port
+                .parse()
+                .map_err(|_| Error::Config(format!("invalid port in {entry}")))?;
+            (host.to_string(), port)
+        } else {
+            // No colon (a host name) or several colons (a bare IPv6 address without a port).
+            (entry.to_string(), bare_port)
         };
         if host.is_empty() {
             return Err(Error::Config(format!("invalid address {entry}")));
@@ -2078,6 +2271,28 @@ fn parse_nodes(
 fn text(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
+}
+
+/// One reply value's raw bytes, preserving binary strings without a UTF-8 round trip.
+fn reply_bytes(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::BulkString(bytes) => Some(bytes.clone()),
+        Value::SimpleString(text) => Some(text.clone().into_bytes()),
+        Value::VerbatimString { text, .. } => Some(text.clone().into_bytes()),
+        Value::Int(number) => Some(number.to_string().into_bytes()),
+        Value::Nil => None,
+        other => reply::reply_text(other).map(String::into_bytes),
+    }
+}
+
+/// rustls 0.23 cannot pick a `CryptoProvider` automatically when both `ring` and `aws-lc-rs`
+/// features are unified into the build (they are: sqlx uses ring, tiberius uses aws-lc-rs), and
+/// panics on the first TLS handshake. Install aws-lc-rs once for the Redis client.
+fn install_tls_provider() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
 }
 
 fn connect_error(error: RedisError) -> Error {
@@ -2152,6 +2367,26 @@ mod tests {
         );
         let nodes = parse_nodes(Some(&"sentinel.local".to_string()), 26379, 26379).unwrap();
         assert_eq!(nodes, vec![("sentinel.local".to_string(), 26379)]);
+        let nodes =
+            parse_nodes(Some(&"[::1]:6380, ::1, 10.0.0.3".to_string()), 26379, 26379).unwrap();
+        assert_eq!(
+            nodes,
+            vec![
+                ("::1".to_string(), 6380),
+                ("::1".to_string(), 26379),
+                ("10.0.0.3".to_string(), 26379)
+            ]
+        );
+        assert!(parse_nodes(Some(&"host:".to_string()), 6379, 6379).is_err());
+        assert!(parse_nodes(Some(&"[::1".to_string()), 6379, 6379).is_err());
+    }
+
+    #[test]
+    fn pages_are_zero_based() {
+        assert_eq!(page_bounds(&PageRequest::new(0, 10)), (0, 10));
+        assert_eq!(page_bounds(&PageRequest::new(1, 10)), (10, 10));
+        assert_eq!(page_bounds(&PageRequest::new(2, 5)), (10, 5));
+        assert_eq!(page_bounds(&PageRequest::new(0, 0)), (0, 1));
     }
 
     #[test]

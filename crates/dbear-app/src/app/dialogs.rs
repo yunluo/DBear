@@ -1849,7 +1849,9 @@ impl AppView {
         let cancel = weak.clone();
         // The list shows `dbo.users` as `users`, so the editor must start from that same bare
         // name; the internal qualified identity stays in `old_name` to find the row and the table.
-        let initial = object_display(&old_name);
+        // A Redis key name is not schema-qualified: dots are part of the key name.
+        let key_value = self.driver_supports(connection_index, DriverCapability::KeyValue);
+        let initial = rename_display_name(&old_name, key_value);
         let input_initial = initial.clone();
         let input = cx.new(move |cx| {
             TextInput::new(
@@ -1938,8 +1940,9 @@ impl AppView {
         // The editor edits the bare name (the schema is implied by the selected schema node), so
         // the comparison and the driver call both use that form; a pasted `schema.name` is reduced
         // to its bare part too, exactly as the list displays it.
-        let new_name = object_display(edit.new_name.trim());
-        if new_name.is_empty() || new_name == object_display(&edit.old_name) {
+        let key_value = self.driver_supports(edit.connection_index, DriverCapability::KeyValue);
+        let new_name = rename_display_name(edit.new_name.trim(), key_value);
+        if new_name.is_empty() || new_name == rename_display_name(&edit.old_name, key_value) {
             cx.notify();
             return;
         }
@@ -2280,6 +2283,17 @@ impl AppView {
     }
 }
 
+/// The text the rename editor starts from and commits: a SQL table/view strips a schema prefix
+/// (`dbo.users` → `users`), while a key-value key keeps its name verbatim (a Redis key may contain
+/// dots).
+fn rename_display_name(name: &str, key_value: bool) -> String {
+    if key_value {
+        name.to_string()
+    } else {
+        object_display(name)
+    }
+}
+
 /// Parse a Redis TTL field. Blank, `-1` and non-positive values mean "no expiry"; a positive
 /// value is seconds; anything else is an error.
 fn parse_redis_ttl(text: &str) -> Result<Option<i64>, String> {
@@ -2301,6 +2315,17 @@ fn non_empty(value: String, fallback: &str) -> String {
         fallback.to_string()
     } else {
         value
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::rename_display_name;
+
+    #[test]
+    fn redis_key_names_keep_dots_in_the_rename_editor() {
+        assert_eq!(rename_display_name("user:1.2", true), "user:1.2");
+        assert_eq!(rename_display_name("public.users", false), "users");
     }
 }
 

@@ -1999,6 +1999,7 @@ dependencies = [
  "dbear-tunnel",
  "futures-util",
  "redis",
+ "rustls",
  "tokio",
 ]
 

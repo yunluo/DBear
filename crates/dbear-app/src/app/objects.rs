@@ -149,7 +149,7 @@ fn key_sort_key(
         3 => SortKey::number(status.and_then(|s| s.ttl).map(|v| v as f64)),
         4 => SortKey::number(status.and_then(|s| s.data_length).map(|v| v as f64)),
         5 => SortKey::text(&key_preview(status)),
-        _ => SortKey::text(&object_display(&table.name)),
+        _ => SortKey::text(&table.name),
     }
 }
 

@@ -24,6 +24,19 @@ pub(super) fn database_needs_schemas(database: &DatabaseNode, supports_schemas: 
             || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))))
 }
 
+/// Escapes the Redis glob metacharacters in a key namespace prefix, so filtering by a namespace
+/// such as `a*b:` matches that literal prefix instead of treating `*` as a wildcard.
+fn escape_key_pattern(prefix: &str) -> String {
+    let mut escaped = String::with_capacity(prefix.len());
+    for character in prefix.chars() {
+        if matches!(character, '\\' | '*' | '?' | '[' | ']') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 impl AppView {
     /// Redraw the connection tree. The tree is its own entity, so a change of the tree's data
     /// (an expanded branch, a loaded object list, a restored session) has to ask it for a new
@@ -2139,7 +2152,7 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         let pattern = namespace
-            .map(|namespace| format!("{namespace}*"))
+            .map(|namespace| format!("{}*", escape_key_pattern(&namespace)))
             .filter(|pattern| !pattern.is_empty());
         if let Some(node) = self.connections.get_mut(connection_index)
             && let Loadable::Loaded(databases) = &mut node.databases
@@ -3288,6 +3301,12 @@ mod tests {
             namespaces: Loadable::Idle,
             table_details: Default::default(),
         }
+    }
+
+    #[test]
+    fn key_namespace_patterns_escape_glob_metacharacters() {
+        assert_eq!(escape_key_pattern("user:"), "user:");
+        assert_eq!(escape_key_pattern("a*b?[c]:\\"), "a\\*b\\?\\[c\\]:\\\\");
     }
 
     /// Opening or expanding a schema-capable database (including one restored from the session)

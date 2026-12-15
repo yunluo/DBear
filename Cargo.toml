@@ -72,6 +72,9 @@ oracledb = { version = "=26.0.0-beta.6", default-features = false }
 # Redis: the official redis-rs client. The driver enables only the async, cluster, sentinel and
 # rustls-TLS features it uses, so the tree stays small.
 redis = { version = "1", default-features = false }
+# rustls 0.23 requires a process CryptoProvider when several provider features are unified; the
+# Redis driver installs aws-lc-rs (already in the tree through tiberius) and asks for TLS 1.2.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "tls12"] }
 libloading = "0.9"
 bb8 = { version = "0.9", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }

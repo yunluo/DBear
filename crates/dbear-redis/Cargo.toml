@@ -19,6 +19,7 @@ redis = { workspace = true, features = [
 ] }
 tokio.workspace = true
 futures-util.workspace = true
+rustls.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

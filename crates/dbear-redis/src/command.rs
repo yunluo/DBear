@@ -144,6 +144,18 @@ pub(crate) fn blocking_command(name: &str) -> bool {
     )
 }
 
+/// Whether a command would block the shared connection with the given arguments: `XREAD` and
+/// `XREADGROUP` only block when they carry a `BLOCK` option.
+pub(crate) fn blocking_command_with_args(name: &str, args: &[String]) -> bool {
+    if blocking_command(name) {
+        return true;
+    }
+    matches!(name, "xread" | "xreadgroup")
+        && args
+            .iter()
+            .any(|argument| argument.eq_ignore_ascii_case("block"))
+}
+
 /// Commands that change connection state, which the pool would then leak into other tabs.
 pub(crate) fn stateful_command(name: &str) -> bool {
     matches!(
@@ -188,6 +200,7 @@ pub(crate) fn destructive_command(name: &str) -> bool {
 pub(crate) fn write_command(name: &str, args: &[String]) -> bool {
     const WRITE: &[&str] = &[
         "append",
+        "bitfield",
         "bitop",
         "copy",
         "decr",
@@ -201,15 +214,22 @@ pub(crate) fn write_command(name: &str, args: &[String]) -> bool {
         "flushdb",
         "geoadd",
         "georadius",
+        "georadiusbymember",
         "geosearchstore",
         "getdel",
         "getex",
         "getset",
         "hdel",
+        "hgetdel",
+        "hgetex",
+        "hexpire",
         "hincrby",
         "hincrbyfloat",
         "hmset",
+        "hpersist",
+        "hpexpire",
         "hset",
+        "hsetex",
         "hsetnx",
         "incr",
         "incrby",
@@ -263,6 +283,7 @@ pub(crate) fn write_command(name: &str, args: &[String]) -> bool {
         "xclaim",
         "xdel",
         "xgroup",
+        "xreadgroup",
         "xsetid",
         "xtrim",
         "zadd",
@@ -357,13 +378,30 @@ mod tests {
         assert!(blocking_command("subscribe"));
         assert!(blocking_command("blpop"));
         assert!(!blocking_command("get"));
+        assert!(blocking_command_with_args(
+            "xread",
+            &["BLOCK".into(), "0".into()]
+        ));
+        assert!(blocking_command_with_args(
+            "xreadgroup",
+            &["block".into(), "0".into()]
+        ));
+        assert!(!blocking_command_with_args(
+            "xread",
+            &["COUNT".into(), "2".into()]
+        ));
 
         assert!(write_command("set", &[]));
         assert!(write_command("hset", &[]));
+        assert!(write_command("bitfield", &[]));
+        assert!(write_command("georadiusbymember", &[]));
+        assert!(write_command("xreadgroup", &[]));
+        assert!(write_command("hsetex", &[]));
         assert!(write_command("json.set", &["key".into()]));
         assert!(write_command("eval", &[]));
         assert!(!write_command("get", &[]));
         assert!(!write_command("hgetall", &[]));
+        assert!(!write_command("bitfield_ro", &[]));
         assert!(!write_command("json.get", &["key".into()]));
         assert!(!write_command("config", &["get".into(), "*".into()]));
         assert!(write_command("config", &["set".into()]));

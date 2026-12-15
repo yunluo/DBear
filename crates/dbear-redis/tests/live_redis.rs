@@ -19,7 +19,7 @@
 use dbear_core::{
     ConnectionConfig, Driver, DriverId, ObjectCreate, PageRequest, RowInsert, RowUpdate, WatchSpec,
 };
-use dbear_redis::{OPT_KEY_LIMIT, OPT_MODE, RedisDriver};
+use dbear_redis::{OPT_KEY_LIMIT, OPT_MODE, OPT_SENTINEL_HOSTS, OPT_SENTINEL_MASTER, RedisDriver};
 
 fn env(name: &str, fallback: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| fallback.to_string())
@@ -95,7 +95,7 @@ async fn round_trips_a_live_redis() {
     assert_eq!(columns[0].name, "field");
     assert!(columns[0].primary_key);
     let page = connection
-        .fetch_page(&database, &hash, PageRequest::new(1, 10))
+        .fetch_page(&database, &hash, PageRequest::new(0, 10))
         .await
         .unwrap();
     assert_eq!(page.rows.len(), 2);
@@ -127,22 +127,31 @@ async fn round_trips_a_live_redis() {
         .await
         .unwrap();
     let page = connection
-        .fetch_page(&database, &hash, PageRequest::new(1, 10))
+        .fetch_page(&database, &hash, PageRequest::new(0, 10))
         .await
         .unwrap();
     assert_eq!(page.rows.len(), 3);
 
-    // A list key exposes index/value rows.
+    // A list key exposes index/value rows, paginated with zero-based page indexes.
     connection
         .execute_query(Some(&database), &format!("RPUSH {list} a b c"))
         .await
         .unwrap();
-    let page = connection
-        .fetch_page(&database, &list, PageRequest::new(2, 2))
+    let first = connection
+        .fetch_page(&database, &list, PageRequest::new(0, 2))
         .await
         .unwrap();
-    assert_eq!(page.rows.len(), 1, "page 2 of 3 entries with size 2");
-    assert_eq!(page.total_rows, Some(3));
+    assert_eq!(first.rows.len(), 2);
+    assert_eq!(first.page, 0);
+    assert_eq!(first.total_rows, Some(3));
+    let second = connection
+        .fetch_page(&database, &list, PageRequest::new(1, 2))
+        .await
+        .unwrap();
+    assert_eq!(second.rows.len(), 1, "page 2 of 3 entries with size 2");
+    assert_eq!(second.page, 1);
+    assert_eq!(second.total_rows, Some(3));
+    assert_ne!(first.rows, second.rows);
 
     // Rename and delete through the object actions.
     let renamed = format!("{prefix}:renamed");
@@ -277,7 +286,7 @@ async fn pages_creates_and_expires_keys() {
         "ttl {ttl:?}"
     );
     let page = connection
-        .fetch_page(&database, &string_key, PageRequest::new(1, 1))
+        .fetch_page(&database, &string_key, PageRequest::new(0, 1))
         .await
         .unwrap();
     assert_eq!(page.rows.len(), 1);
@@ -373,5 +382,191 @@ async fn pages_creates_and_expires_keys() {
             connection.drop_table(&database, &table.name).await.unwrap();
         }
     }
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a live Redis (DBEAR_REDIS_*)"]
+async fn renames_and_creates_preserve_existing_keys() {
+    let config = config();
+    let database = config.database.clone().unwrap_or_else(|| "0".to_string());
+    let database = format!("db{database}");
+    let connection = RedisDriver::new().connect(&config).await.expect("connect");
+    let prefix = format!("dbear:preserve:{}", std::process::id());
+    let hash = format!("{prefix}:hash");
+    connection
+        .execute_query(Some(&database), &format!("HSET {hash} old secret"))
+        .await
+        .unwrap();
+
+    // Editing only the field cell must preserve its value.
+    connection
+        .update_rows(
+            &database,
+            &hash,
+            &[RowUpdate {
+                set: vec![("field".to_string(), Some("new".to_string()))],
+                keys: vec![("field".to_string(), Some("old".to_string()))],
+            }],
+        )
+        .await
+        .unwrap();
+    let page = connection
+        .fetch_page(&database, &hash, PageRequest::new(0, 10))
+        .await
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(
+        page.rows[0][0],
+        dbear_core::CellValue::Text("new".to_string())
+    );
+    assert_eq!(
+        page.rows[0][1],
+        dbear_core::CellValue::Text("secret".to_string())
+    );
+
+    // Creating a key with an existing name is refused instead of overwriting it.
+    let duplicate = connection
+        .create_object(
+            &database,
+            &hash,
+            &ObjectCreate {
+                kind: "string".to_string(),
+                ttl: None,
+                values: vec![("value".to_string(), Some("overwrite".to_string()))],
+            },
+        )
+        .await;
+    assert!(duplicate.is_err(), "creating an existing key must fail");
+
+    // Renaming onto an existing key is refused instead of destroying the destination.
+    let other = format!("{prefix}:other");
+    connection
+        .execute_query(Some(&database), &format!("SET {other} keep"))
+        .await
+        .unwrap();
+    assert!(
+        connection
+            .rename_table(&database, &hash, &other)
+            .await
+            .is_err()
+    );
+    let kept = connection
+        .fetch_page(&database, &other, PageRequest::new(0, 10))
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.rows[0][0],
+        dbear_core::CellValue::Text("keep".to_string())
+    );
+
+    // A sorted-set member rename must keep the member's score.
+    let zset = format!("{prefix}:zset");
+    connection
+        .execute_query(Some(&database), &format!("ZADD {zset} 42 member"))
+        .await
+        .unwrap();
+    connection
+        .update_rows(
+            &database,
+            &zset,
+            &[RowUpdate {
+                set: vec![("member".to_string(), Some("renamed".to_string()))],
+                keys: vec![("member".to_string(), Some("member".to_string()))],
+            }],
+        )
+        .await
+        .unwrap();
+    let page = connection
+        .fetch_page(&database, &zset, PageRequest::new(0, 10))
+        .await
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(
+        page.rows[0][0],
+        dbear_core::CellValue::Text("renamed".to_string())
+    );
+    assert_eq!(page.rows[0][1], dbear_core::CellValue::Float(42.0));
+
+    for key in [hash, other, zset] {
+        let _ = connection.drop_table(&database, &key).await;
+    }
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a live Redis (DBEAR_REDIS_*)"]
+async fn preferred_tls_falls_back_to_plaintext_for_every_database() {
+    let mut config = config();
+    config.settings.tls.mode = dbear_core::TlsMode::Preferred;
+    let connection = RedisDriver::new().connect(&config).await.expect("connect");
+    // The initial connection is cached; opening another database builds a fresh connection from
+    // the stored setup and must also stay plaintext after the fallback.
+    connection
+        .execute_query(Some("db1"), "PING")
+        .await
+        .expect("db1 after fallback");
+    connection
+        .execute_query(Some("db0"), "PING")
+        .await
+        .expect("db0 after fallback");
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a live Redis Sentinel (DBEAR_REDIS_SENTINEL_MASTER / HOSTS)"]
+async fn sentinel_watch_reaches_the_master() {
+    let Ok(master) = std::env::var("DBEAR_REDIS_SENTINEL_MASTER") else {
+        return;
+    };
+    let hosts = env("DBEAR_REDIS_SENTINEL_HOSTS", "localhost:26379");
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(OPT_MODE.to_string(), "sentinel".to_string());
+    options.insert(OPT_SENTINEL_MASTER.to_string(), master);
+    options.insert(OPT_SENTINEL_HOSTS.to_string(), hosts);
+    let config = ConnectionConfig {
+        driver: DriverId::new("redis"),
+        host: env("DBEAR_REDIS_HOST", "localhost"),
+        port: env("DBEAR_REDIS_PORT", "6379")
+            .parse()
+            .expect("DBEAR_REDIS_PORT must be a number"),
+        username: env("DBEAR_REDIS_USER", ""),
+        password: {
+            let password = env("DBEAR_REDIS_PASSWORD", "");
+            (!password.is_empty()).then_some(password)
+        },
+        database: Some("0".to_string()),
+        options,
+        settings: Default::default(),
+    };
+    let connection = RedisDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect sentinel");
+    assert!(connection.server_version().await.unwrap().contains('.'));
+
+    let channel = format!("dbear:sentinel:{}", std::process::id());
+    let mut watch = connection
+        .watch(
+            Some("db0"),
+            &WatchSpec::Subscribe {
+                channels: vec![channel.clone()],
+                patterns: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .expect("pubsub watch");
+    connection
+        .execute_query(Some("db0"), &format!("PUBLISH {channel} hello"))
+        .await
+        .unwrap();
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), watch.next())
+        .await
+        .expect("a pub/sub message within 5s")
+        .unwrap()
+        .expect("an event");
+    assert_eq!(event.channel, channel);
+    assert_eq!(event.text, "hello");
     connection.close().await.unwrap();
 }
