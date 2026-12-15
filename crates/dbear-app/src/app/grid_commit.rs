@@ -93,7 +93,7 @@ impl GridView {
 
     /// The display columns that identify a row for an `UPDATE`/`DELETE`: the primary key, or
     /// every column when the table has none.
-    fn key_columns(&self) -> Vec<usize> {
+    pub(super) fn key_columns(&self) -> Vec<usize> {
         let primary_keys: Vec<usize> = self
             .state
             .columns

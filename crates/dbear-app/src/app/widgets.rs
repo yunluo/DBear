@@ -1609,7 +1609,7 @@ impl AppView {
                     .find(|grid| grid.read(cx).state.id == grid_id)
                     .cloned();
                 if let Some(grid) = grid {
-                    let (has_selection, editable, deletable, key_value, can_filter) = {
+                    let (has_selection, editable, deletable, key_value, can_filter, documents) = {
                         let g = grid.read(cx);
                         let cell_is_data = cell.is_some_and(|(row, _)| {
                             matches!(g.row_at(row), Some(GridRow::Data(_)))
@@ -1623,6 +1623,7 @@ impl AppView {
                                 && !g.state.rows.is_empty(),
                             g.state.key_status.is_some(),
                             g.state.sql.is_none() && g.state.key_status.is_none() && cell_is_data,
+                            g.state.documents,
                         )
                     };
                     let for_filter = grid.clone();
@@ -1724,6 +1725,13 @@ impl AppView {
                                 t!("grid.copy_insert").to_string(),
                             )
                         });
+                    }
+                    if !key_value && !documents && has_selection {
+                        items = items.child(self.grid_generate_sql_submenu_item(
+                            grid.clone(),
+                            window,
+                            cx,
+                        ));
                     }
                     items = items.child(if editable {
                         self.context_item(
@@ -2524,6 +2532,55 @@ impl AppView {
             menu
         });
         PopupMenuItem::submenu(t!("database.dump_sql").to_string(), menu)
+    }
+
+    /// The grid context menu's 生成 SQL submenu: SELECT / INSERT / UPDATE / DELETE built from
+    /// the selected whole rows, DBeaver-style (see [`super::grid_menu::GeneratedSql`]).
+    fn grid_generate_sql_submenu_item(
+        &self,
+        grid: Entity<GridView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> PopupMenuItem {
+        let kinds = [
+            (
+                super::grid_menu::GeneratedSql::Select,
+                "grid.generate_select",
+            ),
+            (
+                super::grid_menu::GeneratedSql::Insert,
+                "grid.generate_insert",
+            ),
+            (
+                super::grid_menu::GeneratedSql::Update,
+                "grid.generate_update",
+            ),
+            (
+                super::grid_menu::GeneratedSql::Delete,
+                "grid.generate_delete",
+            ),
+        ];
+        let mut items = Vec::new();
+        for (kind, key) in kinds {
+            let target = grid.clone();
+            items.push(
+                PopupMenuItem::new(t!(key).to_string()).on_click(cx.listener(
+                    move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        target.update(cx, |grid, cx| grid.copy_selection_as_sql(kind, cx));
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let mut menu = menu.min_w(px(170.0));
+            for item in items {
+                menu = menu.item(item);
+            }
+            menu
+        });
+        PopupMenuItem::submenu(t!("grid.generate_sql").to_string(), menu)
     }
 
     /// The connection context menu's 管理分组 submenu: 移动到 (every group, nested by indentation)

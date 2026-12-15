@@ -8,8 +8,9 @@
 use super::grid::row_origin;
 use super::*;
 
-use crate::session::EditAction;
+use crate::session::{EditAction, display_table_path};
 use base64::Engine as _;
+use dbear_core::{RowChange, RowChangeKind, render_change_sql, render_literal};
 
 impl GridView {
     /// Open the grid's context menu at `position` (window coordinates). `AppView` renders it, so
@@ -363,6 +364,154 @@ impl GridView {
         cx.notify();
     }
 
+    /// Copy the selected rows as generated SQL (生成 SQL): a whole-row `SELECT` of the table
+    /// narrowed to the selected rows' keys, or one `INSERT`/`UPDATE`/`DELETE` per row keyed by the
+    /// primary key (every column when the table has none). Unlike the plain 复制为 INSERT, the
+    /// statements cover whole rows — not just the selected cells — and quote per dialect.
+    /// A document store keeps its JSON `insert` command (the only runnable form there).
+    pub(super) fn copy_selection_as_sql(&mut self, kind: GeneratedSql, cx: &mut Context<'_, Self>) {
+        let Some(selection) = self.state.selection.clone() else {
+            return;
+        };
+        if self.state.visible_columns == 0 {
+            return;
+        }
+        if self.state.documents {
+            if kind == GeneratedSql::Insert {
+                self.copy_selection_as_insert(cx);
+            }
+            return;
+        }
+        let database = self.state.database.clone();
+        let table = if self.state.table.is_empty() {
+            "table".to_string()
+        } else {
+            self.state.table.clone()
+        };
+        let target = display_table_path(self.state.dialect, &database, &table);
+        let columns: Vec<usize> = (0..self.state.visible_columns).collect();
+        let key_columns = self.key_columns();
+        let has_primary_key = self.state.columns.iter().any(|column| column.primary_key);
+        let dialect = self.state.dialect;
+        let (start_row, end_row) = selection.rows();
+
+        let row_keys = |row: usize| -> Vec<(String, Option<String>)> {
+            key_columns
+                .iter()
+                .filter_map(|&col| {
+                    Some((
+                        self.state.columns.get(col)?.name.clone(),
+                        self.cell_edit_value(row, col),
+                    ))
+                })
+                .collect()
+        };
+        let row_values = |row: usize| -> Vec<(String, Option<String>)> {
+            columns
+                .iter()
+                .filter_map(|&col| {
+                    Some((
+                        self.state.columns.get(col)?.name.clone(),
+                        self.cell_edit_value(row, col),
+                    ))
+                })
+                .collect()
+        };
+
+        let mut sql = String::new();
+        match kind {
+            GeneratedSql::Select => {
+                let column_list = columns
+                    .iter()
+                    .map(|&col| dialect.quote_identifier(&self.state.columns[col].name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                sql.push_str(&format!("SELECT {column_list}\nFROM {target}"));
+                // The primary key narrows the copy to the selected rows; without one the plain
+                // whole-table `SELECT` is the only unambiguous form.
+                if has_primary_key {
+                    let predicates = (start_row..=end_row)
+                        .map(|row| {
+                            row_keys(row)
+                                .iter()
+                                .map(|(column, value)| {
+                                    format!(
+                                        "{} = {}",
+                                        dialect.quote_identifier(column),
+                                        render_literal(value, dialect)
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" AND ")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n    OR ");
+                    if !predicates.is_empty() {
+                        sql.push_str(&format!("\nWHERE {predicates}"));
+                    }
+                }
+                sql.push(';');
+            }
+            GeneratedSql::Insert => {
+                for row in start_row..=end_row {
+                    let change = RowChange {
+                        kind: RowChangeKind::Insert,
+                        keys: Vec::new(),
+                        values: row_values(row),
+                        changes: Vec::new(),
+                    };
+                    sql.push_str(&render_change_sql(&target, &change, dialect));
+                    sql.push('\n');
+                }
+            }
+            GeneratedSql::Update => {
+                for row in start_row..=end_row {
+                    let keys = row_keys(row);
+                    let values = columns
+                        .iter()
+                        .filter(|&col| !key_columns.contains(col))
+                        .map(|&col| {
+                            let name = self.state.columns[col].name.clone();
+                            (name, self.cell_edit_value(row, col))
+                        })
+                        .collect();
+                    let change = RowChange {
+                        kind: RowChangeKind::Update,
+                        keys,
+                        values,
+                        changes: Vec::new(),
+                    };
+                    sql.push_str(&render_change_sql(&target, &change, dialect));
+                    sql.push('\n');
+                }
+            }
+            GeneratedSql::Delete => {
+                for row in start_row..=end_row {
+                    let change = RowChange {
+                        kind: RowChangeKind::Delete,
+                        keys: row_keys(row),
+                        values: Vec::new(),
+                        changes: Vec::new(),
+                    };
+                    sql.push_str(&render_change_sql(&target, &change, dialect));
+                    sql.push('\n');
+                }
+            }
+        }
+        if sql.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(sql.clone()));
+        // Generated SQL is not a cell block; make paste treat the matching OS text as unusable
+        // rather than replaying the previous cell copy.
+        {
+            let mut clipboard = self.clipboard.borrow_mut();
+            clipboard.block = None;
+            clipboard.text = Some(sql);
+        }
+        cx.notify();
+    }
+
     /// Paste the in-app clipboard (or, when it is empty, the OS clipboard's TSV text) into the
     /// selected records. A copied block whose row count matches the selection maps one-to-one onto
     /// the selected rows; otherwise the block is anchored at the selection's top-left cell.
@@ -503,6 +652,15 @@ impl GridView {
 }
 
 /// Render one clipboard cell as a SQL literal (`NULL`, or a quoted, escaped string).
+/// The statement kind of a 生成 SQL copy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeneratedSql {
+    Select,
+    Insert,
+    Update,
+    Delete,
+}
+
 fn sql_literal(value: &Option<String>) -> String {
     match value {
         None => "NULL".to_string(),
