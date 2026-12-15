@@ -1045,6 +1045,11 @@ impl Connection for PostgresConnection {
                  FROM pg_available_extensions ORDER BY 1",
                 3,
             ),
+            CatalogKind::Oracle(_) => {
+                return Err(Error::Query(
+                    "This engine does not support Oracle catalog listings.".into(),
+                ));
+            }
             CatalogKind::DatabaseInfo => {
                 // Key/value facts about the selected database; the keys are stable English
                 // strings the page layer translates (see `catalog_info_key_label`).

@@ -1164,9 +1164,9 @@ pub struct QueryResult {
     pub truncated: bool,
 }
 
-/// Which read-only catalog listing the connection tree's 管理/系统信息 nodes show. Only
-/// engines with the matching server catalogs implement these (PostgreSQL today); the page
-/// layer supplies the localized column headers per kind, so the driver only returns rows.
+/// Which read-only catalog listing the connection tree's catalog nodes show. Engines with the
+/// matching server catalogs implement these (PostgreSQL and Oracle today); the page layer supplies
+/// the localized column headers per kind, so the driver only returns rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CatalogKind {
     /// `pg_event_trigger`: name, event, enabled.
@@ -1188,6 +1188,65 @@ pub enum CatalogKind {
     /// Key/value facts about one database (version, encoding, size, …). Keys are stable
     /// English strings the page layer translates.
     DatabaseInfo,
+    /// One of Oracle's data-dictionary object listings (schema-scoped or connection-scoped).
+    Oracle(OracleCatalog),
+}
+
+/// Oracle's DBeaver-style connection-tree catalog folders. The schema-scoped kinds read the
+/// schema's own dictionary (owner = schema); the rest live at the connection level (Global
+/// metadata / Storage / Security).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OracleCatalog {
+    /// `ALL_MVIEWS`: name, refresh mode, refresh method.
+    MaterializedViews,
+    /// `ALL_INDEXES`: name, table, uniqueness, index type.
+    Indexes,
+    /// `ALL_SEQUENCES`: name, min, max, increment.
+    Sequences,
+    /// `ALL_QUEUES`: name, queue table, queue type.
+    Queues,
+    /// `ALL_TYPES`: name, typecode.
+    Types,
+    /// `ALL_OBJECTS` (PACKAGE): name, status.
+    Packages,
+    /// `ALL_OBJECTS` (PROCEDURE): name, status.
+    Procedures,
+    /// `ALL_OBJECTS` (FUNCTION): name, status.
+    Functions,
+    /// `ALL_SYNONYMS`: name, table owner, table name.
+    Synonyms,
+    /// `ALL_TRIGGERS` (schema/database level): name, type, status.
+    SchemaTriggers,
+    /// `ALL_TRIGGERS` (table level): name, table, status.
+    TableTriggers,
+    /// `ALL_DB_LINKS`: name, user, host.
+    DatabaseLinks,
+    /// `ALL_JAVA_CLASSES`/`ALL_OBJECTS`: name, kind, status.
+    JavaClasses,
+    /// `ALL_JOBS`: job, schema user, status.
+    Jobs,
+    /// `ALL_SCHEDULER_JOBS`: name, type, enabled, state.
+    SchedulerJobs,
+    /// `ALL_SCHEDULER_PROGRAMS`: name, type, enabled.
+    SchedulerPrograms,
+    /// `DBA_RECYCLEBIN`/`USER_RECYCLEBIN`: name, original name, type, dropped.
+    RecycleBin,
+    /// Oracle's local/built-in data types (`ALL_TYPES WHERE OWNER IS NULL`).
+    GlobalTypes,
+    /// `ALL_SYNONYMS WHERE OWNER = 'PUBLIC'`: name, owner, table.
+    PublicSynonyms,
+    /// `ALL_DB_LINKS WHERE OWNER = 'PUBLIC'`: name, user, host.
+    PublicDatabaseLinks,
+    /// `USER_RECYCLEBIN`: name, original name, type, dropped.
+    UserRecycleBin,
+    /// `USER_TABLESPACES`: name, status, contents.
+    Tablespaces,
+    /// `DBA_USERS`/`ALL_USERS`: name, status, tablespace, profile.
+    Users,
+    /// `DBA_ROLES`/`ALL_ROLES`: name.
+    Roles,
+    /// `DBA_PROFILES`: name.
+    Profiles,
 }
 
 /// One read-only catalog listing: plain-text rows, no column names (the page layer localizes

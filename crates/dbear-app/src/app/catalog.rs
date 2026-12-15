@@ -86,10 +86,14 @@ pub(super) fn catalog_kind_id(kind: CatalogKind) -> &'static str {
         CatalogKind::Languages => "languages",
         CatalogKind::AvailableExtensions => "available-extensions",
         CatalogKind::DatabaseInfo => "database-info",
+        CatalogKind::Oracle(kind) => oracle_catalog_id(kind),
     }
 }
 
 pub(super) fn catalog_kind_from_id(id: &str) -> Option<CatalogKind> {
+    if let Some(kind) = oracle_catalog_from_id(id) {
+        return Some(CatalogKind::Oracle(kind));
+    }
     let kind = match id {
         "event-triggers" => CatalogKind::EventTriggers,
         "extensions" => CatalogKind::Extensions,
@@ -100,6 +104,70 @@ pub(super) fn catalog_kind_from_id(id: &str) -> Option<CatalogKind> {
         "languages" => CatalogKind::Languages,
         "available-extensions" => CatalogKind::AvailableExtensions,
         "database-info" => CatalogKind::DatabaseInfo,
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// Stable tree/catalog page id suffix for one Oracle catalog folder.
+pub(super) fn oracle_catalog_id(kind: OracleCatalog) -> &'static str {
+    match kind {
+        OracleCatalog::MaterializedViews => "oracle-materialized-views",
+        OracleCatalog::Indexes => "oracle-indexes",
+        OracleCatalog::Sequences => "oracle-sequences",
+        OracleCatalog::Queues => "oracle-queues",
+        OracleCatalog::Types => "oracle-types",
+        OracleCatalog::Packages => "oracle-packages",
+        OracleCatalog::Procedures => "oracle-procedures",
+        OracleCatalog::Functions => "oracle-functions",
+        OracleCatalog::Synonyms => "oracle-synonyms",
+        OracleCatalog::SchemaTriggers => "oracle-schema-triggers",
+        OracleCatalog::TableTriggers => "oracle-table-triggers",
+        OracleCatalog::DatabaseLinks => "oracle-database-links",
+        OracleCatalog::JavaClasses => "oracle-java-classes",
+        OracleCatalog::Jobs => "oracle-jobs",
+        OracleCatalog::SchedulerJobs => "oracle-scheduler-jobs",
+        OracleCatalog::SchedulerPrograms => "oracle-scheduler-programs",
+        OracleCatalog::RecycleBin => "oracle-recycle-bin",
+        OracleCatalog::GlobalTypes => "oracle-global-types",
+        OracleCatalog::PublicSynonyms => "oracle-public-synonyms",
+        OracleCatalog::PublicDatabaseLinks => "oracle-public-database-links",
+        OracleCatalog::UserRecycleBin => "oracle-user-recycle-bin",
+        OracleCatalog::Tablespaces => "oracle-tablespaces",
+        OracleCatalog::Users => "oracle-users",
+        OracleCatalog::Roles => "oracle-roles",
+        OracleCatalog::Profiles => "oracle-profiles",
+    }
+}
+
+/// Reverse of [`oracle_catalog_id`].
+pub(super) fn oracle_catalog_from_id(id: &str) -> Option<OracleCatalog> {
+    let kind = match id {
+        "oracle-materialized-views" => OracleCatalog::MaterializedViews,
+        "oracle-indexes" => OracleCatalog::Indexes,
+        "oracle-sequences" => OracleCatalog::Sequences,
+        "oracle-queues" => OracleCatalog::Queues,
+        "oracle-types" => OracleCatalog::Types,
+        "oracle-packages" => OracleCatalog::Packages,
+        "oracle-procedures" => OracleCatalog::Procedures,
+        "oracle-functions" => OracleCatalog::Functions,
+        "oracle-synonyms" => OracleCatalog::Synonyms,
+        "oracle-schema-triggers" => OracleCatalog::SchemaTriggers,
+        "oracle-table-triggers" => OracleCatalog::TableTriggers,
+        "oracle-database-links" => OracleCatalog::DatabaseLinks,
+        "oracle-java-classes" => OracleCatalog::JavaClasses,
+        "oracle-jobs" => OracleCatalog::Jobs,
+        "oracle-scheduler-jobs" => OracleCatalog::SchedulerJobs,
+        "oracle-scheduler-programs" => OracleCatalog::SchedulerPrograms,
+        "oracle-recycle-bin" => OracleCatalog::RecycleBin,
+        "oracle-global-types" => OracleCatalog::GlobalTypes,
+        "oracle-public-synonyms" => OracleCatalog::PublicSynonyms,
+        "oracle-public-database-links" => OracleCatalog::PublicDatabaseLinks,
+        "oracle-user-recycle-bin" => OracleCatalog::UserRecycleBin,
+        "oracle-tablespaces" => OracleCatalog::Tablespaces,
+        "oracle-users" => OracleCatalog::Users,
+        "oracle-roles" => OracleCatalog::Roles,
+        "oracle-profiles" => OracleCatalog::Profiles,
         _ => return None,
     };
     Some(kind)
@@ -117,6 +185,37 @@ pub(super) fn catalog_kind_label_key(kind: CatalogKind) -> &'static str {
         CatalogKind::Languages => "catalog.kind.languages",
         CatalogKind::AvailableExtensions => "catalog.kind.available_extensions",
         CatalogKind::DatabaseInfo => "catalog.kind.database_info",
+        CatalogKind::Oracle(kind) => oracle_catalog_label_key(kind),
+    }
+}
+
+pub(super) fn oracle_catalog_label_key(kind: OracleCatalog) -> &'static str {
+    match kind {
+        OracleCatalog::MaterializedViews => "catalog.oracle.materialized_views",
+        OracleCatalog::Indexes => "catalog.oracle.indexes",
+        OracleCatalog::Sequences => "catalog.oracle.sequences",
+        OracleCatalog::Queues => "catalog.oracle.queues",
+        OracleCatalog::Types => "catalog.oracle.types",
+        OracleCatalog::Packages => "catalog.oracle.packages",
+        OracleCatalog::Procedures => "catalog.oracle.procedures",
+        OracleCatalog::Functions => "catalog.oracle.functions",
+        OracleCatalog::Synonyms => "catalog.oracle.synonyms",
+        OracleCatalog::SchemaTriggers => "catalog.oracle.schema_triggers",
+        OracleCatalog::TableTriggers => "catalog.oracle.table_triggers",
+        OracleCatalog::DatabaseLinks => "catalog.oracle.database_links",
+        OracleCatalog::JavaClasses => "catalog.oracle.java_classes",
+        OracleCatalog::Jobs => "catalog.oracle.jobs",
+        OracleCatalog::SchedulerJobs => "catalog.oracle.scheduler_jobs",
+        OracleCatalog::SchedulerPrograms => "catalog.oracle.scheduler_programs",
+        OracleCatalog::RecycleBin => "catalog.oracle.recycle_bin",
+        OracleCatalog::GlobalTypes => "catalog.oracle.global_types",
+        OracleCatalog::PublicSynonyms => "catalog.oracle.public_synonyms",
+        OracleCatalog::PublicDatabaseLinks => "catalog.oracle.public_database_links",
+        OracleCatalog::UserRecycleBin => "catalog.oracle.user_recycle_bin",
+        OracleCatalog::Tablespaces => "catalog.oracle.tablespaces",
+        OracleCatalog::Users => "catalog.oracle.users",
+        OracleCatalog::Roles => "catalog.oracle.roles",
+        OracleCatalog::Profiles => "catalog.oracle.profiles",
     }
 }
 
@@ -131,6 +230,36 @@ pub(super) fn catalog_kind_icon(kind: CatalogKind) -> &'static str {
         CatalogKind::Languages => "icons/code.svg",
         CatalogKind::AvailableExtensions => "icons/dbeaver/package.svg",
         CatalogKind::DatabaseInfo => "icons/info.svg",
+        CatalogKind::Oracle(kind) => oracle_catalog_icon(kind),
+    }
+}
+
+fn oracle_catalog_icon(kind: OracleCatalog) -> &'static str {
+    match kind {
+        OracleCatalog::MaterializedViews => "icons/dbeaver/folder_view.svg",
+        OracleCatalog::Indexes => "icons/dbeaver/index.svg",
+        OracleCatalog::Sequences => "icons/dbeaver/sequence.svg",
+        OracleCatalog::Queues => "icons/dbeaver/folder.svg",
+        OracleCatalog::Types => "icons/dbeaver/data_type.svg",
+        OracleCatalog::Packages => "icons/dbeaver/package.svg",
+        OracleCatalog::Procedures => "icons/dbeaver/procedure.svg",
+        OracleCatalog::Functions => "icons/dbeaver/function.svg",
+        OracleCatalog::Synonyms => "icons/dbeaver/synonym.svg",
+        OracleCatalog::SchemaTriggers | OracleCatalog::TableTriggers => "icons/dbeaver/trigger.svg",
+        OracleCatalog::DatabaseLinks
+        | OracleCatalog::PublicDatabaseLinks
+        | OracleCatalog::UserRecycleBin
+        | OracleCatalog::Jobs
+        | OracleCatalog::SchedulerJobs
+        | OracleCatalog::SchedulerPrograms
+        | OracleCatalog::Profiles => "icons/dbeaver/folder.svg",
+        OracleCatalog::JavaClasses => "icons/code.svg",
+        OracleCatalog::RecycleBin => "icons/dbeaver/folder_info.svg",
+        OracleCatalog::GlobalTypes => "icons/dbeaver/data_type.svg",
+        OracleCatalog::PublicSynonyms => "icons/dbeaver/synonym.svg",
+        OracleCatalog::Tablespaces => "icons/dbeaver/tablespace.svg",
+        OracleCatalog::Users => "icons/dbeaver/user.svg",
+        OracleCatalog::Roles => "icons/role.svg",
     }
 }
 
@@ -160,6 +289,81 @@ fn catalog_kind_columns(kind: CatalogKind) -> &'static [&'static str] {
         ],
         // The key/value page supplies its own two headers (键/值).
         CatalogKind::DatabaseInfo => &["catalog.col.key", "catalog.col.value"],
+        CatalogKind::Oracle(kind) => oracle_catalog_columns(kind),
+    }
+}
+
+fn oracle_catalog_columns(kind: OracleCatalog) -> &'static [&'static str] {
+    match kind {
+        OracleCatalog::MaterializedViews => &[
+            "catalog.col.name",
+            "catalog.col.refresh_mode",
+            "catalog.col.refresh_method",
+        ],
+        OracleCatalog::Indexes => &[
+            "catalog.col.name",
+            "catalog.col.table",
+            "catalog.col.unique",
+            "catalog.col.type",
+        ],
+        OracleCatalog::Sequences => &[
+            "catalog.col.name",
+            "catalog.col.min",
+            "catalog.col.max",
+            "catalog.col.increment",
+        ],
+        OracleCatalog::Queues => &["catalog.col.name", "catalog.col.table", "catalog.col.type"],
+        OracleCatalog::Types | OracleCatalog::GlobalTypes => {
+            &["catalog.col.name", "catalog.col.type"]
+        }
+        OracleCatalog::Packages | OracleCatalog::Procedures | OracleCatalog::Functions => {
+            &["catalog.col.name", "catalog.col.status"]
+        }
+        OracleCatalog::Synonyms | OracleCatalog::PublicSynonyms => {
+            &["catalog.col.name", "catalog.col.owner", "catalog.col.table"]
+        }
+        OracleCatalog::SchemaTriggers => {
+            &["catalog.col.name", "catalog.col.type", "catalog.col.status"]
+        }
+        OracleCatalog::TableTriggers => &[
+            "catalog.col.name",
+            "catalog.col.table",
+            "catalog.col.status",
+        ],
+        OracleCatalog::DatabaseLinks | OracleCatalog::PublicDatabaseLinks => {
+            &["catalog.col.name", "catalog.col.user", "catalog.col.host"]
+        }
+        OracleCatalog::JavaClasses => {
+            &["catalog.col.name", "catalog.col.type", "catalog.col.status"]
+        }
+        OracleCatalog::Jobs => &["catalog.col.name", "catalog.col.user", "catalog.col.status"],
+        OracleCatalog::SchedulerJobs => &[
+            "catalog.col.name",
+            "catalog.col.type",
+            "catalog.col.enabled",
+            "catalog.col.state",
+        ],
+        OracleCatalog::SchedulerPrograms => &[
+            "catalog.col.name",
+            "catalog.col.type",
+            "catalog.col.enabled",
+        ],
+        OracleCatalog::RecycleBin | OracleCatalog::UserRecycleBin => &[
+            "catalog.col.name",
+            "catalog.col.original",
+            "catalog.col.type",
+            "catalog.col.dropped",
+        ],
+        OracleCatalog::Tablespaces => {
+            &["catalog.col.name", "catalog.col.status", "catalog.col.type"]
+        }
+        OracleCatalog::Users => &[
+            "catalog.col.name",
+            "catalog.col.status",
+            "catalog.col.tablespace",
+            "catalog.col.profile",
+        ],
+        OracleCatalog::Roles | OracleCatalog::Profiles => &["catalog.col.name"],
     }
 }
 
@@ -175,6 +379,32 @@ fn catalog_kind_widths(kind: CatalogKind) -> &'static [f32] {
         CatalogKind::Languages => &[240.0, 90.0],
         CatalogKind::AvailableExtensions => &[220.0, 130.0, 130.0],
         CatalogKind::DatabaseInfo => &[200.0, 0.0],
+        CatalogKind::Oracle(kind) => oracle_catalog_widths(kind),
+    }
+}
+
+fn oracle_catalog_widths(kind: OracleCatalog) -> &'static [f32] {
+    match kind {
+        OracleCatalog::MaterializedViews => &[240.0, 130.0, 130.0],
+        OracleCatalog::Indexes => &[240.0, 200.0, 90.0, 140.0],
+        OracleCatalog::Sequences => &[240.0, 100.0, 100.0, 100.0],
+        OracleCatalog::Queues => &[240.0, 200.0, 140.0],
+        OracleCatalog::Types | OracleCatalog::GlobalTypes => &[260.0, 140.0],
+        OracleCatalog::Packages | OracleCatalog::Procedures | OracleCatalog::Functions => {
+            &[260.0, 100.0]
+        }
+        OracleCatalog::Synonyms | OracleCatalog::PublicSynonyms => &[240.0, 160.0, 200.0],
+        OracleCatalog::SchemaTriggers => &[240.0, 140.0, 90.0],
+        OracleCatalog::TableTriggers => &[240.0, 200.0, 90.0],
+        OracleCatalog::DatabaseLinks | OracleCatalog::PublicDatabaseLinks => &[240.0, 140.0, 0.0],
+        OracleCatalog::JavaClasses => &[260.0, 110.0, 90.0],
+        OracleCatalog::Jobs => &[100.0, 160.0, 90.0],
+        OracleCatalog::SchedulerJobs => &[240.0, 130.0, 80.0, 100.0],
+        OracleCatalog::SchedulerPrograms => &[240.0, 130.0, 80.0],
+        OracleCatalog::RecycleBin | OracleCatalog::UserRecycleBin => &[220.0, 220.0, 110.0, 160.0],
+        OracleCatalog::Tablespaces => &[240.0, 110.0, 140.0],
+        OracleCatalog::Users => &[200.0, 130.0, 160.0, 160.0],
+        OracleCatalog::Roles | OracleCatalog::Profiles => &[0.0],
     }
 }
 
@@ -185,6 +415,8 @@ pub(super) struct CatalogPageState {
     pub(super) connection: usize,
     /// The database a per-database listing is scoped to (`None` for connection-level views).
     pub(super) database: Option<String>,
+    /// The schema a schema-scoped listing (Oracle's schema folders) is narrowed to.
+    pub(super) schema: Option<String>,
     pub(super) view: CatalogView,
     pub(super) data: Loadable<CatalogData>,
 }
@@ -212,12 +444,13 @@ impl AppView {
         cx.notify();
     }
 
-    /// Open one 管理/系统信息 view in the main area and fetch its data. Like the dashboard
-    /// page, an open catalog page hides the object grid/query/design it replaced.
+    /// Open one catalog view in the main area and fetch its data. Like the dashboard page, an
+    /// open catalog page hides the object grid/query/design it replaced.
     pub(super) fn open_catalog_view(
         &mut self,
         connection: usize,
         database: Option<String>,
+        schema: Option<String>,
         view: CatalogView,
         cx: &mut Context<'_, Self>,
     ) {
@@ -228,6 +461,7 @@ impl AppView {
         self.catalog_page = Some(CatalogPageState {
             connection,
             database: database.clone(),
+            schema,
             view,
             data: Loadable::Loading,
         });
@@ -250,6 +484,7 @@ impl AppView {
         };
         let connection_index = page.connection;
         let database = page.database.clone();
+        let schema = page.schema.clone();
         let view = page.view;
         let Some(connection) = self.connection_arc(connection_index) else {
             if let Some(page) = self.catalog_page.as_mut() {
@@ -260,6 +495,7 @@ impl AppView {
         };
         let runtime = self.runtime.clone();
         let task_database = database.clone();
+        let task_schema = schema.clone();
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move {
@@ -268,10 +504,23 @@ impl AppView {
                             connection.list_sessions().await.map(CatalogData::Sessions)
                         }
                         CatalogView::Locks => connection.list_locks().await.map(CatalogData::Locks),
-                        CatalogView::List(kind) => connection
-                            .list_catalog(task_database.as_deref(), kind)
-                            .await
-                            .map(CatalogData::List),
+                        CatalogView::List(kind) => {
+                            if let Some(schema) = task_schema.as_deref() {
+                                connection
+                                    .list_schema_catalog(
+                                        task_database.as_deref().unwrap_or_default(),
+                                        schema,
+                                        kind,
+                                    )
+                                    .await
+                                    .map(CatalogData::List)
+                            } else {
+                                connection
+                                    .list_catalog(task_database.as_deref(), kind)
+                                    .await
+                                    .map(CatalogData::List)
+                            }
+                        }
                     }
                 })
                 .await;
@@ -282,6 +531,7 @@ impl AppView {
                 // Another open replaced this page while the fetch was in flight: drop the result.
                 if page.connection != connection_index
                     || page.database != database
+                    || page.schema != schema
                     || page.view != view
                 {
                     return;
@@ -456,13 +706,17 @@ impl AppView {
                             .truncate()
                             .text_size(px(11.5))
                             .text_color(rgb(theme.text_muted))
-                            .child(if page.database.is_some() {
-                                format!(
-                                    "{connection_name} ▸ {}",
-                                    page.database.clone().unwrap_or_default()
-                                )
-                            } else {
-                                connection_name.clone()
+                            .child({
+                                let mut path = connection_name.clone();
+                                if let Some(database) = page.database.as_ref() {
+                                    path.push_str(" ▸ ");
+                                    path.push_str(database);
+                                }
+                                if let Some(schema) = page.schema.as_ref() {
+                                    path.push_str(" ▸ ");
+                                    path.push_str(schema);
+                                }
+                                path
                             }),
                     )
                     .child(ui::button(
@@ -479,8 +733,6 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The generic read-only listing: a header row plus one text row per entry. `translate_cell`
-    /// post-processes a cell before display (the key/value page localizes the key column).
     fn render_catalog_rows(
         theme: Theme,
         column_keys: &[&'static str],
@@ -807,4 +1059,58 @@ fn catalog_state_label(state: &str) -> String {
         _ => return state.to_string(),
     };
     t!(localized).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORACLE_CATALOGS: [OracleCatalog; 25] = [
+        OracleCatalog::MaterializedViews,
+        OracleCatalog::Indexes,
+        OracleCatalog::Sequences,
+        OracleCatalog::Queues,
+        OracleCatalog::Types,
+        OracleCatalog::Packages,
+        OracleCatalog::Procedures,
+        OracleCatalog::Functions,
+        OracleCatalog::Synonyms,
+        OracleCatalog::SchemaTriggers,
+        OracleCatalog::TableTriggers,
+        OracleCatalog::DatabaseLinks,
+        OracleCatalog::JavaClasses,
+        OracleCatalog::Jobs,
+        OracleCatalog::SchedulerJobs,
+        OracleCatalog::SchedulerPrograms,
+        OracleCatalog::RecycleBin,
+        OracleCatalog::GlobalTypes,
+        OracleCatalog::PublicSynonyms,
+        OracleCatalog::PublicDatabaseLinks,
+        OracleCatalog::UserRecycleBin,
+        OracleCatalog::Tablespaces,
+        OracleCatalog::Users,
+        OracleCatalog::Roles,
+        OracleCatalog::Profiles,
+    ];
+
+    #[test]
+    fn oracle_catalog_ids_icons_and_columns_are_consistent() {
+        for kind in ORACLE_CATALOGS {
+            let catalog = CatalogKind::Oracle(kind);
+            let id = catalog_kind_id(catalog);
+            assert_eq!(oracle_catalog_from_id(id), Some(kind), "{kind:?}");
+            assert_eq!(catalog_kind_from_id(id), Some(catalog), "{kind:?}");
+            assert_eq!(
+                catalog_kind_columns(catalog).len(),
+                catalog_kind_widths(catalog).len(),
+                "{kind:?}: columns and widths disagree"
+            );
+            assert!(!catalog_kind_label_key(catalog).is_empty());
+            assert!(!catalog_kind_icon(catalog).is_empty());
+            assert_eq!(
+                CatalogView::List(catalog).tree_label_key(),
+                catalog_kind_label_key(catalog)
+            );
+        }
+    }
 }

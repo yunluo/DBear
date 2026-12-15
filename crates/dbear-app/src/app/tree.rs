@@ -161,6 +161,13 @@ impl AppView {
             changed = true;
         }
         if changed {
+            if self
+                .connections
+                .get(index)
+                .is_some_and(|node| node.expanded)
+            {
+                self.ensure_oracle_root_database(index, cx);
+            }
             self.schedule_settings_save(cx);
             self.redraw_tree(cx);
             cx.notify();
@@ -1156,6 +1163,10 @@ impl AppView {
                 view.remember_databases(index);
                 // Reopen the last session's databases on this connection.
                 view.restore_session_databases(index, cx);
+                // Oracle's DBeaver-style tree draws its schemas directly under the connection, so
+                // the hidden root database is opened as soon as the connection expands.
+                view.reload_oracle_catalogs(index, cx);
+                view.ensure_oracle_root_database(index, cx);
                 // A SQLite file dropped onto the window (or passed on launch) opens its `main`
                 // database as soon as the list arrives.
                 if view.pending_open_databases.remove(&profile_id) {

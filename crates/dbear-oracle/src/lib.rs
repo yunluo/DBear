@@ -6,6 +6,7 @@
 //! synchronous API, so every trait method bridges into a blocking task (see `connection.rs`).
 
 mod backup;
+mod catalog;
 mod connection;
 mod driver;
 mod helpers;

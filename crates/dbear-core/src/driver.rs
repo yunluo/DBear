@@ -557,6 +557,18 @@ pub trait Connection: Send + Sync {
         ))
     }
 
+    /// Run a schema-scoped read-only catalog listing (Oracle's DBeaver-style schema folders).
+    async fn list_schema_catalog(
+        &self,
+        _database: &str,
+        _schema: &str,
+        _kind: CatalogKind,
+    ) -> Result<CatalogList> {
+        Err(Error::Query(
+            "This engine does not support schema catalog listings.".into(),
+        ))
+    }
+
     /// Every other backend session on this server, for the 会话管理器 page.
     async fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
         Err(Error::Query(

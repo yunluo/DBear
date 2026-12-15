@@ -3,12 +3,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbear_core::{
-    BackupObjectKind, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId, Error,
-    FilterNode, MetadataHit, MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind,
-    ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
-    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, TableInfo,
-    TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection,
-    ViewDetails, ViewEdit, like_pattern,
+    BackupObjectKind, CatalogKind, CatalogList, ColumnInfo, Connection, DatabaseInfo,
+    DatabaseOptions, DriverId, Error, FilterNode, MetadataHit, MetadataHitKind, MetadataSearch,
+    ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result,
+    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession,
+    TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit,
+    UserEditSection, ViewDetails, ViewEdit, like_pattern,
 };
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
 
@@ -1125,6 +1125,23 @@ impl Connection for OracleConnection {
 
     async fn list_events(&self, _database: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    async fn list_catalog(
+        &self,
+        _database: Option<&str>,
+        kind: CatalogKind,
+    ) -> Result<CatalogList> {
+        crate::catalog::list_catalog(self, kind).await
+    }
+
+    async fn list_schema_catalog(
+        &self,
+        database: &str,
+        schema: &str,
+        kind: CatalogKind,
+    ) -> Result<CatalogList> {
+        crate::catalog::list_schema_catalog(self, database, schema, kind).await
     }
 
     async fn backup_object_metadata(

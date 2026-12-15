@@ -1,4 +1,8 @@
-use super::catalog::CatalogView;
+use super::catalog::{CatalogView, catalog_kind_icon, oracle_catalog_label_key};
+use super::oracle_tree::{
+    oracle_connection_folder_id, oracle_folder_slug, oracle_schema_folder_id,
+    parse_oracle_folder_id,
+};
 use super::*;
 use gpui::HitboxBehavior;
 use gpui_kit::component::Sizable;
@@ -38,6 +42,12 @@ struct TreeConnection {
     /// Whether the engine exposes the 管理/系统信息 catalog tree (PostgreSQL): the connection
     /// gains the 数据库/管理/系统信息 folder layers and each database gains its catalog leaves.
     supports_catalog: bool,
+    /// Whether the engine is Oracle: its connection expands straight into the DBeaver-style
+    /// Schemas / Global metadata / Storage / Security folders (there is no visible database row).
+    oracle: bool,
+    /// Which Oracle catalog folders are open, and the item names each loaded folder holds.
+    oracle_open: BTreeSet<String>,
+    oracle_catalogs: BTreeMap<String, Loadable<Vec<String>>>,
     status: TreeStatus,
     expanded: bool,
     /// The connection's environment colour, tinting this connection's whole subtree (参考 Navicat).
@@ -514,6 +524,29 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 .registry
                 .get(&node.profile.driver)
                 .map(|driver| driver.descriptor());
+            let oracle = descriptor
+                .as_ref()
+                .is_some_and(|descriptor| descriptor.id.as_str() == "oracle");
+            let oracle_open = if oracle {
+                app.oracle_tree_open
+                    .iter()
+                    .filter(|id| super::oracle_tree::oracle_folder_connection(id) == Some(index))
+                    .cloned()
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            let oracle_catalogs = if oracle {
+                app.oracle_tree_catalogs
+                    .iter()
+                    .filter(|(id, _)| {
+                        super::oracle_tree::oracle_folder_connection(id) == Some(index)
+                    })
+                    .map(|(id, data)| (id.clone(), data.clone()))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
             Some(TreeConnection {
                 index,
                 id: node.profile.id.clone(),
@@ -532,6 +565,9 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 supports_catalog: descriptor
                     .as_ref()
                     .is_some_and(|descriptor| descriptor.id.as_str() == "postgresql"),
+                oracle,
+                oracle_open,
+                oracle_catalogs,
                 status,
                 expanded: if searching {
                     connection_matches
@@ -1532,9 +1568,29 @@ impl TreePane {
             || id.starts_with("schemafolder-")
             || id.starts_with("admin-")
             || id.starts_with("sysinfo-")
+            || id.starts_with("oracle-schemas-")
+            || id.starts_with("oracle-global-")
+            || id.starts_with("oracle-storage-")
+            || id.starts_with("oracle-security-")
+            || id.starts_with("oracle-scheduler-")
         {
             // A catalog folder row: activating it toggles its expansion.
             app.update(cx, |app, cx| app.toggle_tree_folder(id, cx));
+        } else if id.starts_with("ofolder-") {
+            if let Some((connection_index, database_index, schema, kind)) =
+                parse_oracle_folder_id(id)
+            {
+                app.update(cx, |app, cx| {
+                    app.toggle_oracle_folder(
+                        id,
+                        connection_index,
+                        database_index,
+                        schema,
+                        kind,
+                        cx,
+                    );
+                });
+            }
         } else if let Some(rest) = id.strip_prefix("catalog-") {
             // `catalog-{conn}-c-{view}` is a connection-level view (管理/系统信息 leaves);
             // `catalog-{conn}-{db}-{view}` scopes a per-database listing, and `roles` opens the
@@ -1550,7 +1606,7 @@ impl TreePane {
             app.update(cx, |app, cx| {
                 if scope == "c" {
                     if let Some(view) = CatalogView::from_id(tail) {
-                        app.open_catalog_view(connection_index, None, view, cx);
+                        app.open_catalog_view(connection_index, None, None, view, cx);
                     }
                 } else if let Ok(database_index) = scope.parse::<usize>() {
                     if tail == "roles" {
@@ -1566,7 +1622,7 @@ impl TreePane {
                                 .map(|database| database.name.clone()),
                             _ => None,
                         };
-                        app.open_catalog_view(connection_index, database, view, cx);
+                        app.open_catalog_view(connection_index, database, None, view, cx);
                     }
                 }
             });
@@ -1839,7 +1895,10 @@ impl TreePane {
         let mut sub = div().flex().flex_col().w_full();
 
         if connection.expanded {
-            if connection.supports_catalog {
+            if connection.oracle {
+                sub =
+                    sub.child(self.nested(|| self.render_oracle_connection(index, connection, cx)));
+            } else if connection.supports_catalog {
                 // PostgreSQL's DBeaver-style structure: the databases sit under a 数据库 folder,
                 // and the 管理 / 系统信息 folders follow at the connection level. While the tree
                 // search is active the admin folders hide (they hold no search targets) and the
@@ -1964,6 +2023,458 @@ impl TreePane {
         }
 
         body.child(sub)
+    }
+
+    /// Oracle's DBeaver-style connection children: a Schemas folder (schemas), plus Global
+    /// metadata / Storage / Security folders at the connection level. The internal database node
+    /// (the service/PDB) is not drawn as its own row.
+    fn render_oracle_connection(
+        &self,
+        connection_index: usize,
+        connection: &TreeConnection,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let mut sub = div().flex().flex_col().w_full();
+        match &connection.databases {
+            Loadable::Idle | Loadable::Loading => {}
+            Loadable::Failed(error) => {
+                sub = sub.child(tree_message(error.clone(), 26.0, theme.danger));
+            }
+            Loadable::Loaded(databases) => {
+                let Some(database) = databases.first() else {
+                    return sub.into_any_element();
+                };
+                let searching = database.searching;
+                let schemas_id = format!("oracle-schemas-{connection_index}");
+                sub = sub.child(self.render_oracle_container(
+                    &schemas_id,
+                    "catalog.folder.schemas",
+                    "icons/dbeaver/folder_schema.svg",
+                    18.0,
+                    searching,
+                    |this, cx| {
+                        let mut rows = div().flex().flex_col().w_full();
+                        for schema in &database.schemas {
+                            rows = rows.child(this.render_schema(
+                                connection_index,
+                                database.index,
+                                database,
+                                schema,
+                                &connection.saved_queries,
+                                &connection.backups,
+                                connection.supports_routines,
+                                connection.supports_backups,
+                                Some(connection),
+                                cx,
+                            ));
+                        }
+                        rows
+                    },
+                    cx,
+                ));
+                if searching {
+                    return sub.into_any_element();
+                }
+                let global_id = format!("oracle-global-{connection_index}");
+                sub = sub.child(self.render_oracle_container(
+                    &global_id,
+                    "oracle.folder.global",
+                    "icons/dbeaver/folder.svg",
+                    18.0,
+                    false,
+                    |this, cx| {
+                        let mut rows = div().flex().flex_col().w_full();
+                        for kind in [
+                            OracleCatalog::GlobalTypes,
+                            OracleCatalog::PublicSynonyms,
+                            OracleCatalog::PublicDatabaseLinks,
+                            OracleCatalog::UserRecycleBin,
+                        ] {
+                            rows = rows.child(this.render_oracle_catalog_folder(
+                                connection,
+                                connection_index,
+                                database.index,
+                                None,
+                                kind,
+                                36.0,
+                                cx,
+                            ));
+                        }
+                        rows
+                    },
+                    cx,
+                ));
+                let storage_id = format!("oracle-storage-{connection_index}");
+                sub = sub.child(self.render_oracle_container(
+                    &storage_id,
+                    "oracle.folder.storage",
+                    "icons/dbeaver/folder.svg",
+                    18.0,
+                    false,
+                    |this, cx| {
+                        let mut rows = div().flex().flex_col().w_full();
+                        rows = rows.child(this.render_oracle_catalog_folder(
+                            connection,
+                            connection_index,
+                            database.index,
+                            None,
+                            OracleCatalog::Tablespaces,
+                            36.0,
+                            cx,
+                        ));
+                        rows
+                    },
+                    cx,
+                ));
+                let security_id = format!("oracle-security-{connection_index}");
+                sub = sub.child(self.render_oracle_container(
+                    &security_id,
+                    "oracle.folder.security",
+                    "icons/dbeaver/folder.svg",
+                    18.0,
+                    false,
+                    |this, cx| {
+                        let mut rows = div().flex().flex_col().w_full();
+                        for kind in [
+                            OracleCatalog::Users,
+                            OracleCatalog::Roles,
+                            OracleCatalog::Profiles,
+                        ] {
+                            rows = rows.child(this.render_oracle_catalog_folder(
+                                connection,
+                                connection_index,
+                                database.index,
+                                None,
+                                kind,
+                                36.0,
+                                cx,
+                            ));
+                        }
+                        rows
+                    },
+                    cx,
+                ));
+            }
+        }
+        sub.into_any_element()
+    }
+
+    /// One static Oracle folder row (Schemas / Global metadata / Storage / Security / Scheduler).
+    /// `open_or_force` keeps the folder open while the tree search is active.
+    #[allow(clippy::too_many_arguments)]
+    fn render_oracle_container(
+        &self,
+        folder_id: &str,
+        label_key: &'static str,
+        icon: &'static str,
+        indent: f32,
+        force_open: bool,
+        children: impl FnOnce(&TreePane, &mut Context<'_, Self>) -> Div,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let open = force_open
+            || self
+                .app
+                .upgrade()
+                .is_some_and(|app| app.read(cx).tree_folder_open(folder_id));
+        let selected = self.selected.as_deref() == Some(folder_id);
+        let click_id = folder_id.to_string();
+        let route_id = folder_id.to_string();
+        let label = t!(label_key).to_string();
+        let row = div()
+            .id(SharedString::from(folder_id.to_string()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(22.0))
+            .pl(px(indent))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(selected, |style| {
+                style
+                    .bg(rgb(theme.tree_active_bg))
+                    .text_color(rgb(theme.tree_active_text))
+            })
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.commit_pending_rename(cx);
+                this.selected_table = None;
+                window.focus(&this.focus, cx);
+                this.selected = Some(click_id.clone());
+                let click_count = event.click_count();
+                let plain = this
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
+                if plain {
+                    this.activate_tree_id(&route_id.clone(), cx);
+                }
+                cx.notify();
+            }))
+            .child(tree_chevron(open, theme.chevron))
+            .child(tree_img(icon))
+            .child(label.clone());
+        let branch_id = folder_id.to_string();
+        let nav = self.nav_row(
+            row,
+            NavRow::new(folder_id.to_string(), label).branch(
+                open,
+                Rc::new(move |this, _window, cx| this.activate_tree_id(&branch_id, cx)),
+            ),
+        );
+        let sub = if open {
+            self.nested(|| children(self, cx))
+        } else {
+            div().flex().flex_col().w_full()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(nav)
+            .child(sub)
+            .into_any_element()
+    }
+
+    /// One Oracle catalog folder (schema-scoped or connection-scoped). It loads its item names
+    /// lazily on the first open and caches them on the app node.
+    #[allow(clippy::too_many_arguments)]
+    fn render_oracle_catalog_folder(
+        &self,
+        connection: &TreeConnection,
+        connection_index: usize,
+        database_index: usize,
+        schema: Option<&str>,
+        kind: OracleCatalog,
+        indent: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let folder_id = match schema {
+            Some(schema) => oracle_schema_folder_id(connection_index, database_index, schema, kind),
+            None => oracle_connection_folder_id(connection_index, kind),
+        };
+        let open = connection.oracle_open.contains(&folder_id);
+        let data = connection.oracle_catalogs.get(&folder_id).cloned();
+        let label = t!(oracle_catalog_label_key(kind)).to_string();
+        let icon = catalog_kind_icon(CatalogKind::Oracle(kind));
+        let selected = self.selected.as_deref() == Some(folder_id.as_str());
+        let click_id = folder_id.clone();
+        let route_id = folder_id.clone();
+        let loading = open && matches!(data, Some(Loadable::Loading) | None);
+        let row = div()
+            .id(SharedString::from(folder_id.clone()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(22.0))
+            .pl(px(indent))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(selected, |style| {
+                style
+                    .bg(rgb(theme.tree_active_bg))
+                    .text_color(rgb(theme.tree_active_text))
+            })
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.commit_pending_rename(cx);
+                this.selected_table = None;
+                window.focus(&this.focus, cx);
+                this.selected = Some(click_id.clone());
+                let click_count = event.click_count();
+                let plain = this
+                    .app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
+                if plain {
+                    this.activate_tree_id(&route_id.clone(), cx);
+                }
+                cx.notify();
+            }))
+            .child(tree_chevron(open, theme.chevron))
+            .child(tree_img(icon))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(label.clone()),
+            )
+            .when(loading, |row| {
+                row.child(tree_loading_spinner(
+                    SharedString::from(format!("oracle-loading-{folder_id}")),
+                    theme,
+                ))
+            });
+        let branch_id = folder_id.clone();
+        let nav = self.nav_row(
+            row,
+            NavRow::new(folder_id.clone(), label).branch(
+                open,
+                Rc::new(move |this, _window, cx| this.activate_tree_id(&branch_id, cx)),
+            ),
+        );
+        let mut sub = div().flex().flex_col().w_full();
+        if open {
+            let schema_owned = schema.map(str::to_string);
+            sub = self.nested(|| {
+                let mut rows = div().flex().flex_col().w_full();
+                match data {
+                    Some(Loadable::Loaded(names)) => {
+                        if names.is_empty() {
+                            rows = rows.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .h(px(22.0))
+                                    .pl(px(indent + 18.0))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(t!("common.empty").to_string()),
+                            );
+                        } else {
+                            for (index, name) in names.iter().enumerate() {
+                                rows = rows.child(self.render_oracle_item(
+                                    connection_index,
+                                    database_index,
+                                    schema_owned.as_deref(),
+                                    kind,
+                                    index,
+                                    name,
+                                    indent + 18.0,
+                                    cx,
+                                ));
+                            }
+                        }
+                    }
+                    Some(Loadable::Failed(error)) => {
+                        rows = rows.child(tree_message(error.clone(), indent + 18.0, theme.danger));
+                    }
+                    _ => {}
+                }
+                rows
+            });
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(nav)
+            .child(sub)
+            .into_any_element()
+    }
+
+    /// One loaded item row inside an Oracle catalog folder.
+    #[allow(clippy::too_many_arguments)]
+    fn render_oracle_item(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        schema: Option<&str>,
+        kind: OracleCatalog,
+        index: usize,
+        name: &str,
+        indent: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let id = format!(
+            "oitem-{connection_index}-{database_index}-{}-{}-{index}",
+            oracle_folder_slug(kind),
+            schema.unwrap_or("-")
+        );
+        let selected = self.selected.as_deref() == Some(id.as_str());
+        let icon = catalog_kind_icon(CatalogKind::Oracle(kind));
+        let click_id = id.clone();
+        let click_app = self.app.clone();
+        let click_name = name.to_string();
+        let click_schema = schema.map(str::to_string);
+        let row = div()
+            .id(SharedString::from(id.clone()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(22.0))
+            .pl(px(indent))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(selected, |style| {
+                style
+                    .bg(rgb(theme.tree_active_bg))
+                    .text_color(rgb(theme.tree_active_text))
+            })
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.commit_pending_rename(cx);
+                this.selected_table = None;
+                window.focus(&this.focus, cx);
+                this.selected = Some(click_id.clone());
+                let opens = click_app.upgrade().is_some_and(|app| {
+                    app.read(cx)
+                        .click_opens(event.click_count(), event.modifiers())
+                });
+                if opens {
+                    let name = click_name.clone();
+                    let schema = click_schema.clone();
+                    let _ = click_app.update(cx, |app, cx| {
+                        app.activate_oracle_item(
+                            connection_index,
+                            database_index,
+                            schema.as_deref(),
+                            kind,
+                            name,
+                            cx,
+                        );
+                    });
+                }
+                cx.notify();
+            }))
+            .child(tree_img(icon))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(name.to_string()),
+            );
+        let open_app = self.app.clone();
+        let open_name = name.to_string();
+        let open_schema = schema.map(str::to_string);
+        let nav = NavRow::new(id, name.to_string()).opens(Rc::new(move |_this, _window, cx| {
+            let name = open_name.clone();
+            let schema = open_schema.clone();
+            let _ = open_app.update(cx, |app, cx| {
+                app.activate_oracle_item(
+                    connection_index,
+                    database_index,
+                    schema.as_deref(),
+                    kind,
+                    name,
+                    cx,
+                );
+            });
+        }));
+        self.nav_row(row, nav).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2228,6 +2739,7 @@ impl TreePane {
                                         backups,
                                         supports_routines,
                                         supports_backups,
+                                        None,
                                         cx,
                                     ));
                                 }
@@ -2283,6 +2795,7 @@ impl TreePane {
                                     backups,
                                     supports_routines,
                                     supports_backups,
+                                    None,
                                     cx,
                                 ));
                             }
@@ -2450,6 +2963,7 @@ impl TreePane {
         backups: &[TreeBackup],
         supports_routines: bool,
         supports_backups: bool,
+        oracle_connection: Option<&TreeConnection>,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -2580,35 +3094,154 @@ impl TreePane {
 
         let mut sub = div().flex().flex_col().w_full();
         if expanded {
-            // Every category lives under the schema, so the whole tree reads as
-            // database → schema → 表/视图/函数/查询/备份.
-            sub = self.nested(|| {
-                let mut sub = sub;
-                for category in Category::ALL {
-                    if !database.shows_category(category, Some(schema)) {
-                        continue;
+            if let Some(connection) = oracle_connection {
+                // DBeaver's Oracle schema layout: Tables / Views, then the schema's dictionary
+                // folders in DBeaver's order, with the DBear saved-query category last.
+                sub = self.nested(|| {
+                    let mut sub = sub;
+                    if database.searching {
+                        for category in [Category::Tables, Category::Views] {
+                            if !database.shows_category(category, Some(schema)) {
+                                continue;
+                            }
+                            sub = sub.child(self.render_category(
+                                connection_index,
+                                database_index,
+                                Some(schema),
+                                category,
+                                database,
+                                saved_queries,
+                                backups,
+                                false,
+                                false,
+                                cx,
+                            ));
+                        }
+                    } else {
+                        for category in [Category::Tables, Category::Views] {
+                            sub = sub.child(self.render_category(
+                                connection_index,
+                                database_index,
+                                Some(schema),
+                                category,
+                                database,
+                                saved_queries,
+                                backups,
+                                false,
+                                false,
+                                cx,
+                            ));
+                        }
+                        for kind in [
+                            OracleCatalog::MaterializedViews,
+                            OracleCatalog::Indexes,
+                            OracleCatalog::Sequences,
+                            OracleCatalog::Queues,
+                            OracleCatalog::Types,
+                            OracleCatalog::Packages,
+                            OracleCatalog::Procedures,
+                            OracleCatalog::Functions,
+                            OracleCatalog::Synonyms,
+                            OracleCatalog::SchemaTriggers,
+                            OracleCatalog::TableTriggers,
+                            OracleCatalog::DatabaseLinks,
+                            OracleCatalog::JavaClasses,
+                            OracleCatalog::Jobs,
+                        ] {
+                            sub = sub.child(self.render_oracle_catalog_folder(
+                                connection,
+                                connection_index,
+                                database_index,
+                                Some(schema),
+                                kind,
+                                54.0,
+                                cx,
+                            ));
+                        }
+                        let scheduler_id = format!(
+                            "oracle-scheduler-{connection_index}-{database_index}-{schema}"
+                        );
+                        sub = sub.child(self.render_oracle_container(
+                            &scheduler_id,
+                            "oracle.folder.scheduler",
+                            "icons/dbeaver/folder.svg",
+                            54.0,
+                            false,
+                            |this, cx| {
+                                let mut rows = div().flex().flex_col().w_full();
+                                for kind in [
+                                    OracleCatalog::SchedulerJobs,
+                                    OracleCatalog::SchedulerPrograms,
+                                ] {
+                                    rows = rows.child(this.render_oracle_catalog_folder(
+                                        connection,
+                                        connection_index,
+                                        database_index,
+                                        Some(schema),
+                                        kind,
+                                        72.0,
+                                        cx,
+                                    ));
+                                }
+                                rows
+                            },
+                            cx,
+                        ));
+                        sub = sub.child(self.render_oracle_catalog_folder(
+                            connection,
+                            connection_index,
+                            database_index,
+                            Some(schema),
+                            OracleCatalog::RecycleBin,
+                            54.0,
+                            cx,
+                        ));
+                        sub = sub.child(self.render_category(
+                            connection_index,
+                            database_index,
+                            Some(schema),
+                            Category::Queries,
+                            database,
+                            saved_queries,
+                            backups,
+                            false,
+                            false,
+                            cx,
+                        ));
                     }
-                    if category == Category::Functions && !supports_routines {
-                        continue;
+                    sub
+                });
+            } else {
+                // Every category lives under the schema, so the whole tree reads as
+                // database → schema → 表/视图/函数/查询/备份.
+                sub = self.nested(|| {
+                    let mut sub = sub;
+                    for category in Category::ALL {
+                        if !database.shows_category(category, Some(schema)) {
+                            continue;
+                        }
+                        if category == Category::Functions && !supports_routines {
+                            continue;
+                        }
+                        if category == Category::Backups && !supports_backups {
+                            continue;
+                        }
+                        sub = sub.child(self.render_category(
+                            connection_index,
+                            database_index,
+                            Some(schema),
+                            category,
+                            database,
+                            saved_queries,
+                            backups,
+                            false,
+                            false,
+                            cx,
+                        ));
                     }
-                    if category == Category::Backups && !supports_backups {
-                        continue;
-                    }
-                    sub = sub.child(self.render_category(
-                        connection_index,
-                        database_index,
-                        Some(schema),
-                        category,
-                        database,
-                        saved_queries,
-                        backups,
-                        false,
-                        false,
-                        cx,
-                    ));
-                }
-                sub
-            });
+                    sub
+                });
+            }
         }
 
         div().flex().flex_col().w_full().child(row).child(sub)

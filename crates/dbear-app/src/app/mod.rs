@@ -17,12 +17,12 @@ use dbear_core::{
     DatabaseEditorSpec, DatabaseEditorTab, DatabaseOptions, DefaultObjectType, DefaultPrivilege,
     DriverCapability, DriverDialect, DriverIconStyle, DriverId, DriverRegistry, Error,
     FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator, LockInfo,
-    MetadataHit, MetadataHitKind, MetadataSearch, ObjectGrant, ObjectPrivilegeRow, PageRequest,
-    PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult, RoutineDetails,
-    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup, SavedQuery,
-    SavedTransfer, ServerSecurableGrant, SessionInfo, TableStatus, TlsMode, TunnelAuth, TunnelKind,
-    TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec, UserMapping,
-    ViewEdit,
+    MetadataHit, MetadataHitKind, MetadataSearch, ObjectGrant, ObjectPrivilegeRow, OracleCatalog,
+    PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult,
+    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup,
+    SavedQuery, SavedTransfer, ServerSecurableGrant, SessionInfo, TableStatus, TlsMode, TunnelAuth,
+    TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec,
+    UserMapping, ViewEdit,
 };
 use dbear_export::ExportFormat;
 use gpui::{
@@ -2793,6 +2793,11 @@ pub struct AppView {
     /// Tree folder rows the user collapsed (数据库/模式/管理/系统信息). Folders start expanded;
     /// in-memory only, like the resource pane's roots.
     tree_folder_collapsed: BTreeSet<String>,
+    /// Open Oracle catalog folders (DBeaver-style schema/connection folders). They start collapsed
+    /// and load their read-only rows lazily on the first open.
+    oracle_tree_open: BTreeSet<String>,
+    /// Loaded item names per Oracle catalog folder id, cached until a refresh drops them.
+    oracle_tree_catalogs: BTreeMap<String, Loadable<Vec<String>>>,
     /// The saved query highlighted in the Queries list, indexed into `query_files`. This is the
     /// single-selection mirror of `query_selection`.
     saved_query_selected: Option<usize>,
@@ -3554,6 +3559,7 @@ mod list_ops;
 mod metadata_search;
 mod objects;
 mod options;
+mod oracle_tree;
 mod plan;
 mod privilege_manager;
 mod query;
@@ -3966,6 +3972,8 @@ impl AppView {
             dashboard_sql_draft: String::new(),
             catalog_page: None,
             tree_folder_collapsed: BTreeSet::new(),
+            oracle_tree_open: BTreeSet::new(),
+            oracle_tree_catalogs: BTreeMap::new(),
             saved_query_selected: None,
             query_selection: ListSelection::default(),
             query_row_rects: std::collections::HashMap::new(),
