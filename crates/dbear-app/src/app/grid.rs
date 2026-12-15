@@ -173,16 +173,6 @@ impl AppView {
             return;
         };
         match confirm {
-            DeleteConfirm::Rows { grid_id, rows } => {
-                let target = self
-                    .grids
-                    .iter()
-                    .find(|grid| grid.read(cx).state.id == grid_id)
-                    .cloned();
-                if let Some(grid) = target {
-                    grid.update(cx, |grid, cx| grid.delete_rows(rows, cx));
-                }
-            }
             DeleteConfirm::Connection { index } => self.delete_connection(index, cx),
             DeleteConfirm::Group { id } => self.delete_group(id, cx),
             DeleteConfirm::Database {
@@ -538,6 +528,7 @@ impl GridView {
             self.state.selection = None;
         }
         self.state.edits.clear();
+        self.state.deletes.clear();
         self.state.document_edits.clear();
         self.inserts.clear();
         self.state.undo.clear();
@@ -797,6 +788,7 @@ impl GridView {
         self.state.document_loading = false;
         self.state.document_error = None;
         self.state.edits.clear();
+        self.state.deletes.clear();
         self.state.document_edits.clear();
         self.inserts.clear();
         self.state.undo.clear();
@@ -2183,42 +2175,18 @@ impl GridView {
         self.load_page(cx);
     }
 
-    /// Whether the grid holds edits/inserts that have not been written yet.
+    /// Whether the grid holds edits, inserts or staged deletes that have not been written yet.
     pub(super) fn has_pending_edits(&self) -> bool {
-        !self.state.edits.is_empty() || !self.inserts.is_empty()
+        !self.state.edits.is_empty() || !self.inserts.is_empty() || !self.state.deletes.is_empty()
     }
 
-    /// The page row whose pending changes auto-save would write when it is left, if any.
+    /// Up / Down leaving row `row`. Returns `true` when it handled the move itself, so the caller
+    /// must not move the cursor:
     ///
-    /// Navicat's model: a row's edits are saved when the cursor leaves the row (Up / Down, a
-    /// click on another row); Enter and Tab only stage them. That only applies to changes made one cell at a time on a single
-    /// existing row. A bulk change (any staged step that touched several cells at once: a
-    /// multi-cell edit, paste, fill or Delete over a range) always waits for Save, as do new rows
-    /// and edits spread over several rows. Every staging step records one undo entry with the
-    /// cells it changed, and the undo stack is cleared by each save or reload, so an entry with
-    /// more than one cell means "bulk" without each path having to flag it.
-    pub(super) fn auto_save_row(&self) -> Option<usize> {
-        if !self.auto_save
-            || self.saving
-            || self.busy.is_some()
-            || !self.inserts.is_empty()
-            || self.state.undo.iter().any(|step| step.len() > 1)
-        {
-            return None;
-        }
-        let mut rows = self.state.edits.keys().map(|&(row, _)| row);
-        let first = rows.next()?;
-        rows.all(|row| row == first).then_some(first)
-    }
-
-    /// Up / Down leaving row `row` (Navicat's record flow). Returns `true` when it handled the move
-    /// itself, so the caller must not move the cursor:
-    ///
-    /// - Down on the last row opens a new row below it (saving the row being left first).
+    /// - Down on the last row opens a new row below it.
     /// - Up from a new row nothing was typed into removes it again; Down there does nothing.
-    /// - Leaving a new row that has values saves it, unless a required field is empty, in which
-    ///   case the cursor stays and the missing fields are named.
-    /// - Leaving an existing row saves its changes (see `auto_save_row`).
+    /// - Leaving a row never saves: every change waits for the explicit 保存 (a staged model, so
+    ///   nothing reaches the database until the user confirms it).
     pub(super) fn leave_row_vertically(
         &mut self,
         row: usize,
@@ -2248,35 +2216,17 @@ impl GridView {
                 cx.notify();
                 return true;
             }
-            if self.new_row_auto_saves() {
-                if self.keep_new_row_if_incomplete(row, index, cx) {
-                    return true;
-                }
-                let open_next = down && row == last;
-                if open_next {
-                    self.open_row_after_save = Some(col);
-                }
-                self.save_grid(cx);
-                return open_next;
-            }
             if down && row == last && appended {
-                // Auto-save is off (or other changes are pending): the row stays pending and
-                // another new row opens below it.
+                // The row stays pending and another new row opens below it.
                 self.push_new_row(col, cx);
                 return true;
             }
             return false;
         }
         if down && row == last && self.can_add_rows() {
-            if self.auto_save_row().is_some() {
-                self.open_row_after_save = Some(col);
-                self.commit_edits(cx);
-            } else {
-                self.push_new_row(col, cx);
-            }
+            self.push_new_row(col, cx);
             return true;
         }
-        self.save_row_on_leave(None, cx);
         false
     }
 
@@ -2290,12 +2240,6 @@ impl GridView {
                 .key_status
                 .as_ref()
                 .is_some_and(|status| matches!(status.engine.as_deref(), Some("string" | "json")))
-    }
-
-    /// Whether leaving the (only) pending new row saves it: auto-save is on and nothing else
-    /// is waiting, so the save writes exactly that row.
-    fn new_row_auto_saves(&self) -> bool {
-        self.auto_save && !self.saving && self.state.edits.is_empty() && self.inserts.len() == 1
     }
 
     /// What the table schema says about display column `col`, looked up by name so hiding,
@@ -2463,27 +2407,7 @@ impl GridView {
             cx.notify();
             return false;
         }
-        if !self.new_row_auto_saves() {
-            return false;
-        }
-        if self.keep_new_row_if_incomplete(from_row, index, cx) {
-            return true;
-        }
-        self.save_grid(cx);
         false
-    }
-
-    /// Save the pending row edits because the cursor is leaving their row: `to` is the row it
-    /// moves to, or `None` when it leaves regardless (Up / Down, also at the grid's edge, where
-    /// a one-row result has no other row to move to).
-    pub(super) fn save_row_on_leave(&mut self, to: Option<usize>, cx: &mut Context<'_, Self>) {
-        let Some(row) = self.auto_save_row() else {
-            return;
-        };
-        if to == Some(row) {
-            return;
-        }
-        self.commit_edits(cx);
     }
 
     /// The "+" button and Duplicate Row open a new row too, so they load the column defaults.

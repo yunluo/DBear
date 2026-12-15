@@ -60,7 +60,6 @@ impl GridView {
             cx.notify();
             return;
         }
-        self.save_row_on_leave(Some(clicked_row), cx);
         let column_count = self.state.visible_columns;
         self.cell_dragged = false;
         let ctrl = event.modifiers.control || event.modifiers.platform;
@@ -860,9 +859,7 @@ impl GridView {
             self.state.undo.remove(0);
         }
         self.state.edits.insert((row, col), desired);
-        // DBeaver's checkbox writes through at once; without auto-save the staged edit follows the
-        // normal row-leave/保存 flow.
-        self.save_row_on_leave(None, cx);
+        // DBeaver's checkbox stages like any other edit; the write happens on 保存.
         cx.notify();
     }
 
@@ -875,6 +872,12 @@ impl GridView {
     ) {
         let (row, col) = cell;
         if row >= self.display_row_count() || col >= self.state.visible_columns {
+            return;
+        }
+        // A row staged for deletion cannot be edited: the row is going away on Save, so an edit
+        // would be invisible work (the staged edits were already dropped when it was marked).
+        if matches!(self.row_at(row), Some(GridRow::Data(data)) if self.state.deletes.contains(&data))
+        {
             return;
         }
         // A read-only grid has no edit mode, but its cells still have to be readable and

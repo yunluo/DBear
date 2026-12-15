@@ -101,7 +101,6 @@ impl GridView {
             cell_editor: None,
             cell_editor_blur_subscription: None,
             cell_editor_focus_pending: false,
-            auto_save: true,
             saving: false,
             busy: None,
             new_row_columns: None,
@@ -180,11 +179,7 @@ impl GridView {
     /// any pending focus requests. Called at the top of `render`.
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(app) = self.app.upgrade() {
-            let (theme, auto_save) = {
-                let app = app.read(cx);
-                (app.theme, app.grid_auto_save())
-            };
-            self.auto_save = auto_save;
+            let theme = app.read(cx).theme;
             if theme != self.theme {
                 self.theme = theme;
                 if let Some(input) = self.cell_editor.as_ref().map(|editor| editor.input.clone()) {
@@ -586,6 +581,7 @@ impl Render for GridView {
 
         let selection = self.state.selection.clone();
         let edits = self.state.edits.clone();
+        let deletes = self.state.deletes.clone();
         let rows = self.state.rows.clone();
         // Display column -> the row's own (engine-order) cell index.
         let column_order = Arc::new(self.state.column_order.clone());
@@ -681,7 +677,15 @@ impl Render for GridView {
                             }
                             _ => None,
                         };
-                        let base_background = if row_index % 2 == 1 {
+                        // A staged delete (red) or a pending insert (green) paints the whole row
+                        // so the unsaved change is unmistakable; the alternation only covers
+                        // unchanged rows.
+                        let row_deleted = data_row.is_some_and(|data| deletes.contains(&data));
+                        let base_background = if row_deleted {
+                            theme.row_delete_bg
+                        } else if insert.is_some() {
+                            theme.row_insert_bg
+                        } else if row_index % 2 == 1 {
                             theme.row_alt_bg
                         } else {
                             theme.editor_bg
@@ -725,8 +729,6 @@ impl Render for GridView {
                                         .cursor_pointer()
                                         .bg(rgb(if row_selected {
                                             theme.grid_selection_bg
-                                        } else if insert.is_some() {
-                                            theme.cell_edit_bg
                                         } else {
                                             base_background
                                         }))
@@ -769,7 +771,21 @@ impl Render for GridView {
                                         })
                                         .when(insert.is_none(), |gutter| {
                                             gutter
-                                                .when(current_row, |gutter| {
+                                                .when(row_deleted, |gutter| {
+                                                    gutter.child(
+                                                        div()
+                                                            .flex_1()
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(rgb(if row_selected {
+                                                                theme.grid_selection_text
+                                                            } else {
+                                                                theme.danger
+                                                            }))
+                                                            .child("×"),
+                                                    )
+                                                })
+                                                .when(!row_deleted && current_row, |gutter| {
                                                     gutter.child(
                                                         svg()
                                                             .path("icons/row_marker.svg")

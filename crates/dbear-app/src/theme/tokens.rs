@@ -166,6 +166,8 @@ impl Palette {
             header_bg: mix(ink, card, shares.header),
             row_alt_bg: mix(ink, card, shares.row_alt),
             cell_edit_bg: mix(tokens.warning, card, if dark { 18 } else { 12 }),
+            row_delete_bg: mix(tokens.error, card, if dark { 24 } else { 13 }),
+            row_insert_bg: mix(tokens.success, card, if dark { 24 } else { 13 }),
 
             border: mix(ink, card, shares.border),
             grid_line: mix(ink, card, shares.grid_line),

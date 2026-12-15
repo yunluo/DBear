@@ -48,11 +48,12 @@ impl GridView {
         self.cancel_editor(cx);
     }
 
-    /// Save: stage the in-place editor (if any), then write every pending insert and edit.
+    /// Save: stage the in-place editor (if any), then write every pending insert, edit and
+    /// staged delete. This is the only path that reaches the database — nothing is auto-saved.
     pub(super) fn save_grid(&mut self, cx: &mut Context<'_, Self>) {
-        // A save already in flight still owns the staged edits and inserts: the page has not
-        // reloaded yet, so writing them again would repeat its inserts (a double-click on Save
-        // inserted the same new record twice). A delete owns the rows the same way.
+        // A save already in flight still owns the staged edits, inserts and deletes: the page
+        // has not reloaded yet, so writing them again would repeat its inserts (a double-click
+        // on Save inserted the same new record twice).
         if self.saving || self.busy.is_some() {
             return;
         }
@@ -61,20 +62,8 @@ impl GridView {
         }
         let inserts = self.collect_inserts();
         let updates = self.collect_updates();
-        self.flush_changes(inserts, updates, true, true, cx);
-    }
-
-    /// Auto-commit the pending edits to existing rows (single-cell edits), without inserts.
-    /// This is the save that happens when a cell editor loses focus, so it confirms itself with
-    /// the same "Changes saved" toast as the explicit Save / Ctrl+S path. It deliberately does
-    /// not take over the grid with the large loading overlay: a one-cell autosave is quick and
-    /// an overlay would flash on every row the cursor leaves.
-    pub(super) fn commit_edits(&mut self, cx: &mut Context<'_, Self>) {
-        if self.saving || self.busy.is_some() {
-            return;
-        }
-        let updates = self.collect_updates();
-        self.flush_changes(Vec::new(), updates, true, false, cx);
+        let deletes = self.collect_deletes();
+        self.flush_changes(inserts, updates, deletes, true, true, cx);
     }
 
     /// Build the pending insert rows as engine-agnostic [`RowInsert`]s.
@@ -175,6 +164,27 @@ impl GridView {
         Some(render_change_sql(&table, &change, self.state.dialect))
     }
 
+    /// The `DELETE` the staged row deletions will run, for the grid's status line: the first
+    /// staged row stands in, so the pending statement is visible before Save.
+    pub(super) fn pending_delete_sql(&self) -> Option<String> {
+        if self.state.deletes.is_empty() || self.state.table.is_empty() {
+            return None;
+        }
+        let row = *self.state.deletes.iter().next()?;
+        let keys = self.row_keys(row);
+        if keys.is_empty() {
+            return None;
+        }
+        let table = display_table_path(self.state.dialect, &self.state.database, &self.state.table);
+        let change = RowChange {
+            kind: RowChangeKind::Delete,
+            keys,
+            values: Vec::new(),
+            changes: Vec::new(),
+        };
+        Some(render_change_sql(&table, &change, self.state.dialect))
+    }
+
     /// Build the pending existing-row edits as engine-agnostic [`RowUpdate`]s.
     fn collect_updates(&self) -> Vec<RowUpdate> {
         let rows: BTreeSet<usize> = self.state.edits.keys().map(|&(row, _)| row).collect();
@@ -183,13 +193,42 @@ impl GridView {
             .collect()
     }
 
-    /// Write the pending inserts and updates in one transaction-ish pass, then reload the page.
-    /// `notify_saved` is set by both the explicit Save path (button / Ctrl+S) and the auto-commit
-    /// of a single cell edit, so every write that reaches the database confirms itself.
+    /// One page row's identifying keys for an `UPDATE`/`DELETE`: the primary key, or every
+    /// column when the table has none. Empty when the row is out of range.
+    fn row_keys(&self, row: usize) -> Vec<(String, Option<String>)> {
+        let Some(values) = self.state.rows.get(row) else {
+            return Vec::new();
+        };
+        self.key_columns()
+            .iter()
+            .filter_map(|&col| {
+                values
+                    .get(self.state.source_col(col))
+                    .map(|value| (self.state.columns[col].name.clone(), value.as_edit_value()))
+            })
+            .collect()
+    }
+
+    /// The staged deletes as the `DELETE`s' key sets, in row order.
+    fn collect_deletes(&self) -> Vec<Vec<(String, Option<String>)>> {
+        self.state
+            .deletes
+            .iter()
+            .filter_map(|&row| {
+                let keys = self.row_keys(row);
+                (!keys.is_empty()).then_some(keys)
+            })
+            .collect()
+    }
+
+    /// Write the pending inserts, updates and staged deletes in one transaction-ish pass, then
+    /// reload the page. `notify_saved` is set by the explicit Save path (button / Ctrl+S), the
+    /// only write path, so every write that reaches the database confirms itself.
     fn flush_changes(
         &mut self,
         inserts: Vec<RowInsert>,
         updates: Vec<RowUpdate>,
+        deletes: Vec<Vec<(String, Option<String>)>>,
         notify_saved: bool,
         show_busy: bool,
         cx: &mut Context<'_, Self>,
@@ -197,7 +236,7 @@ impl GridView {
         if self.saving {
             return;
         }
-        if inserts.is_empty() && updates.is_empty() {
+        if inserts.is_empty() && updates.is_empty() && deletes.is_empty() {
             self.busy = None;
             if notify_saved {
                 self.show_toast(ToastKind::Info, t!("grid.no_changes").to_string(), cx);
@@ -223,6 +262,9 @@ impl GridView {
                     }
                     if !updates.is_empty() {
                         connection.update_rows(&database, &table, &updates).await?;
+                    }
+                    if !deletes.is_empty() {
+                        connection.delete_rows(&database, &table, &deletes).await?;
                     }
                     Ok::<(), Error>(())
                 })
@@ -260,6 +302,7 @@ impl GridView {
 
     pub(super) fn cancel_edits(&mut self, cx: &mut Context<'_, Self>) {
         self.state.edits.clear();
+        self.state.deletes.clear();
         self.inserts.clear();
         self.state.undo.clear();
         self.state.redo.clear();
@@ -277,58 +320,62 @@ impl GridView {
         if self.busy.is_some() {
             return;
         }
-        let Some(rows) = self.take_delete_rows(cx) else {
-            return;
-        };
-        let grid_id = self.state.id;
-        if let Some(app) = self.app.upgrade() {
-            app.update(cx, |app, cx| {
-                app.delete_confirm = Some(DeleteConfirm::Rows { grid_id, rows });
-                cx.notify();
-            });
-        }
+        self.stage_delete_rows(cx);
     }
 
-    /// Stage the delete for the current selection: drop the selected pending insert rows and
-    /// return the selected database rows, or `None` when nothing is left to delete. Kept apart
-    /// from [`Self::open_delete_confirm`] so a context-menu handler, which already runs inside
-    /// `AppView::update`, can build the confirmation without re-entering `AppView` — that
-    /// re-entrant update aborted the app when 删除记录 was clicked.
-    pub(super) fn take_delete_rows(&mut self, cx: &mut Context<'_, Self>) -> Option<Vec<usize>> {
+    /// Stage the current selection for deletion: pending insert rows are discarded outright (they
+    /// are not in the database yet), and each selected page row's staged-delete flag is toggled.
+    /// Nothing reaches the database here — the rows are drawn with a red tint and the actual
+    /// `DELETE`s run on 保存, which is the explicit confirmation. Toggling an already-staged row
+    /// again un-marks it, so a mis-click is undone the same way.
+    ///
+    /// Kept apart from [`Self::open_delete_confirm`] so a context-menu handler, which already
+    /// runs inside `AppView::update`, can stage without re-entering `AppView` — that re-entrant
+    /// update aborted the app when 删除记录 was clicked.
+    pub(super) fn stage_delete_rows(&mut self, cx: &mut Context<'_, Self>) {
         // Deletion needs a real target table, which only editable grids (a table page, or a query
         // grid with an inferred single table) have.
         if !self.state.editable {
-            return None;
+            return;
         }
-        let selected_rows = self.state.selection.as_ref()?.row_indices();
+        let Some(selected_rows) = self.state.selection.as_ref().map(|s| s.row_indices()) else {
+            return;
+        };
         let data_rows = self.state.rows.len();
-        let mut rows = Vec::new();
         let mut inserts = Vec::new();
+        let mut toggled = false;
         for row in selected_rows {
             match row_origin(&self.inserts, data_rows, row) {
                 // Pending insert rows are not in the database yet: discard them outright.
                 Some(GridRow::Insert(index)) => inserts.push(index),
-                Some(GridRow::Data(row)) => rows.push(row),
+                Some(GridRow::Data(row)) => {
+                    if self.state.deletes.remove(&row) {
+                        toggled = true;
+                    } else if !self.row_keys(row).is_empty() {
+                        // Only rows a DELETE can identify (a primary key, or every column when
+                        // there is none) can be staged; the others are silently skipped.
+                        self.state.deletes.insert(row);
+                        // Their pending edits are gone with the row; drop them so Save neither
+                        // UPDATEs a row it is about to DELETE nor counts it twice.
+                        self.state.edits.retain(|&(edited, _), _| edited != row);
+                        toggled = true;
+                    }
+                }
                 None => {}
             }
         }
         // Highest insert index first, so the remaining indices stay valid.
         inserts.sort_unstable();
         inserts.dedup();
-        let mut removed = false;
         for index in inserts.into_iter().rev() {
             if index < self.inserts.len() {
                 self.inserts.remove(index);
-                removed = true;
+                toggled = true;
             }
         }
-        if rows.is_empty() {
-            if removed {
-                cx.notify();
-            }
-            return None;
+        if toggled {
+            cx.notify();
         }
-        Some(rows)
     }
 
     /// Surface a transient notification through the app. Safe from a grid update: `AppView` is a
@@ -350,91 +397,6 @@ impl GridView {
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, cx| app.refresh_toast(kind, message, cx));
         }
-    }
-
-    /// Execute the confirmed row deletion for this grid, then reload the page.
-    pub(super) fn delete_rows(&mut self, rows: Vec<usize>, cx: &mut Context<'_, Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        let key_columns = self.key_columns();
-        let mut keys = Vec::new();
-        for row in &rows {
-            let Some(values) = self.state.rows.get(*row) else {
-                continue;
-            };
-            let row_keys: Vec<(String, Option<String>)> = key_columns
-                .iter()
-                .filter_map(|&col| {
-                    values
-                        .get(self.state.source_col(col))
-                        .map(|value| (self.state.columns[col].name.clone(), value.as_edit_value()))
-                })
-                .collect();
-            if !row_keys.is_empty() {
-                keys.push(row_keys);
-            }
-        }
-        if keys.is_empty() {
-            return;
-        }
-        let delete_count = keys.len();
-
-        // A bulk delete of a remote table can take seconds (the driver issues the keys in one
-        // transaction). Take the grid over with the loading card until the reload lands: the
-        // confirmation dialog has just closed, so without this the screen looks frozen.
-        self.busy = Some(t!("grid.deleting_rows", count = delete_count).to_string());
-        self.state.loading = true;
-        self.cell_editor = None;
-        self.cell_editor_blur_subscription = None;
-        self.date_picker = None;
-        self.enum_menu = None;
-        // A page fetch already in flight must not land on top of the delete (and clear the
-        // overlay); the post-delete reload owns the rows now.
-        self.load_epoch = self.load_epoch.wrapping_add(1);
-        cx.notify();
-
-        let connection = self.state.connection.clone();
-        let database = self.state.database.clone();
-        let table = self.state.table.clone();
-        let runtime = self.runtime.clone();
-
-        cx.spawn(async move |this, cx| {
-            let result = match runtime
-                .spawn(async move { connection.delete_rows(&database, &table, &keys).await })
-                .await
-            {
-                Ok(inner) => inner,
-                Err(error) => Err(Error::other(error)),
-            };
-
-            let _ = this.update(cx, |grid, cx| {
-                // Drop the write's own card first: a successful delete hands over to the page
-                // reload, which shows the ordinary "Loading..." card until the new page lands.
-                grid.busy = None;
-                match result {
-                    Ok(()) => {
-                        grid.show_toast(
-                            ToastKind::Success,
-                            t!("grid.deleted_rows", count = delete_count).to_string(),
-                            cx,
-                        );
-                        grid.reload_after_write(cx);
-                    }
-                    Err(error) => {
-                        grid.state.loading = false;
-                        let message = match error {
-                            Error::Query(text) => text,
-                            other => other.to_string(),
-                        };
-                        grid.state.error = Some(message.clone());
-                        grid.show_error(message, cx);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
     }
 
     /// Surface a query error in the app-level error dialog.

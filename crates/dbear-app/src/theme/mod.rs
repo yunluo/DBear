@@ -45,6 +45,10 @@ pub struct Theme {
     pub row_alt_bg: u32,
     /// 正在编辑的单元格底色。
     pub cell_edit_bg: u32,
+    /// 数据网格待删除行的底色(保存后才真正 DELETE)。
+    pub row_delete_bg: u32,
+    /// 数据网格待保存新行的底色。
+    pub row_insert_bg: u32,
 
     // 线条与阴影
     /// 卡片与浮层的描边。

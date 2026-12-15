@@ -1950,14 +1950,6 @@ impl AppView {
     /// The title/message/confirm label for the pending destructive action.
     fn confirm_texts(&self) -> (String, String, String) {
         match self.delete_confirm.as_ref() {
-            Some(DeleteConfirm::Rows { rows, .. }) => {
-                let count = rows.len();
-                (
-                    t!("grid.delete_title").to_string(),
-                    t!("grid.delete_confirm", count = count).to_string(),
-                    t!("grid.delete_button", count = count).to_string(),
-                )
-            }
             Some(DeleteConfirm::Connection { index }) => {
                 let name = self
                     .connections

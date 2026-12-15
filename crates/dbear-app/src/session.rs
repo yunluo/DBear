@@ -1232,6 +1232,9 @@ pub struct GridState {
     pub truncated: bool,
     pub selection: Option<CellSelection>,
     pub edits: BTreeMap<(usize, usize), Option<String>>,
+    /// The page rows staged for deletion (data-row indices): drawn with a red tint until Save
+    /// actually deletes them. Dropped by a reload, like `edits`.
+    pub deletes: std::collections::BTreeSet<usize>,
     /// Undo history: each entry restores the prior edit value (or lack thereof) for its cells.
     pub undo: Vec<EditAction>,
     /// Redo history: inverse actions pushed by undo, cleared on any new edit.

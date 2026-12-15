@@ -1659,16 +1659,11 @@ impl AppView {
                             delete_label.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
-                                // The listener already runs inside `AppView::update`: take the
-                                // rows from the grid and set the confirmation here. Letting the
-                                // grid update `AppView` (as `open_delete_confirm` does) would
-                                // re-enter this entity's update and abort the app.
-                                let rows =
-                                    for_delete.update(cx, |grid, cx| grid.take_delete_rows(cx));
-                                if let Some(rows) = rows {
-                                    this.delete_confirm =
-                                        Some(DeleteConfirm::Rows { grid_id, rows });
-                                }
+                                // The listener already runs inside `AppView::update`: stage the
+                                // rows here. Letting the grid update `AppView` would re-enter
+                                // this entity's update and abort the app. Staging only marks
+                                // the rows (red); the DELETE runs on 保存.
+                                for_delete.update(cx, |grid, cx| grid.stage_delete_rows(cx));
                                 cx.notify();
                             }),
                         )

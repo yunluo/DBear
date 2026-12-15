@@ -1621,9 +1621,11 @@ impl GridView {
                     cx.listener(|this, _event, _window, cx| this.open_delete_confirm(cx)),
                 ))
                 .when(self.has_pending_edits(), |row| {
-                    // How much Save would write: changed cells plus new rows. Shown next to
-                    // the buttons so a multi-cell edit waiting for Save is never invisible.
-                    let count = self.state.edits.len() + self.inserts.len();
+                    // How much Save would write: changed cells, new rows and staged deletes.
+                    // Shown next to the buttons so a multi-cell edit waiting for Save is never
+                    // invisible.
+                    let count =
+                        self.state.edits.len() + self.inserts.len() + self.state.deletes.len();
                     row.child(
                         div()
                             .id("grid-unsaved-count")
@@ -1647,7 +1649,8 @@ impl GridView {
                                 .as_ref()
                                 .is_some_and(|editor| !editor.readonly)
                                 || !self.state.edits.is_empty()
-                                || !self.inserts.is_empty()),
+                                || !self.inserts.is_empty()
+                                || !self.state.deletes.is_empty()),
                         t!("grid.save_changes").to_string(),
                         None,
                         cx.listener(|this, _event, _window, cx| this.save_grid(cx)),
@@ -1665,7 +1668,8 @@ impl GridView {
                                 .as_ref()
                                 .is_some_and(|editor| !editor.readonly)
                                 || !self.state.edits.is_empty()
-                                || !self.inserts.is_empty()),
+                                || !self.inserts.is_empty()
+                                || !self.state.deletes.is_empty()),
                         t!("grid.cancel_changes").to_string(),
                         None,
                         cx.listener(|this, _event, _window, cx| this.discard_edits(cx)),
@@ -2129,14 +2133,16 @@ impl GridView {
         // cells are selected — a freshly loaded page selects its first record, which used to hide
         // the statement for the whole life of the page. A document store speaks no SQL, so its
         // line stays empty.
-        // Pending cell edits preview the `UPDATE` they will run, so the line reflects the
-        // statement the grid is actually about to send rather than the page's `SELECT`.
+        // Pending cell edits preview the `UPDATE` they will run, staged deletes the `DELETE`,
+        // so the line reflects the statement the grid is actually about to send rather than the
+        // page's `SELECT`.
         let sql = if self.state.documents {
             String::new()
         } else {
             flatten_status_sql(
                 &self
                     .pending_update_sql()
+                    .or_else(|| self.pending_delete_sql())
                     .unwrap_or_else(|| self.state.sql()),
             )
         };

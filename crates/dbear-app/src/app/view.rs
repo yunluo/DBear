@@ -485,6 +485,7 @@ impl AppView {
                 truncated: false,
                 selection: None,
                 edits: BTreeMap::new(),
+                deletes: std::collections::BTreeSet::new(),
                 undo: Vec::new(),
                 redo: Vec::new(),
                 sql: Some(sql),
