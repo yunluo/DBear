@@ -159,6 +159,7 @@ impl GridView {
             value_filter_search: String::new(),
             value_filter_search_input,
             value_filter_focus_pending: false,
+            value_filter_anchors: Rc::new(RefCell::new(BTreeMap::new())),
             grid_pane_bounds: Rc::new(RefCell::new(Bounds::default())),
             status_sql_focus: cx.focus_handle(),
             status_sql_layout: TextLayout::default(),
@@ -560,6 +561,19 @@ impl Render for GridView {
                                 }),
                             ),
                     )
+                });
+            // Wrap the cell so the prepaint listener sees the cell's own rectangle (the listener
+            // reports children bounds, and the cell has several children).
+            let anchors = self.value_filter_anchors.clone();
+            let cell = div()
+                .flex_none()
+                .w(px(width))
+                .h(px(header_height))
+                .child(cell)
+                .on_children_prepainted(move |bounds, _window, _cx| {
+                    if let Some(rect) = bounds.first() {
+                        anchors.borrow_mut().insert(index, *rect);
+                    }
                 })
                 .into_any_element();
             if index < frozen_split {

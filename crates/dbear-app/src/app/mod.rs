@@ -2209,6 +2209,10 @@ struct GridView {
     value_filter_search_input: Entity<TextInput>,
     /// Focus the popup's search field on the next frame, once it is on screen.
     value_filter_focus_pending: bool,
+    /// The window-space bounds of every drawn column header cell, keyed by display column index
+    /// and recorded each frame, so the 值清单 popup opens directly under the column whose funnel
+    /// was clicked (following horizontal panning, frozen columns and the open filter panel).
+    value_filter_anchors: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
     /// The grid pane's own window-space bounds, so the popup can be clamped inside it.
     grid_pane_bounds: Rc<RefCell<Bounds<Pixels>>>,
 

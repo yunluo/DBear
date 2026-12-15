@@ -247,13 +247,26 @@ impl GridView {
         let theme = self.theme;
         let pane = *self.grid_pane_bounds.borrow();
         let width = VALUE_FILTER_POPUP_WIDTH;
-        // The popup opens under the header row, from the pane's left edge (the column's own
-        // anchor is not tracked; a stable position keeps the interaction predictable).
-        let left = 8.0;
-        let _ = pane;
-        // Under the header row (whose height varies with the 数据 options), which itself sits
-        // under the toolbar.
-        let top = GRID_TOOLBAR_HEIGHT + self.header_height(cx) + 2.0;
+        // Directly under the header cell of the column whose funnel opened the popup, clamped to
+        // the pane's right edge. The header cells record their bounds every frame, so this follows
+        // horizontal panning, frozen columns and the filter panel above the grid; the pane corner
+        // is only a fallback for a cell that was not recorded.
+        let anchor = self
+            .value_filter_column_index
+            .and_then(|index| self.value_filter_anchors.borrow().get(&index).copied());
+        let (left, top) = match anchor {
+            Some(rect) => {
+                let max_left = (f32::from(pane.size.width) - width - 8.0).max(0.0);
+                let left = (f32::from(rect.left()) - f32::from(pane.left())).clamp(0.0, max_left);
+                let top = f32::from(rect.bottom()) - f32::from(pane.top()) + 2.0;
+                (left, top)
+            }
+            None => {
+                // Under the header row (whose height varies with the 数据 options), which itself
+                // sits under the toolbar.
+                (8.0, GRID_TOOLBAR_HEIGHT + self.header_height(cx) + 2.0)
+            }
+        };
         let list_max_height = (f32::from(pane.size.height) - top - VALUE_FILTER_CHROME_HEIGHT)
             .clamp(120.0, VALUE_FILTER_LIST_MAX_HEIGHT);
 
