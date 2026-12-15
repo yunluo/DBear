@@ -6974,4 +6974,71 @@ mod tests {
         assert_eq!(normalize_remark("   "), "");
         assert_eq!(normalize_remark("  国际版 \n  主库\t "), "国际版 主库");
     }
+
+    /// Flipping the appearance redraws the kit's components with the new palette — the same
+    /// path the Options window's theme cards drive (gpui-kit `Theme::change` + the app's editor
+    /// highlight install), run here over a real (headless) window so a double-lease or a render
+    /// panic shows up as a test failure instead of a hard crash.
+    #[gpui_kit::test]
+    fn flipping_the_theme_redraws_the_kit_components(cx: &mut gpui::TestAppContext) {
+        use gpui::IntoElement;
+        use gpui_kit::component::ThemeMode;
+
+        struct Harness {
+            editor: Entity<ui::SqlEditor>,
+        }
+        impl gpui::Render for Harness {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                use gpui::{Styled as _, div, px};
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(self.editor.clone())
+                    .child(div().h(px(40.0)))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let harness = cx.update(|cx| {
+            let editor = cx.new(|cx| {
+                ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
+                    language: "sql".into(),
+                    font_family: "Consolas".into(),
+                    font_size: 12.0,
+                    line_number: true,
+                    readonly: false,
+                })
+            });
+            editor.update(cx, |editor, cx| editor.set_text("SELECT 1;", cx));
+            cx.new(|_| Harness { editor })
+        });
+        let (handle, _harness) =
+            open_test_window(cx, gpui::size(gpui::px(800.0), gpui::px(600.0)), harness);
+
+        // Draw once, then flip the appearance (dark ↔ light) with the app palette following,
+        // drawing again each time — two full round trips like a user toggling 亮色/深色.
+        for dark in [true, false, true, false] {
+            cx.update(|cx| {
+                let theme = if dark { Theme::dark() } else { Theme::light() };
+                gpui_kit::component::Theme::change(
+                    if dark {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                    None,
+                    cx,
+                );
+                install_editor_highlight_theme(theme, cx);
+            });
+            cx.update_window(handle, |_, window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+    }
 }

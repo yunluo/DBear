@@ -5,16 +5,27 @@ use gpui_kit::component::spinner::Spinner;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// A table/design tab row: `(index, id, title, is_view, is_key, environment colour)`.
-type ObjectTabRow = (usize, u64, String, bool, bool, Option<ConnectionColor>);
+/// A table/design tab row: `(index, id, title, tooltip, is_view, is_key, environment colour)`.
+/// The title is the bare object name (what the tab shows); the tooltip carries the full
+/// qualified form (`table @database (connection) - kind`).
+type ObjectTabRow = (
+    usize,
+    u64,
+    String,
+    String,
+    bool,
+    bool,
+    Option<ConnectionColor>,
+);
 
-/// A design tab row: `(index, id, title, is_view, environment colour)`.
-type DesignTabRow = (usize, u64, String, bool, Option<ConnectionColor>);
+/// A design tab row: `(index, id, title, tooltip, is_view, environment colour)`.
+type DesignTabRow = (usize, u64, String, String, bool, Option<ConnectionColor>);
 
-/// A query/editor tab row: `(index, id, title, icon, icon colour, environment colour)`.
+/// A query/editor tab row: `(index, id, title, tooltip, icon, icon colour, environment colour)`.
 type QueryTabRow = (
     usize,
     u64,
+    String,
     String,
     &'static str,
     u32,
@@ -1125,11 +1136,7 @@ impl AppView {
             );
         };
 
-        let selected: Option<String> = self
-            .grid_props_role
-            .get(&grid_id)
-            .cloned()
-            .flatten();
+        let selected: Option<String> = self.grid_props_role.get(&grid_id).cloned().flatten();
         // The grantees the table carries grants for (the bold roles of DBeaver's list).
         let grantees: std::collections::HashSet<&str> = properties
             .privileges
@@ -1138,8 +1145,7 @@ impl AppView {
             .collect();
         let granted = |privilege: &str| {
             properties.privileges.iter().any(|entry| {
-                Some(entry.grantee.as_str()) == selected.as_deref()
-                    && entry.privilege == privilege
+                Some(entry.grantee.as_str()) == selected.as_deref() && entry.privilege == privilege
             })
         };
         let grantable = |privilege: &str| {
@@ -1177,7 +1183,10 @@ impl AppView {
             let row_role = role.clone();
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("props-role-{grid_id}-{}", row_role)))
+                    .id(SharedString::from(format!(
+                        "props-role-{grid_id}-{}",
+                        row_role
+                    )))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1209,8 +1218,7 @@ impl AppView {
                     )
                     .on_click(move |_event, _window, cx| {
                         let _ = click_app.update(cx, |app, cx| {
-                            app.grid_props_role
-                                .insert(grid_id, Some(row_role.clone()));
+                            app.grid_props_role.insert(grid_id, Some(row_role.clone()));
                             cx.notify();
                         });
                     }),
@@ -1227,7 +1235,12 @@ impl AppView {
                 .text_color(rgb(theme.text_muted))
                 .child(t!("grid.props.select_role").to_string()),
             Some(grantee) => {
-                let mut panel = div().flex().flex_col().flex_1().min_w(px(0.0)).min_h(px(0.0));
+                let mut panel = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0));
                 let mut table = div()
                     .flex()
                     .flex_col()
@@ -1315,9 +1328,7 @@ impl AppView {
                         .py_2()
                         .child(
                             div()
-                                .id(SharedString::from(format!(
-                                    "props-grant-all-{grid_id}"
-                                )))
+                                .id(SharedString::from(format!("props-grant-all-{grid_id}")))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -1335,10 +1346,7 @@ impl AppView {
                                     let actions = types
                                         .iter()
                                         .map(|privilege| {
-                                            (
-                                                dbear_core::PrivilegeAction::Grant,
-                                                privilege.clone(),
-                                            )
+                                            (dbear_core::PrivilegeAction::Grant, privilege.clone())
                                         })
                                         .collect::<Vec<_>>();
                                     let _ = grant_app.update(cx, |app, cx| {
@@ -1354,9 +1362,7 @@ impl AppView {
                         )
                         .child(
                             div()
-                                .id(SharedString::from(format!(
-                                    "props-revoke-all-{grid_id}"
-                                )))
+                                .id(SharedString::from(format!("props-revoke-all-{grid_id}")))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -1374,10 +1380,7 @@ impl AppView {
                                     let actions = revoke_types
                                         .iter()
                                         .map(|privilege| {
-                                            (
-                                                dbear_core::PrivilegeAction::Revoke,
-                                                privilege.clone(),
-                                            )
+                                            (dbear_core::PrivilegeAction::Revoke, privilege.clone())
                                         })
                                         .collect::<Vec<_>>();
                                     let _ = revoke_app.update(cx, |app, cx| {
@@ -1594,9 +1597,11 @@ impl AppView {
             ),
         };
         let description_field = match form {
-            Some(form) => {
-                input_field(t!("grid.props.description").to_string(), &form.description, 52.0)
-            }
+            Some(form) => input_field(
+                t!("grid.props.description").to_string(),
+                &form.description,
+                52.0,
+            ),
             None => Self::props_form_field(
                 theme,
                 t!("grid.props.description").to_string(),
@@ -1663,9 +1668,8 @@ impl AppView {
                                 .border_color(rgb(theme.brand))
                                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                                 .on_click(move |_event, _window, cx| {
-                                    let _ = app.update(cx, |app, cx| {
-                                        app.save_props_header(grid_id, cx)
-                                    });
+                                    let _ = app
+                                        .update(cx, |app, cx| app.save_props_header(grid_id, cx));
                                 })
                                 .child(t!("common.save").to_string()),
                         )
@@ -1686,9 +1690,8 @@ impl AppView {
                                 .border_color(rgb(theme.border))
                                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                                 .on_click(move |_event, _window, cx| {
-                                    let _ = reset_app.update(cx, |app, cx| {
-                                        app.reset_props_header(grid_id, cx)
-                                    });
+                                    let _ = reset_app
+                                        .update(cx, |app, cx| app.reset_props_header(grid_id, cx));
                                 })
                                 .child(t!("form.reset").to_string()),
                         ),
@@ -2314,11 +2317,8 @@ impl AppView {
                             for grid in &this.grids {
                                 let (matches, qualified) = {
                                     let state = &grid.read(cx).state;
-                                    let bare = state
-                                        .table
-                                        .rsplit('.')
-                                        .next()
-                                        .unwrap_or(&state.table);
+                                    let bare =
+                                        state.table.rsplit('.').next().unwrap_or(&state.table);
                                     (
                                         state.sql.is_none()
                                             && state.database == database
@@ -2343,9 +2343,7 @@ impl AppView {
                                 }
                             }
                             // And the tree's table list follows too.
-                            if let Some((ci, di)) =
-                                this.tree_location_of(&connection, &database)
-                            {
+                            if let Some((ci, di)) = this.tree_location_of(&connection, &database) {
                                 this.reload_tables(ci, di, cx);
                             }
                         }
@@ -2375,10 +2373,12 @@ impl AppView {
         form.row_level_security = baseline.row_level_security;
         form.name
             .update(cx, |input, cx| input.set_text(baseline.name.clone(), cx));
-        form.description
-            .update(cx, |input, cx| input.set_text(baseline.description.clone(), cx));
-        form.tablespace
-            .update(cx, |input, cx| input.set_text(baseline.tablespace.clone(), cx));
+        form.description.update(cx, |input, cx| {
+            input.set_text(baseline.description.clone(), cx)
+        });
+        form.tablespace.update(cx, |input, cx| {
+            input.set_text(baseline.tablespace.clone(), cx)
+        });
         form.owner
             .update(cx, |input, cx| input.set_text(baseline.owner.clone(), cx));
         cx.notify();
@@ -2699,6 +2699,7 @@ impl TabBar {
         index: usize,
         id: u64,
         title: String,
+        tooltip: String,
         icon: &'static str,
         icon_color: u32,
         active: bool,
@@ -2728,7 +2729,7 @@ impl TabBar {
 
         div()
             .id(tab_id)
-            .tooltip(ui::text_tooltip(title.clone()))
+            .tooltip(ui::text_tooltip(tooltip))
             .flex()
             .flex_row()
             .items_center()
@@ -2846,6 +2847,7 @@ impl TabBar {
         index: usize,
         id: u64,
         title: String,
+        tooltip: String,
         is_view: bool,
         is_key: bool,
         color: Option<ConnectionColor>,
@@ -2882,7 +2884,7 @@ impl TabBar {
 
         div()
             .id(tab_id)
-            .tooltip(ui::text_tooltip(title.clone()))
+            .tooltip(ui::text_tooltip(tooltip))
             .flex()
             .flex_row()
             .items_center()
@@ -3000,6 +3002,7 @@ impl TabBar {
         index: usize,
         id: u64,
         title: String,
+        tooltip: String,
         is_view: bool,
         color: Option<ConnectionColor>,
         active: bool,
@@ -3033,7 +3036,7 @@ impl TabBar {
 
         div()
             .id(tab_id)
-            .tooltip(ui::text_tooltip(title.clone()))
+            .tooltip(ui::text_tooltip(tooltip))
             .flex()
             .flex_row()
             .items_center()
@@ -3183,10 +3186,15 @@ impl Render for TabBar {
                     }
                     .to_string();
                     let is_key = grid.state.key_status.is_some();
-                    let title = if is_key {
-                        // A Redis key opens as its own page; the tab is the key name (the full
-                        // `key @database (connection)` title would only ellipsize at 170px).
-                        grid.state.table.clone()
+                    // The tab shows the bare object name; the hover tooltip carries the full
+                    // `table @database (connection) - kind` form (DBeaver shows the same split:
+                    // short caption, qualified hover).
+                    let title = grid.state.table.clone();
+                    let tooltip = if is_key {
+                        format!(
+                            "{} @{} ({})",
+                            grid.state.table, grid.state.database, grid.state.connection_name
+                        )
                     } else {
                         format!(
                             "{} @{} ({}) - {}",
@@ -3200,6 +3208,7 @@ impl Render for TabBar {
                         index,
                         grid.state.id,
                         title,
+                        tooltip,
                         grid.state.is_view,
                         is_key,
                         color,
@@ -3216,25 +3225,29 @@ impl Render for TabBar {
                         .and_then(|connection| app.connections.get(connection))
                         .map(|node| node.profile.name.clone())
                         .unwrap_or_default();
-                    let (icon, icon_color, title) = if let Some(view) = &query.view {
+                    let (icon, icon_color, title, tooltip) = if let Some(view) = &query.view {
+                        let name = view.name.clone();
                         (
                             "icons/views.svg",
                             app.theme.icon_views,
+                            name.clone(),
                             format!(
                                 "{} @{} ({}) - {}",
-                                view.name,
+                                name,
                                 query.database.clone().unwrap_or_default(),
                                 connection_name,
                                 t!("common.view")
                             ),
                         )
                     } else if let Some(routine) = &query.routine {
+                        let name = routine.name.clone();
                         (
                             "icons/functions.svg",
                             app.theme.icon_functions,
+                            name.clone(),
                             format!(
                                 "{} @{} ({}) - {}",
-                                routine.name,
+                                name,
                                 query.database.clone().unwrap_or_default(),
                                 connection_name,
                                 t!(routine.kind.label_key())
@@ -3258,7 +3271,8 @@ impl Render for TabBar {
                         } else {
                             "icons/folder.svg"
                         };
-                        (icon, app.theme.icon_queries, title)
+                        let tooltip = title.clone();
+                        (icon, app.theme.icon_queries, title, tooltip)
                     } else {
                         let title = match &query.name {
                             Some(name) => format!("{name} - {}", t!("common.query")),
@@ -3266,7 +3280,8 @@ impl Render for TabBar {
                                 format!("{} - {}", t!("query.untitled"), t!("common.query"))
                             }
                         };
-                        ("icons/queries.svg", app.theme.icon_queries, title)
+                        let tooltip = title.clone();
+                        ("icons/queries.svg", app.theme.icon_queries, title, tooltip)
                     };
                     let color = query
                         .connection_index
@@ -3278,7 +3293,7 @@ impl Render for TabBar {
                                 .and_then(|target| target.connection_index)
                         })
                         .and_then(|connection| app.connection_color(connection));
-                    (index, query.id, title, icon, icon_color, color)
+                    (index, query.id, title, tooltip, icon, icon_color, color)
                 })
                 .collect();
             let design_tabs: Vec<DesignTabRow> = app
@@ -3298,21 +3313,16 @@ impl Render for TabBar {
                     } else {
                         design.table.clone()
                     };
-                    let title = if design.dirty {
-                        format!(
-                            "{} @{} ({}) - {} *",
-                            name, design.database, design.connection_name, kind
-                        )
-                    } else {
-                        format!(
-                            "{} @{} ({}) - {}",
-                            name, design.database, design.connection_name, kind
-                        )
-                    };
+                    let dirty_mark = if design.dirty { " *" } else { "" };
+                    let title = name.clone();
+                    let tooltip = format!(
+                        "{} @{} ({}) - {}{}",
+                        name, design.database, design.connection_name, kind, dirty_mark
+                    );
                     let color = app
                         .connection_index_of(&design.connection)
                         .and_then(|connection| app.connection_color(connection));
-                    (index, design.id, title, design.is_view, color)
+                    (index, design.id, title, tooltip, design.is_view, color)
                 })
                 .collect();
             // The pinned Object tab keeps the colour of the connection whose object list it shows,
@@ -3348,7 +3358,7 @@ impl Render for TabBar {
             .map(|app| app.read(cx).ordered_tabs(cx))
             .unwrap_or_default();
         let mut tabs: Vec<(TabTarget, AnyElement)> = Vec::new();
-        for (index, id, title, is_view, is_key, color) in grid_tabs {
+        for (index, id, title, tooltip, is_view, is_key, color) in grid_tabs {
             let target = TabTarget::Grid(index);
             let display_index = order.iter().position(|tab| *tab == target).unwrap_or(0);
             let drag_width = self
@@ -3365,6 +3375,7 @@ impl Render for TabBar {
                     index,
                     id,
                     title,
+                    tooltip,
                     is_view,
                     is_key,
                     color,
@@ -3374,7 +3385,7 @@ impl Render for TabBar {
                 .into_any_element(),
             ));
         }
-        for (index, id, title, is_view, color) in design_tabs {
+        for (index, id, title, tooltip, is_view, color) in design_tabs {
             let target = TabTarget::Design(index);
             let display_index = order.iter().position(|tab| *tab == target).unwrap_or(0);
             let drag_width = self
@@ -3391,6 +3402,7 @@ impl Render for TabBar {
                     index,
                     id,
                     title,
+                    tooltip,
                     is_view,
                     color,
                     active_design == Some(index),
@@ -3399,7 +3411,7 @@ impl Render for TabBar {
                 .into_any_element(),
             ));
         }
-        for (index, id, title, icon, icon_color, color) in query_tabs {
+        for (index, id, title, tooltip, icon, icon_color, color) in query_tabs {
             let target = TabTarget::Query(index);
             let display_index = order.iter().position(|tab| *tab == target).unwrap_or(0);
             let drag_width = self
@@ -3416,6 +3428,7 @@ impl Render for TabBar {
                     index,
                     id,
                     title,
+                    tooltip,
                     icon,
                     icon_color,
                     active_query == Some(index),

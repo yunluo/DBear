@@ -1,4 +1,4 @@
-use super::grid::row_origin;
+use super::grid::{display_of_insert, row_origin};
 use super::*;
 use crate::session::display_table_path;
 use dbear_core::{RowChange, RowChangeKind, render_change_sql};
@@ -59,6 +59,43 @@ impl GridView {
         }
         if self.cell_editor.is_some() {
             self.commit_editor(cx);
+        }
+        // A pending new row with an empty required field (`NOT NULL`, no default, nothing typed
+        // in) cannot be saved: name the missing columns, put the caret on the first one and keep
+        // the row pending.
+        let incomplete = self.inserts.iter().enumerate().find_map(|(index, insert)| {
+            let missing: Vec<usize> = self
+                .state
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(col, _)| {
+                    self.new_row_column(*col)
+                        .is_some_and(|column| column.required)
+                        && !matches!(insert.values.get(col), Some(Some(_)))
+                })
+                .map(|(col, _)| col)
+                .collect();
+            (!missing.is_empty()).then_some((index, missing))
+        });
+        if let Some((index, missing)) = incomplete {
+            let names: Vec<String> = missing
+                .iter()
+                .map(|&col| self.state.columns[col].name.clone())
+                .collect();
+            if let Some(row) = display_of_insert(&self.inserts, self.state.rows.len(), index)
+                && let Some(&first) = missing
+                    .iter()
+                    .find(|&&col| col < self.state.visible_columns)
+            {
+                self.grid_select_cell((row, first), None, cx);
+            }
+            self.show_toast(
+                ToastKind::Error,
+                t!("grid.missing_required", fields = names.join(", ")).to_string(),
+                cx,
+            );
+            return;
         }
         let inserts = self.collect_inserts();
         let updates = self.collect_updates();
