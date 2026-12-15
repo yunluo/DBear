@@ -555,6 +555,16 @@ impl AppView {
                                 this.open_run_sql_file(ci, di, None, cx);
                             }),
                         ));
+                        if self.driver_dialect(ci) == DriverDialect::Postgres {
+                            items = items.child(self.context_item(
+                                "db-optimize",
+                                t!("database.optimize").to_string(),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.open_optimize_database(ci, di, cx);
+                                }),
+                            ));
+                        }
                         // A schema-qualified engine dumps one schema at a time, so 转储 SQL 文件
                         // lives on the schema row (the schema menu) instead of the database row.
                         if !schema_engine {

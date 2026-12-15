@@ -39,7 +39,7 @@
 | 类别 | 规则 | 条件 | 建议 SQL | 默认 |
 | --- | --- | --- | --- | --- |
 | 表膨胀与维护 | 死元组偏多 | `dead_tuples >= 1000` 且死元组占 `(live+dead)` ≥10% | `VACUUM "s"."t"` | 勾选 |
-| 表膨胀与维护 | 严重膨胀 | `dead_tuples >= 10000` 且占比 ≥30%（替代普通 VACUUM） | `VACUUM FULL "s"."t"`（红色锁表警示） | 不勾 |
+| 表膨胀与维护 | 严重膨胀 | `dead_tuples >= 10000` 且占比 ≥30%（替代普通 VACUUM） | `VACUUM (FULL, ANALYZE) "s"."t"`（红色锁表警示；带 ANALYZE 刷新统计） | 不勾 |
 | 统计信息 | 统计信息过期/从未分析 | `n_mod_since_analyze >= 1000` 且 ≥ 活+死元组 10%，或表有数据（活+死 ≥100）且从未 analyze/autoanalyze | `ANALYZE "s"."t"` | 勾选 |
 | 索引健康 | 无效索引 | `indisvalid=false` 或 `indisready=false` | `REINDEX INDEX "s"."idx"` | 勾选 |
 | 索引健康 | 未使用索引 | `idx_scan=0` 且索引 ≥1MB，非主键/唯一/约束索引，且索引有效 | `DROP INDEX "s"."idx"`（仅建议） | 不勾 |

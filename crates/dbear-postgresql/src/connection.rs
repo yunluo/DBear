@@ -6,10 +6,12 @@ use async_trait::async_trait;
 use dbear_core::{
     BackupObjectKind, CatalogKind, CatalogList, CellValue, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterNode, LockInfo, MetadataHit, MetadataHitKind,
-    MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, ScriptSession, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus,
-    UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit, like_pattern,
+    MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, OptimizationForeignKeyStats,
+    OptimizationIndexColumn, OptimizationIndexStats, OptimizationSnapshot, OptimizationTableStats,
+    PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
+    RoutineKind, RowInsert, RowUpdate, ScriptSession, SessionInfo, TableInfo, TablePage,
+    TableSchema, TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails,
+    ViewEdit, like_pattern,
 };
 use futures_util::TryStreamExt;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -42,6 +44,8 @@ pub(crate) struct CatalogFeatures {
     pub bypass_rls: bool,
     /// `pg_collation.collprovider` (PostgreSQL 10).
     pub collation_provider: bool,
+    /// `pg_index.indnkeyatts` separating key columns from INCLUDE columns (PostgreSQL 11).
+    pub index_include_columns: bool,
 }
 
 impl CatalogFeatures {
@@ -53,6 +57,7 @@ impl CatalogFeatures {
             procedure_kind: version_num >= 110_000,
             bypass_rls: version_num >= 90_500,
             collation_provider: version_num >= 100_000,
+            index_include_columns: version_num >= 110_000,
         }
     }
 }
@@ -1273,6 +1278,194 @@ impl Connection for PostgresConnection {
             .collect())
     }
 
+    async fn optimization_snapshot(&self, database: &str) -> Result<OptimizationSnapshot> {
+        let pool = self.pool(Some(database)).await?;
+        let count = |row: &sqlx::postgres::PgRow, index: usize| -> u64 {
+            row.try_get::<i64, _>(index)
+                .ok()
+                .map(|value| value.max(0) as u64)
+                .unwrap_or(0)
+        };
+        let text = |row: &sqlx::postgres::PgRow, index: usize| -> String {
+            row.try_get::<Option<String>, _>(index)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        let timestamp = |row: &sqlx::postgres::PgRow, index: usize| -> Option<String> {
+            row.try_get::<Option<String>, _>(index)
+                .ok()
+                .flatten()
+                .filter(|value| !value.is_empty())
+        };
+
+        let table_rows = sqlx::query(
+            "SELECT n.nspname, c.relname, GREATEST(c.reltuples, 0)::bigint, \
+                    COALESCE(s.n_live_tup, 0)::bigint, COALESCE(s.n_dead_tup, 0)::bigint, \
+                    COALESCE(s.n_mod_since_analyze, 0)::bigint, \
+                    COALESCE(s.seq_scan, 0)::bigint, COALESCE(s.idx_scan, 0)::bigint, \
+                    pg_total_relation_size(c.oid)::bigint, pg_table_size(c.oid)::bigint, \
+                    pg_indexes_size(c.oid)::bigint, \
+                    to_char(s.last_vacuum, 'YYYY-MM-DD HH24:MI:SS'), \
+                    to_char(s.last_autovacuum, 'YYYY-MM-DD HH24:MI:SS'), \
+                    to_char(s.last_analyze, 'YYYY-MM-DD HH24:MI:SS'), \
+                    to_char(s.last_autoanalyze, 'YYYY-MM-DD HH24:MI:SS') \
+             FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid \
+             WHERE c.relkind IN ('r','p') \
+               AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
+             ORDER BY n.nspname, c.relname",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(map_query_error)?;
+        let tables = table_rows
+            .iter()
+            .map(|row| OptimizationTableStats {
+                schema: text(row, 0),
+                table: text(row, 1),
+                row_estimate: count(row, 2),
+                live_tuples: count(row, 3),
+                dead_tuples: count(row, 4),
+                mod_since_analyze: count(row, 5),
+                seq_scan: count(row, 6),
+                idx_scan: count(row, 7),
+                total_bytes: count(row, 8),
+                table_bytes: count(row, 9),
+                index_bytes: count(row, 10),
+                last_vacuum: timestamp(row, 11),
+                last_autovacuum: timestamp(row, 12),
+                last_analyze: timestamp(row, 13),
+                last_autoanalyze: timestamp(row, 14),
+            })
+            .collect();
+
+        // PostgreSQL 11 split INCLUDE columns from key columns (`indnkeyatts`); older servers
+        // treat every index attribute as a key column. One row per index attribute is assembled
+        // into the ordered key/include lists.
+        let key_count = if self.features.index_include_columns {
+            "ix.indnkeyatts"
+        } else {
+            "ix.indnatts"
+        };
+        let index_sql = format!(
+            "SELECT n.nspname, t.relname, i.relname, \
+                    pg_relation_size(i.oid)::bigint, COALESCE(si.idx_scan, 0)::bigint, \
+                    ix.indisunique, ix.indisprimary, ix.indisvalid, ix.indisready, \
+                    COALESCE(am.amname, ''), \
+                    COALESCE(pg_get_expr(ix.indpred, ix.indrelid), ''), \
+                    COALESCE(con.conname, ''), \
+                    k.ord, COALESCE(a.attname, ''), \
+                    (ix.indkey[k.ord - 1] = 0), \
+                    (k.ord <= {key_count}), \
+                    (ix.indoption[k.ord - 1] & 1) = 1, \
+                    COALESCE(opc.opcname, '') \
+             FROM pg_index ix \
+             JOIN pg_class t ON t.oid = ix.indrelid \
+             JOIN pg_class i ON i.oid = ix.indexrelid \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             LEFT JOIN pg_am am ON am.oid = i.relam \
+             LEFT JOIN pg_stat_user_indexes si ON si.indexrelid = i.oid \
+             LEFT JOIN pg_constraint con ON con.conindid = i.oid AND con.contype IN ('p','u','x') \
+             CROSS JOIN generate_series(1, ix.indnatts) AS k(ord) \
+             LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.ord - 1] \
+             LEFT JOIN pg_opclass opc ON opc.oid = ix.indclass[k.ord - 1] \
+             WHERE t.relkind IN ('r','p') \
+               AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
+             ORDER BY n.nspname, t.relname, i.relname, k.ord"
+        );
+        let index_rows = sqlx::query(AssertSqlSafe(index_sql))
+            .fetch_all(&pool)
+            .await
+            .map_err(map_query_error)?;
+        let mut indexes: Vec<OptimizationIndexStats> = Vec::new();
+        for row in &index_rows {
+            let schema = text(row, 0);
+            let table = text(row, 1);
+            let index = text(row, 2);
+            let starts_new = indexes.last().is_none_or(|last| {
+                last.schema != schema || last.table != table || last.index != index
+            });
+            if starts_new {
+                indexes.push(OptimizationIndexStats {
+                    schema: schema.clone(),
+                    table: table.clone(),
+                    index: index.clone(),
+                    index_bytes: count(row, 3),
+                    idx_scan: count(row, 4),
+                    is_unique: row.try_get::<bool, _>(5).unwrap_or(false),
+                    is_primary: row.try_get::<bool, _>(6).unwrap_or(false),
+                    is_valid: row.try_get::<bool, _>(7).unwrap_or(false),
+                    is_ready: row.try_get::<bool, _>(8).unwrap_or(false),
+                    has_expression: false,
+                    access_method: text(row, 9),
+                    key_columns: Vec::new(),
+                    include_columns: Vec::new(),
+                    predicate: text(row, 10),
+                    constraint_name: text(row, 11),
+                });
+            }
+            let current = indexes.last_mut().expect("index row starts an entry");
+            let is_expression = row.try_get::<bool, _>(14).unwrap_or(false);
+            let is_key = row.try_get::<bool, _>(15).unwrap_or(true);
+            let name = text(row, 13);
+            if is_expression {
+                current.has_expression = true;
+            }
+            if is_key {
+                current.key_columns.push(OptimizationIndexColumn {
+                    name,
+                    descending: row.try_get::<bool, _>(16).unwrap_or(false),
+                    operator_class: text(row, 17),
+                });
+            } else {
+                current.include_columns.push(name);
+            }
+        }
+
+        let foreign_key_rows = sqlx::query(
+            "SELECT n.nspname, c.relname, con.conname, \
+                    (SELECT array_agg(a.attname ORDER BY k.ord) \
+                     FROM generate_series(1, array_length(con.conkey, 1)) AS k(ord) \
+                     JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[k.ord]) \
+             FROM pg_constraint con \
+             JOIN pg_class c ON c.oid = con.conrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE con.contype = 'f' AND c.relkind IN ('r','p') \
+               AND n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
+             ORDER BY n.nspname, c.relname, con.conname",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(map_query_error)?;
+        let foreign_keys = foreign_key_rows
+            .iter()
+            .map(|row| OptimizationForeignKeyStats {
+                schema: text(row, 0),
+                table: text(row, 1),
+                constraint_name: text(row, 2),
+                columns: row.try_get::<Vec<String>, _>(3).unwrap_or_default(),
+            })
+            .collect();
+
+        let stats_reset = sqlx::query(
+            "SELECT to_char(stats_reset, 'YYYY-MM-DD HH24:MI:SS') \
+             FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_optional(&pool)
+        .await
+        .map_err(map_query_error)?
+        .and_then(|row| timestamp(&row, 0));
+
+        Ok(OptimizationSnapshot {
+            tables,
+            indexes,
+            foreign_keys,
+            stats_reset,
+        })
+    }
+
     async fn object_ddl(
         &self,
         database: &str,
@@ -1882,6 +2075,7 @@ mod tests {
         assert!(!pg93.procedure_kind);
         assert!(!pg93.bypass_rls);
         assert!(!pg93.collation_provider);
+        assert!(!pg93.index_include_columns);
 
         // 9.5 added `rolbypassrls`.
         let pg94 = CatalogFeatures::from_version_num(90_426);
@@ -1896,10 +2090,12 @@ mod tests {
         assert!(pg10.collation_provider);
         assert!(!pg10.generated_columns);
         assert!(!pg10.procedure_kind);
+        assert!(!pg10.index_include_columns);
 
-        // 11 added `prokind`, 12 `attgenerated`.
+        // 11 added `prokind` and `indnkeyatts`, 12 `attgenerated`.
         let pg11 = CatalogFeatures::from_version_num(110_000);
         assert!(pg11.procedure_kind);
+        assert!(pg11.index_include_columns);
         assert!(!pg11.generated_columns);
         let pg12 = CatalogFeatures::from_version_num(120_000);
         assert!(pg12.generated_columns);

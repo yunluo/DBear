@@ -1283,6 +1283,78 @@ pub struct LockInfo {
     pub query: String,
 }
 
+/// One key column of an index in an [`OptimizationSnapshot`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptimizationIndexColumn {
+    pub name: String,
+    pub descending: bool,
+    /// Operator class name (`pg_opclass.opcname`), empty when unknown.
+    pub operator_class: String,
+}
+
+/// One user table's maintenance and scan statistics in an [`OptimizationSnapshot`].
+#[derive(Debug, Clone, Default)]
+pub struct OptimizationTableStats {
+    pub schema: String,
+    pub table: String,
+    /// Planner row estimate (`pg_class.reltuples`).
+    pub row_estimate: u64,
+    pub live_tuples: u64,
+    pub dead_tuples: u64,
+    pub mod_since_analyze: u64,
+    pub seq_scan: u64,
+    pub idx_scan: u64,
+    pub total_bytes: u64,
+    pub table_bytes: u64,
+    pub index_bytes: u64,
+    pub last_vacuum: Option<String>,
+    pub last_autovacuum: Option<String>,
+    pub last_analyze: Option<String>,
+    pub last_autoanalyze: Option<String>,
+}
+
+/// One index's usage and health statistics in an [`OptimizationSnapshot`].
+#[derive(Debug, Clone, Default)]
+pub struct OptimizationIndexStats {
+    pub schema: String,
+    pub table: String,
+    pub index: String,
+    pub index_bytes: u64,
+    pub idx_scan: u64,
+    pub is_unique: bool,
+    pub is_primary: bool,
+    pub is_valid: bool,
+    pub is_ready: bool,
+    /// Whether any key/include position is an expression rather than a plain column.
+    pub has_expression: bool,
+    pub access_method: String,
+    pub key_columns: Vec<OptimizationIndexColumn>,
+    pub include_columns: Vec<String>,
+    pub predicate: String,
+    /// The owning primary/unique/exclusion constraint name, empty when the index is standalone.
+    pub constraint_name: String,
+}
+
+/// One foreign key's referencing columns in an [`OptimizationSnapshot`].
+#[derive(Debug, Clone, Default)]
+pub struct OptimizationForeignKeyStats {
+    pub schema: String,
+    pub table: String,
+    pub constraint_name: String,
+    pub columns: Vec<String>,
+}
+
+/// A read-only health snapshot of one database for the database optimization tool. The driver
+/// returns raw metrics; threshold analysis happens in the app.
+#[derive(Debug, Clone, Default)]
+pub struct OptimizationSnapshot {
+    pub tables: Vec<OptimizationTableStats>,
+    pub indexes: Vec<OptimizationIndexStats>,
+    pub foreign_keys: Vec<OptimizationForeignKeyStats>,
+    /// Database statistics reset time, already rendered by the driver, when known.
+    pub stats_reset: Option<String>,
+}
+
 /// Strip the quoting around one dotted identifier segment and lower-case it, so `"public"."users"`,
 /// `[dbo].[users]` and `` `users` `` compare equal to their bare forms.
 fn normalize_object_name(name: &str) -> String {

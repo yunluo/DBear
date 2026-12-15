@@ -64,6 +64,7 @@ use gpui_kit::component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
 use metadata_search::MetadataSearchDialog;
+use optimize::OptimizeDialog;
 use ui::{
     ButtonKind, ColumnGrid, ComboBox, ComboOption, DetailColumns, DetailScroll, DetailSort,
     SortKey, TextInput, TextInputOptions, ViewMode, checkbox_box, main_separator, picker_date,
@@ -2541,6 +2542,8 @@ enum DialogKind {
     ParamBind,
     /// The SQL safety prompt: confirm or block a run whose statements matched rules.
     SqlSafety,
+    /// The 数据库优化 (PostgreSQL health check / maintenance) modal.
+    Optimize,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2953,6 +2956,10 @@ pub struct AppView {
     metadata_search_input: Option<Entity<TextInput>>,
     metadata_search_connection_combo: Option<Entity<ComboBox>>,
     metadata_search_database_combo: Option<Entity<ComboBox>>,
+    /// The 数据库优化 modal (PostgreSQL database health check and maintenance).
+    optimize_dialog: Option<OptimizeDialog>,
+    /// Generation counter for SQL 优化 scans and executions.
+    next_optimize_token: u64,
     /// The save-query dialog's connection and database pickers.
     save_connection_combo: Option<Entity<ComboBox>>,
     save_database_combo: Option<Entity<ComboBox>>,
@@ -3622,6 +3629,7 @@ pub(crate) mod line_edit;
 mod list_ops;
 mod metadata_search;
 mod objects;
+mod optimize;
 mod options;
 mod oracle_tree;
 mod plan;
@@ -4125,6 +4133,8 @@ impl AppView {
             metadata_search_input: None,
             metadata_search_connection_combo: None,
             metadata_search_database_combo: None,
+            optimize_dialog: None,
+            next_optimize_token: 0,
             save_connection_combo: None,
             save_database_combo: None,
             database_cache,

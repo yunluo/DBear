@@ -52,6 +52,8 @@ impl AppView {
                 !matches!(prompt.pending, PendingSafetyRun::RunSqlFile { .. })
             }) {
                 Some(DialogKind::SqlSafety)
+            } else if self.optimize_dialog.is_some() {
+                Some(DialogKind::Optimize)
             } else if self.schema_dialog.is_some() {
                 Some(DialogKind::Schema)
             } else if self.create_table_dialog.is_some() {
@@ -97,6 +99,7 @@ impl AppView {
             Some(DialogKind::TableRemark) => self.open_table_remark_dialog(window, cx),
             Some(DialogKind::ParamBind) => self.open_param_bind_dialog(window, cx),
             Some(DialogKind::SqlSafety) => self.open_sql_safety_dialog(window, cx),
+            Some(DialogKind::Optimize) => self.open_optimize_dialog(window, cx),
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),

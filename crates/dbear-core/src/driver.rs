@@ -9,8 +9,8 @@ use crate::error::{Error, Result};
 use crate::model::{
     BackupObjectKind, CatalogKind, CatalogList, CollectionDefinition, ColumnInfo, ConnectionConfig,
     ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, FilterNode, LockInfo, MetadataHit,
-    MetadataSearch, ObjectCreate, ObjectDump, ObjectNamespace, PageRequest, QueryResult, RowInsert,
-    RowUpdate, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus,
+    MetadataSearch, ObjectCreate, ObjectDump, ObjectNamespace, OptimizationSnapshot, PageRequest,
+    QueryResult, RowInsert, RowUpdate, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus,
 };
 use crate::properties::{PrivilegeAction, TableProperties, TablePropertyChanges};
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
@@ -593,6 +593,14 @@ pub trait Connection: Send + Sync {
     /// Every lock held or waited for on the current database, for the 锁管理器 page.
     async fn list_locks(&self) -> Result<Vec<LockInfo>> {
         Err(Error::Query("This engine does not support locks.".into()))
+    }
+
+    /// A read-only health/optimization snapshot of one database, for the database optimization
+    /// dialog. Only PostgreSQL implements it today; other engines keep this unsupported default.
+    async fn optimization_snapshot(&self, _database: &str) -> Result<OptimizationSnapshot> {
+        Err(Error::Query(
+            "This engine does not support database optimization.".into(),
+        ))
     }
 
     /// A `SHOW TABLE STATUS`-style summary of one table, for the table info pane. Engines without
