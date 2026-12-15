@@ -132,7 +132,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | --- | --- | --- | --- |
 | 视图编辑器(定义/预览) | 新建/编辑/保存/预览/删除视图 + 只读 SQL 预览 | ✅ | `view.rs` |
 | 视图执行计划 | `explain_view` 页签 | ✅ | |
-| 存储过程/函数编辑器 | 例程详情页(定义只读预览、属性、时间戳、definer、安全模式) | 🔶 | 定义**只读**;DBeaver 可编辑保存 |
+| 存储过程/函数编辑器 | 例程编辑器:定义页 = 完整可编辑 SQL 编辑器(高亮/补全/查找),保存 = drop 原例程 + 执行 `CREATE`,Ctrl+S 同效;信息页含属性/时间戳/definer/安全模式 | ✅ | 基线自带 (`5aabc80`);MySQL/PG/Oracle/SQLServer 全生命周期测试 `live_routine.rs`;SQLite/Redis/Access 无存储过程;DBeaver 的参数表格可视化编辑未做(定义编辑是主路径) |
 | 触发器编辑 | 设计器 Triggers 页签 | ✅ | |
 
 ## 8. 会话 / 锁 / 系统信息(PostgreSQL)
@@ -205,11 +205,10 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-1. 例程定义可编辑保存
-2. 值查看器多页签化
-3. 导出 HTML/XML 格式
-4. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
-5. ER 图(工作量最大,放最后)
+1. 值查看器多页签化
+2. 导出 HTML/XML 格式
+3. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
+4. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 
