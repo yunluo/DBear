@@ -47,7 +47,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 拖拽整理(组/连接) | 连接拖入组、组排序 | ✅ | |
 | 展开/收起状态记忆 | 会话恢复(`expanded_connections`/`expanded_databases` + `restore_session`) | ✅ | |
 | 表/视图/函数对象列表 | 表/视图/函数主页签(带列布局、字段筛选) | ✅ | DBeaver 无此栏,DBear 保留 Navicat 风格 |
-| 元数据全局搜索 | — | ⏳ | 全局搜表/列/视图名 |
+| 元数据全局搜索 | 工具栏「数据库搜索」:连接+库范围、类型勾选、点击结果打开表/例程 (`bfeada3`) | ✅ | PG/MySQL/SQLServer/Oracle/SQLite;Redis/Access/ODBC 提示不支持 |
 | 作业(调度任务)节点 | — | ➖ | 无调度后端 |
 
 ## 3. 数据网格
@@ -207,12 +207,11 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 1. 执行计划各库方言格式化
 2. 事务模式指示器(自动提交/手动提交)
-3. 元数据全局搜索
-4. 例程定义可编辑保存
-5. 值查看器多页签化
-6. 导出 HTML/XML 格式
-7. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
-8. ER 图(工作量最大,放最后)
+3. 例程定义可编辑保存
+4. 值查看器多页签化
+5. 导出 HTML/XML 格式
+6. 连接/表级注释覆盖、计算列统计、数据着色、引用导航、虚拟键列、SQL 模板、参数绑定
+7. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 
