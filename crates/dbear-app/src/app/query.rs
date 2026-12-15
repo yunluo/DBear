@@ -1078,8 +1078,10 @@ impl AppView {
         original: String,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(connection_index) = self.queries.get(index).and_then(|tab| tab.connection_index)
-        else {
+        let Some((tab_id, connection_index)) = self.queries.get(index).and_then(|tab| {
+            tab.connection_index
+                .map(|connection_index| (tab.id, connection_index))
+        }) else {
             self.execute_query_source_now(index, plan, original, cx);
             return;
         };
@@ -1099,7 +1101,7 @@ impl AppView {
                 self.show_sql_safety_prompt(
                     findings,
                     PendingSafetyRun::Query {
-                        index,
+                        tab_id,
                         plan,
                         original,
                     },
@@ -1802,19 +1804,10 @@ impl AppView {
         param_values: Option<BTreeMap<String, String>>,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self
-            .queries
-            .get(index)
-            .is_some_and(|tab| tab.batch.is_some() && !tab.running)
-        {
-            return;
-        }
-        let Some(group_id) = self
-            .queries
-            .get(index)
-            .and_then(|tab| tab.batch.as_ref().map(|batch| batch.group_id))
-        else {
-            self.run_group_query_source_now(index, script, param_values, cx);
+        let Some((tab_id, group_id)) = self.queries.get(index).and_then(|tab| {
+            let batch = tab.batch.as_ref().filter(|_| !tab.running)?;
+            Some((tab.id, batch.group_id))
+        }) else {
             return;
         };
         let mut findings: Vec<sql_safety::SafetyFinding> = Vec::new();
@@ -1851,7 +1844,7 @@ impl AppView {
             self.show_sql_safety_prompt(
                 findings,
                 PendingSafetyRun::GroupQuery {
-                    index,
+                    tab_id,
                     script,
                     param_values,
                 },

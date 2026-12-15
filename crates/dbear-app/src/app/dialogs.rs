@@ -531,15 +531,27 @@ impl AppView {
         cx.notify();
         match prompt.pending {
             PendingSafetyRun::Query {
-                index,
+                tab_id,
                 plan,
                 original,
-            } => self.execute_query_source_now(index, plan, original, cx),
+            } => {
+                // Resolve by stable id: a closed or shifted tab list must never resume the SQL
+                // on another tab.
+                let Some(index) = self.queries.iter().position(|tab| tab.id == tab_id) else {
+                    return;
+                };
+                self.execute_query_source_now(index, plan, original, cx);
+            }
             PendingSafetyRun::GroupQuery {
-                index,
+                tab_id,
                 script,
                 param_values,
-            } => self.run_group_query_source_now(index, script, param_values, cx),
+            } => {
+                let Some(index) = self.queries.iter().position(|tab| tab.id == tab_id) else {
+                    return;
+                };
+                self.run_group_query_source_now(index, script, param_values, cx);
+            }
             PendingSafetyRun::RunSqlFile {
                 connection_index,
                 database,

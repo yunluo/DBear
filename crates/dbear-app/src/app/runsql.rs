@@ -47,6 +47,16 @@ impl AppView {
         self.restore_dialog = None;
         self.extract_dialog = None;
         self.dump_dialog = None;
+        // A prompt from an earlier Run SQL file guards statements that belong to the previous
+        // file/database; opening a new run drops it (the window closes the stale dialog on its
+        // next render because the prompt is gone).
+        if self
+            .sql_safety_prompt
+            .as_ref()
+            .is_some_and(|prompt| matches!(prompt.pending, PendingSafetyRun::RunSqlFile { .. }))
+        {
+            self.sql_safety_prompt = None;
+        }
 
         // The 文件 field and 编码 dropdown are built here (the wrappers defer their inner gpui-kit
         // state to the first render), so the dialog body never creates entities while rendering.

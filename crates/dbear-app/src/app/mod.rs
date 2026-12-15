@@ -2380,13 +2380,16 @@ struct SqlSafetyPrompt {
 enum PendingSafetyRun {
     /// Query editor: resume the run with the original SQL (before any EXPLAIN wrapping).
     Query {
-        index: usize,
+        /// The query tab's stable id, resolved on confirm so a tab list changed while the
+        /// prompt was open never resumes another tab's run.
+        tab_id: u64,
         plan: bool,
         original: String,
     },
     /// Group query: resume with the script and any bound parameter values.
     GroupQuery {
-        index: usize,
+        /// The group-query tab's stable id (see [`PendingSafetyRun::Query`]).
+        tab_id: u64,
         script: String,
         param_values: Option<BTreeMap<String, String>>,
     },

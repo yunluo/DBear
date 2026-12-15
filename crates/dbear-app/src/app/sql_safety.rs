@@ -327,7 +327,10 @@ fn lexical_keyword_rules(words: &[LexWord], top: &[&LexWord], rules: &mut Vec<Ru
 
     match first {
         "DROP" => {
-            if matches!(
+            if second == "USER" && third == "MAPPING" {
+                // A foreign-data-wrapper user mapping is an object, not an account.
+                add_rule(rules, RuleId::DropObject);
+            } else if matches!(
                 second,
                 "DATABASE" | "SCHEMA" | "USER" | "ROLE" | "LOGIN" | "TABLESPACE"
             ) {
@@ -347,7 +350,7 @@ fn lexical_keyword_rules(words: &[LexWord], top: &[&LexWord], rules: &mut Vec<Ru
         }
         "FLUSH" | "SHUTDOWN" | "KILL" | "DBCC" => add_rule(rules, RuleId::ServerControl),
         "ALTER" if second == "SYSTEM" => add_rule(rules, RuleId::ServerControl),
-        "SET" if second == "GLOBAL" => add_rule(rules, RuleId::ServerControl),
+        "SET" if global_set_target(second) => add_rule(rules, RuleId::ServerControl),
         "LOAD" if second == "DATA" => add_rule(rules, RuleId::FileIo),
         "BULK" if second == "INSERT" => add_rule(rules, RuleId::FileIo),
         "COPY" if top.iter().any(|word| word.text == "PROGRAM") => {
@@ -374,9 +377,27 @@ fn lexical_keyword_rules(words: &[LexWord], top: &[&LexWord], rules: &mut Vec<Ru
     }) {
         add_rule(rules, RuleId::ServerControl);
     }
-    if words.iter().any(|word| word.text == "OPENROWSET") {
+    if words.iter().any(|word| {
+        word.text == "OPENROWSET"
+            || word.text == "UTL_FILE"
+            || (matches!(
+                word.text.as_str(),
+                "LOAD_FILE" | "PG_READ_FILE" | "PG_READ_BINARY_FILE" | "LO_IMPORT" | "LO_EXPORT"
+            ) && word.followed_by_paren)
+    }) {
         add_rule(rules, RuleId::FileIo);
     }
+}
+
+/// Whether a `SET` statement changes a server-global variable: `SET GLOBAL` or MySQL's
+/// `SET @@GLOBAL...` / `SET PERSIST` / `SET PERSIST_ONLY` forms.
+fn global_set_target(second: &str) -> bool {
+    second == "GLOBAL"
+        || matches!(second, "PERSIST" | "PERSIST_ONLY")
+        || matches!(second, "@@GLOBAL" | "@@PERSIST" | "@@PERSIST_ONLY")
+        || second.starts_with("@@GLOBAL.")
+        || second.starts_with("@@PERSIST.")
+        || second.starts_with("@@PERSIST_ONLY.")
 }
 
 /// Lexical fallback for the statement-shape checks when the parser rejects the SQL: leading CTE
@@ -448,7 +469,7 @@ fn evaluate_ast(statement: &Statement, rules: &mut Vec<RuleId>) {
         | Statement::Revoke(_) => add_rule(rules, RuleId::UserPrivilege),
         Statement::Kill { .. } | Statement::Flush { .. } => add_rule(rules, RuleId::ServerControl),
         Statement::Copy { target, .. } => {
-            if matches!(target, CopyTarget::Program { .. }) {
+            if matches!(target, CopyTarget::Program { .. } | CopyTarget::File { .. }) {
                 add_rule(rules, RuleId::FileIo);
             }
         }
@@ -585,9 +606,18 @@ fn const_value(expr: &Expr) -> Option<Const> {
 }
 
 fn same_expression(left: &Expr, right: &Expr) -> bool {
-    left.to_string()
-        .trim()
-        .eq_ignore_ascii_case(right.to_string().trim())
+    let left = left.to_string();
+    let right = right.to_string();
+    let left = left.trim();
+    let right = right.trim();
+    // Quoted identifiers are case-sensitive (PostgreSQL folds unquoted names, never quoted
+    // ones), so only unquoted expressions may be compared case-insensitively.
+    let quoted = |text: &str| text.contains('"') || text.contains('`') || text.contains('[');
+    if quoted(left) || quoted(right) {
+        left == right
+    } else {
+        left.eq_ignore_ascii_case(right)
+    }
 }
 
 fn compare_consts(left: &Const, op: &BinaryOperator, right: &Const) -> Tri {
@@ -898,9 +928,19 @@ fn scan_words(sql: &str, mysql: bool) -> Vec<LexWord> {
                 }
             }
             b'@' => {
+                let start = i;
                 i += 1;
                 while i < len && (is_word_byte(bytes[i]) || matches!(bytes[i], b'@' | b'.')) {
                     i += 1;
+                }
+                // System variables (`@@GLOBAL.x` / `@@PERSIST.x`) are kept as words so `SET`
+                // can recognise global-variable forms; plain `@var` parameters stay hidden.
+                if sql[start..].starts_with("@@") {
+                    words.push(LexWord {
+                        text: sql[start..i].to_ascii_uppercase(),
+                        depth,
+                        followed_by_paren: false,
+                    });
                 }
             }
             b'(' => {
@@ -1010,6 +1050,8 @@ mod tests {
             "UPDATE users SET active = 0 WHERE (2 > 1)",
             "UPDATE users SET active = 0 WHERE NOT FALSE",
             "DELETE FROM users WHERE NULL IS NULL",
+            r#"DELETE FROM users WHERE "id" = "id""#,
+            "DELETE FROM users WHERE id = ID",
         ] {
             assert!(
                 findings_for(sql, DriverDialect::Postgres).contains(&RuleId::WhereAlwaysTrue),
@@ -1026,6 +1068,9 @@ mod tests {
             "DELETE FROM users WHERE id = 1 OR name = 'a'",
             "UPDATE users SET active = 0 WHERE id IS NOT NULL",
             "DELETE FROM users WHERE 1 = 2",
+            // Quoted identifiers are case-sensitive: `"Name"` and `"name"` are different
+            // columns in PostgreSQL, not a tautology.
+            r#"DELETE FROM users WHERE "Name" = "name""#,
         ] {
             let rules = findings_for(sql, DriverDialect::Postgres);
             assert!(
@@ -1118,6 +1163,104 @@ mod tests {
             )
             .contains(&RuleId::FileIo)
         );
+        // Server-side file read/write through PostgreSQL COPY files and helper functions.
+        assert!(
+            findings_for("COPY users FROM '/etc/passwd'", DriverDialect::Postgres)
+                .contains(&RuleId::FileIo)
+        );
+        assert!(
+            findings_for("COPY users TO '/tmp/users.csv'", DriverDialect::Postgres)
+                .contains(&RuleId::FileIo)
+        );
+        assert!(
+            findings_for(
+                "SELECT pg_read_file('/etc/passwd')",
+                DriverDialect::Postgres
+            )
+            .contains(&RuleId::FileIo)
+        );
+        assert!(
+            findings_for(
+                "SELECT pg_catalog.pg_read_binary_file('/etc/passwd')",
+                DriverDialect::Postgres
+            )
+            .contains(&RuleId::FileIo)
+        );
+        assert!(
+            findings_for("SELECT lo_import('/etc/passwd')", DriverDialect::Postgres)
+                .contains(&RuleId::FileIo)
+        );
+        assert!(
+            findings_for("SELECT LOAD_FILE('/etc/passwd')", DriverDialect::Mysql)
+                .contains(&RuleId::FileIo)
+        );
+        assert!(
+            findings_for(
+                "SELECT utl_file.fopen('DIR', 'a.txt', 'R') FROM dual",
+                DriverDialect::Oracle
+            )
+            .contains(&RuleId::FileIo)
+        );
+        // STDIN/STDOUT read/write through the client protocol, not a server file.
+        assert!(
+            !findings_for("COPY users FROM STDIN", DriverDialect::Postgres)
+                .contains(&RuleId::FileIo)
+        );
+        assert!(
+            !findings_for("COPY users TO STDOUT", DriverDialect::Postgres)
+                .contains(&RuleId::FileIo)
+        );
+    }
+
+    #[test]
+    fn global_variable_forms_are_server_control() {
+        for sql in [
+            "SET GLOBAL max_connections = 100",
+            "SET @@GLOBAL.max_connections = 100",
+            "SET @@global.max_connections = 100",
+            "SET PERSIST max_connections = 100",
+            "SET PERSIST_ONLY max_connections = 100",
+            "SET @@PERSIST.max_connections = 100",
+            "SET @@PERSIST_ONLY.max_connections = 100",
+        ] {
+            assert!(
+                findings_for(sql, DriverDialect::Mysql).contains(&RuleId::ServerControl),
+                "expected ServerControl for {sql}"
+            );
+        }
+        // Session-scoped variables are not instance administration.
+        for sql in [
+            "SET SESSION max_connections = 100",
+            "SET @@SESSION.sql_mode = ''",
+            "SET NAMES utf8",
+        ] {
+            assert!(
+                !findings_for(sql, DriverDialect::Mysql).contains(&RuleId::ServerControl),
+                "unexpected ServerControl for {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_mapping_drops_are_not_database_drops() {
+        let rules = findings_for(
+            "DROP USER MAPPING FOR bob SERVER s",
+            DriverDialect::Postgres,
+        );
+        assert!(!rules.contains(&RuleId::DropDatabase), "{rules:?}");
+        assert!(rules.contains(&RuleId::DropObject), "{rules:?}");
+        // Creating and altering mappings are not account/privilege changes either.
+        let rules = findings_for(
+            "CREATE USER MAPPING FOR bob SERVER s",
+            DriverDialect::Postgres,
+        );
+        assert!(!rules.contains(&RuleId::UserPrivilege), "{rules:?}");
+        let rules = findings_for(
+            "ALTER USER MAPPING FOR bob SERVER s OPTIONS (user 'x')",
+            DriverDialect::Postgres,
+        );
+        assert!(!rules.contains(&RuleId::UserPrivilege), "{rules:?}");
+        assert!(!rules.contains(&RuleId::DropDatabase), "{rules:?}");
     }
 
     #[test]
