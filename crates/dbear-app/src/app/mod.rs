@@ -2832,6 +2832,10 @@ pub struct AppView {
     /// keyed by grid id. DBeaver's table-editor layout without touching the grid itself.
     grid_sub_tabs: std::collections::HashMap<u64, GridSubTab>,
     grid_ddl: std::collections::HashMap<u64, Loadable<String>>,
+    /// Each grid's read-only SQL editor for the DDL page (selectable and Ctrl+C-copyable).
+    grid_ddl_editors: std::collections::HashMap<u64, Entity<ui::SqlEditor>>,
+    /// The grid whose DDL page was just copied, for the button's 已复制 feedback.
+    grid_ddl_copied: Option<u64>,
     /// The 属性 editor's active page and the lazily-loaded table properties behind it.
     grid_props_pages: std::collections::HashMap<u64, GridPropsPage>,
     grid_table_properties: std::collections::HashMap<u64, Loadable<dbear_core::TableProperties>>,
@@ -4067,6 +4071,8 @@ impl AppView {
             menu_bar,
             grid_sub_tabs: std::collections::HashMap::new(),
             grid_ddl: std::collections::HashMap::new(),
+            grid_ddl_editors: std::collections::HashMap::new(),
+            grid_ddl_copied: None,
             grid_props_pages: std::collections::HashMap::new(),
             grid_table_properties: std::collections::HashMap::new(),
             grid_props_header: std::collections::HashMap::new(),
