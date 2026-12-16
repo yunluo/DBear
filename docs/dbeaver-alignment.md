@@ -82,7 +82,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 | 列头注释/类型显示 | `grid_show_comments` / `grid_show_types` 开关 | ✅ | |
 | 值查看器(大文本/JSON) | 值查看器(F2 面板):表示页签 文本(可编辑)/ JSON(高亮 + 格式化开关,自动识别)/ 十六进制(8KB 转储,二进制自动识别);记录表单含日期选择、JSON 文档视图 | ✅ | 表示页签 `b80f161`(对齐 DBeaver 的 Text/JSON/Hex 表示);单元格内编辑齐全 |
 | 计算列统计(分布) | Calc 面板:选中区域本地聚合 9 种函数(计数/去重计数/空值计数/求和/平均值/最小值/最大值/中位数/众数),函数添加/移除/重置,按列分组,数字/字符串比较切换,底栏 Σ 按钮 + Ctrl+Alt+F6 (`ad0ae14`) | ✅ | 对齐 DBeaver Calc 面板;DBeaver 另有独立的 Grouping(GROUP BY) 面板待做 |
-| 数据着色(行/列规则) | — | ⏳ | — |
+| 数据着色(行/列规则) | 自定义颜色:每表持久化规则(列、操作符 =/<>/>/>=/</<=/LIKE/NOT LIKE/ILIKE/REGEX 或数值区间渐变,整行/仅当前列,前景/背景色 #RRGGBB + 快捷色板),网格与记录视图实时着色,右键单元格/列头入口 (`a9881b1`) | ✅ | 对齐 DBeaver 26.0.2 Color Settings;规则存 settings.json(`grid_color_rules`,设置版本 22),查询结果按连接+SQL 记忆 |
 | 引用表导航(References) | — | ⏳ | — |
 | 虚拟键/虚拟列 | — | ⏳ | — |
 
@@ -210,7 +210,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-1. 数据着色、引用导航、虚拟键列、SQL 模板、Grouping(GROUP BY) 面板
+1. 引用导航、虚拟键列、SQL 模板、Grouping(GROUP BY) 面板
 2. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
