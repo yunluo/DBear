@@ -1640,6 +1640,7 @@ impl AppView {
                         can_filter,
                         documents,
                         record_mode,
+                        referenceable,
                     ) = {
                         let g = grid.read(cx);
                         let cell_is_data = cell.is_some_and(|(row, _)| {
@@ -1656,6 +1657,9 @@ impl AppView {
                             g.state.sql.is_none() && g.state.key_status.is_none() && cell_is_data,
                             g.state.documents,
                             g.record_view.is_some(),
+                            !g.state.table.is_empty()
+                                && !g.state.documents
+                                && g.state.key_status.is_none(),
                         )
                     };
                     let for_filter = grid.clone();
@@ -1823,6 +1827,15 @@ impl AppView {
                                     cx.notify();
                                 }),
                             ));
+                        if referenceable {
+                            let for_reference = grid.clone();
+                            items = items.child(self.grid_references_submenu_item(
+                                for_reference,
+                                cell,
+                                window,
+                                cx,
+                            ));
+                        }
                     }
                     items = items
                         .child(PopupMenuItem::separator())
@@ -1852,7 +1865,7 @@ impl AppView {
                     .find(|grid| grid.read(cx).state.id == grid_id)
                     .cloned();
                 if let Some(grid) = grid {
-                    let (valid, on_frozen_column, has_frozen, can_hide, can_filter) = {
+                    let (valid, on_frozen_column, has_frozen, can_hide, can_filter, referenceable) = {
                         let g = grid.read(cx);
                         (
                             column < g.state.visible_columns,
@@ -1863,6 +1876,9 @@ impl AppView {
                             !g.state.frozen_columns.is_empty(),
                             g.state.sql.is_none() && g.state.visible_columns > 1,
                             g.state.sql.is_none(),
+                            !g.state.table.is_empty()
+                                && !g.state.documents
+                                && g.state.key_status.is_none(),
                         )
                     };
                     let for_filter = grid.clone();
@@ -1905,6 +1921,14 @@ impl AppView {
                             t!("grid.colors.customize").to_string(),
                         )
                     });
+                    if referenceable {
+                        items = items.child(self.grid_references_submenu_item(
+                            grid.clone(),
+                            None,
+                            window,
+                            cx,
+                        ));
+                    }
                     items = items.child(PopupMenuItem::separator());
                     // 冻结列 / 取消冻结 are one item: the frozen column itself offers 取消冻结,
                     // every other column offers 冻结列.

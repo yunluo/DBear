@@ -101,6 +101,7 @@ impl GridView {
             value_editor: None,
             calc: grid_calc::CalcPanel::default(),
             record_view: None,
+            foreign_keys: None,
             cell_dragged: false,
             cell_editor: None,
             cell_editor_blur_subscription: None,
@@ -342,6 +343,27 @@ impl Render for GridView {
         let frozen_split = self.frozen_split();
         let column_scroll = self.grid_column_scroll();
         let color_rules = Arc::new(self.prepared_color_rules(cx, &self.state.columns));
+        // Display column -> the first foreign key that uses it, so FK cells can show the
+        // reference-navigation arrow (DBeaver's value hint).
+        let fk_column_indices: Arc<BTreeMap<usize, usize>> = Arc::new(match &self.foreign_keys {
+            Some(Loadable::Loaded(fks)) => {
+                let mut map = BTreeMap::new();
+                for (fk_index, fk) in fks.iter().enumerate() {
+                    for column in &fk.columns {
+                        if let Some(display_index) = self
+                            .state
+                            .columns
+                            .iter()
+                            .position(|info| info.name.eq_ignore_ascii_case(column))
+                        {
+                            map.entry(display_index).or_insert(fk_index);
+                        }
+                    }
+                }
+                map
+            }
+            _ => BTreeMap::new(),
+        });
 
         let mut header = div()
             .flex()
@@ -1184,6 +1206,58 @@ impl Render for GridView {
                                         );
                                     }
                                 }
+                            }
+                            // A foreign-key cell carries DBeaver's reference hint: a small arrow
+                            // that jumps to the referenced row. Only data rows with a non-null
+                            // value show it (an empty/insert/editing cell has nothing to follow).
+                            if let Some(&fk_index) = fk_column_indices.get(&index)
+                                && data_row.is_some()
+                                && insert.is_none()
+                                && !row_deleted
+                                && !is_null
+                                && !editing_here
+                                && !pressing_here
+                            {
+                                let fk_weak = action_weak.clone();
+                                cell_element = cell_element.relative().pr(px(15.0)).child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "grid-fk-{grid_id}-{row_index}-{index}"
+                                        )))
+                                        .absolute()
+                                        .right(px(1.0))
+                                        .top(px(1.0))
+                                        .bottom(px(1.0))
+                                        .w(px(13.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .rounded(px(2.0))
+                                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                        .tooltip(ui::text_tooltip(
+                                            t!("grid.references.goto_hint").to_string(),
+                                        ))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            move |_event: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                let _ = fk_weak.update(cx, |grid, cx| {
+                                                    grid.navigate_fk_cell(
+                                                        fk_index, row_index, window, cx,
+                                                    );
+                                                });
+                                            },
+                                        )
+                                        .child(
+                                            svg()
+                                                .path("icons/reference.svg")
+                                                .w(px(10.0))
+                                                .h(px(10.0))
+                                                .flex_none()
+                                                .text_color(rgb(theme.primary)),
+                                        ),
+                                );
                             }
                             // Excel's fill handle has no visible marker: the bottom-right
                             // corner of the active selection is an invisible drag target (the

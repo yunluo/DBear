@@ -2463,6 +2463,31 @@ impl GridView {
         true
     }
 
+    /// Apply a reference-navigation filter to this grid (referenced/referencing rows), asking
+    /// first when pending edits would be discarded by the reload.
+    pub(super) fn apply_reference_filter(
+        &mut self,
+        filters: Vec<FilterNode>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if filters.is_empty() {
+            return;
+        }
+        if self.guard_pending(GridNav::SetFilters(filters.clone()), cx) {
+            return;
+        }
+        self.apply_reference_filter_now(filters, cx);
+    }
+
+    fn apply_reference_filter_now(&mut self, filters: Vec<FilterNode>, cx: &mut Context<'_, Self>) {
+        self.state.filters = filters.clone();
+        self.state.filter_draft = filters;
+        self.state.filter_open = false;
+        self.state.page_index = 0;
+        self.sync_page_input(cx);
+        self.load_page(cx);
+    }
+
     /// Run a deferred grid navigation after the user confirmed discarding pending edits.
     pub(super) fn run_grid_nav(&mut self, nav: GridNav, cx: &mut Context<'_, Self>) {
         match nav {
@@ -2492,6 +2517,7 @@ impl GridView {
                 self.sync_page_input(cx);
                 self.load_page(cx);
             }
+            GridNav::SetFilters(filters) => self.apply_reference_filter_now(filters, cx),
             GridNav::Filter => self.filter_apply_now(cx),
             GridNav::Refresh => self.refresh_now(cx),
             GridNav::PageSize(size) => self.page_size_apply_now(size, cx),

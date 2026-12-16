@@ -527,8 +527,7 @@ fn validate_color_rules(rules: &[GridColorRule]) -> Result<Vec<GridColorRule>, C
             if trimmed.is_empty() {
                 return Ok(String::new());
             }
-            normalize_hex_color(trimmed)
-                .ok_or_else(|| ColorRuleError::Hex(trimmed.to_string()))
+            normalize_hex_color(trimmed).ok_or_else(|| ColorRuleError::Hex(trimmed.to_string()))
         };
         rule.foreground = normalize(&rule.foreground)?;
         rule.background = normalize(&rule.background)?;

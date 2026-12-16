@@ -2766,6 +2766,10 @@ impl AppView {
                         let total = result.rows.len() as u64;
                         let column_widths = compute_column_widths(&result.columns, &result.rows);
                         let column_count = result.columns.len();
+                        let reference_connection =
+                            (editable && !table.is_empty()).then(|| connection.clone());
+                        let reference_database = database.clone();
+                        let reference_table = table.clone();
                         let state = GridState {
                             id,
                             connection: connection.clone(),
@@ -2821,7 +2825,17 @@ impl AppView {
                         let clipboard = self.grid_clipboard.clone();
                         let entity =
                             cx.new(|cx| GridView::new(state, app, runtime, theme, clipboard, cx));
-                        self.grids.push(entity);
+                        self.grids.push(entity.clone());
+                        if let Some(connection) = reference_connection {
+                            super::grid_references::load_foreign_keys(
+                                entity,
+                                connection,
+                                reference_database,
+                                reference_table,
+                                self.runtime.clone(),
+                                cx,
+                            );
+                        }
                         result_grids.push(Some(id));
                     } else {
                         result_grids.push(None);

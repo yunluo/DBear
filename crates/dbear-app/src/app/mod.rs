@@ -64,6 +64,7 @@ use gpui_kit::component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
 use grid_colors::GridColorDialog;
+use grid_references::ReferencesDialog;
 use metadata_search::MetadataSearchDialog;
 use optimize::OptimizeDialog;
 use ui::{
@@ -2085,6 +2086,8 @@ struct GridView {
     calc: grid_calc::CalcPanel,
     /// DBeaver's Grid/Record view for this grid, when active (see `grid_record.rs`).
     record_view: Option<grid_record::RecordView>,
+    /// The table's foreign keys, loaded in the background for 引用导航 (see `grid_references.rs`).
+    foreign_keys: Option<Loadable<Vec<dbear_core::ForeignKeyDef>>>,
     cell_dragged: bool,
 
     cell_editor: Option<CellEditor>,
@@ -2557,6 +2560,8 @@ enum DialogKind {
     Optimize,
     /// The 自定义颜色 (data coloring rules) modal.
     GridColors,
+    /// The 引用表 (incoming foreign keys) modal.
+    References,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2632,6 +2637,8 @@ enum GridNav {
     Refresh,
     /// The page size to apply once the user confirms discarding pending edits.
     PageSize(u64),
+    /// The filter a reference-navigation target applies once pending edits are discarded.
+    SetFilters(Vec<FilterNode>),
     /// Discard the pending edits themselves (the Discard button or Esc).
     Discard,
 }
@@ -2973,6 +2980,9 @@ pub struct AppView {
     optimize_dialog: Option<OptimizeDialog>,
     /// The 自定义颜色 (data coloring rules) modal, open while editing one grid's rules.
     grid_color_dialog: Option<GridColorDialog>,
+    /// The 引用表 (incoming foreign keys) modal and its stale-load token.
+    references_dialog: Option<ReferencesDialog>,
+    next_references_token: u64,
     /// Generation counter for SQL 优化 scans and executions.
     next_optimize_token: u64,
     /// The save-query dialog's connection and database pickers.
@@ -3636,6 +3646,7 @@ mod grid_input;
 mod grid_key;
 mod grid_menu;
 mod grid_record;
+mod grid_references;
 mod grid_scroll;
 mod grid_toolbar;
 mod grid_value;
@@ -4156,6 +4167,8 @@ impl AppView {
             metadata_search_database_combo: None,
             optimize_dialog: None,
             grid_color_dialog: None,
+            references_dialog: None,
+            next_references_token: 0,
             next_optimize_token: 0,
             save_connection_combo: None,
             save_database_combo: None,

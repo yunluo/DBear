@@ -56,6 +56,8 @@ impl AppView {
                 Some(DialogKind::Optimize)
             } else if self.grid_color_dialog.is_some() {
                 Some(DialogKind::GridColors)
+            } else if self.references_dialog.is_some() {
+                Some(DialogKind::References)
             } else if self.schema_dialog.is_some() {
                 Some(DialogKind::Schema)
             } else if self.create_table_dialog.is_some() {
@@ -103,6 +105,7 @@ impl AppView {
             Some(DialogKind::SqlSafety) => self.open_sql_safety_dialog(window, cx),
             Some(DialogKind::Optimize) => self.open_optimize_dialog(window, cx),
             Some(DialogKind::GridColors) => self.open_grid_color_dialog(window, cx),
+            Some(DialogKind::References) => self.open_references_dialog(window, cx),
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),

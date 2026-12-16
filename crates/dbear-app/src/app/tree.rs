@@ -2483,6 +2483,20 @@ impl AppView {
         is_view: bool,
         cx: &mut Context<'_, Self>,
     ) {
+        self.select_table_with_filters(connection_index, database, table, is_view, Vec::new(), cx);
+    }
+
+    /// Open (or reuse) a table's data grid and, when `filters` is non-empty, apply them as its
+    /// WHERE conditions — how reference navigation opens the referenced/referencing table.
+    pub(super) fn select_table_with_filters(
+        &mut self,
+        connection_index: usize,
+        database: String,
+        table: String,
+        is_view: bool,
+        filters: Vec<FilterNode>,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(connection) = self.connection_arc(connection_index) else {
             return;
         };
@@ -2502,7 +2516,16 @@ impl AppView {
                 && grid.state.table == table
                 && Arc::ptr_eq(&grid.state.connection, &connection)
         }) {
+            let existing = self.grids.get(index).cloned();
+            let grid_id = self.grids.get(index).map(|grid| grid.read(cx).state.id);
+            let has_filters = !filters.is_empty();
             self.activate_grid(Some(index), cx);
+            if has_filters && let Some(grid) = existing {
+                grid.update(cx, |grid, cx| grid.apply_reference_filter(filters, cx));
+                if let Some(grid_id) = grid_id {
+                    self.set_grid_sub_tab(grid_id, GridSubTab::Data, cx);
+                }
+            }
             return;
         }
 
@@ -2542,6 +2565,11 @@ impl AppView {
             .and_then(|status| status.engine.as_deref())
             .is_some_and(|kind| matches!(kind, "stream" | "json"));
         let documents = self.driver_supports(connection_index, DriverCapability::Documents);
+        let reference_connection =
+            (key_status.is_none() && !documents && !is_view).then(|| connection.clone());
+        let reference_database = database.clone();
+        let reference_table = table.clone();
+        let has_filters = !filters.is_empty();
         let id = self.next_grid_id;
         self.next_grid_id += 1;
         // For a key grid whose overview was not loaded yet (e.g. a restored session), fetch it
@@ -2598,9 +2626,9 @@ impl AppView {
             sort_rules: Vec::new(),
             sort_open: false,
             sort_draft: Vec::new(),
-            filters: Vec::new(),
+            filters: filters.clone(),
             filter_open: false,
-            filter_draft: Vec::new(),
+            filter_draft: filters,
             elapsed: None,
         };
         let app = cx.weak_entity();
@@ -2615,7 +2643,21 @@ impl AppView {
         // cursor. The tree updates inside it are deferred, so this is safe from a tree row's own
         // listener.
         self.activate_grid(Some(self.grids.len() - 1), cx);
+        if has_filters {
+            self.set_grid_sub_tab(id, GridSubTab::Data, cx);
+        }
         entity.update(cx, |grid, cx| grid.load_page(cx));
+
+        if let Some(connection) = reference_connection {
+            super::grid_references::load_foreign_keys(
+                entity.clone(),
+                connection,
+                reference_database,
+                reference_table,
+                self.runtime.clone(),
+                cx,
+            );
+        }
 
         if let Some(connection) = status_connection {
             let grid = entity.clone();
