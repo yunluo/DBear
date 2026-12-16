@@ -115,6 +115,7 @@ impl AppView {
             return;
         }
         self.grids.remove(index);
+        self.prune_grid_state(cx);
         match self.active_grid {
             Some(active) if active == index => {
                 self.active_grid = if self.grids.is_empty() {
@@ -134,11 +135,30 @@ impl AppView {
         let active_id = self.active_grid_id(cx);
         self.grids
             .retain(|grid| !Arc::ptr_eq(&grid.read(cx).state.connection, connection));
+        self.prune_grid_state(cx);
         self.active_grid = active_id.and_then(|id| {
             self.grids
                 .iter()
                 .position(|grid| grid.read(cx).state.id == id)
         });
+    }
+
+    /// Drop the per-grid side state (sub-tab, DDL editor, property pages and cached properties)
+    /// for every grid that is no longer open, so closing a tab does not hold onto them.
+    pub(super) fn prune_grid_state(&mut self, cx: &App) {
+        let live: std::collections::HashSet<u64> = self
+            .grids
+            .iter()
+            .map(|grid| grid.read(cx).state.id)
+            .collect();
+        self.grid_sub_tabs.retain(|id, _| live.contains(id));
+        self.grid_ddl.retain(|id, _| live.contains(id));
+        self.grid_ddl_editors.retain(|id, _| live.contains(id));
+        self.grid_props_pages.retain(|id, _| live.contains(id));
+        self.grid_table_properties.retain(|id, _| live.contains(id));
+        self.grid_props_header.retain(|id, _| live.contains(id));
+        self.grid_props_roles.retain(|id, _| live.contains(id));
+        self.grid_props_role.retain(|id, _| live.contains(id));
     }
 
     /// Close every table/key page opened from one database. Query result grids (`sql` is set)
@@ -156,6 +176,7 @@ impl AppView {
                 && grid.state.database == database
                 && Arc::ptr_eq(&grid.state.connection, connection))
         });
+        self.prune_grid_state(cx);
         self.active_grid = active_id.and_then(|id| {
             self.grids
                 .iter()

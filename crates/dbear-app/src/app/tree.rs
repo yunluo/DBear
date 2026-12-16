@@ -3260,6 +3260,7 @@ impl AppView {
                 && grid.state.table == table
                 && Arc::ptr_eq(&grid.state.connection, connection))
         });
+        self.prune_grid_state(cx);
         self.active_grid = active_grid_id.and_then(|id| {
             self.grids
                 .iter()
