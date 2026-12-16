@@ -129,6 +129,12 @@ impl SqlEditor {
         self
     }
 
+    /// Initial 自动换行 state, from the 编辑器 settings when the editor is created.
+    pub(crate) fn word_wrap(mut self, word_wrap: bool) -> Self {
+        self.word_wrap = word_wrap;
+        self
+    }
+
     /// Handle Ctrl + mouse wheel over the editor (resizing the font) with `callback`.
     pub(crate) fn on_zoom(mut self, callback: SqlEditorZoom) -> Self {
         self.on_zoom = Some(callback);

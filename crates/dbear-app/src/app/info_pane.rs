@@ -1893,7 +1893,6 @@ impl AppView {
         self.info_table_status = Loadable::Idle;
         self.info_table_ddl = Loadable::Idle;
         self.info_table_ddl_view = false;
-        self.info_table_ddl_copied = false;
         self.info_routine = Loadable::Idle;
         self.info_user = Loadable::Idle;
 
@@ -2436,7 +2435,6 @@ impl AppView {
                 move |_event, _window, cx| {
                     let _ = weak_details.update(cx, |app, cx| {
                         app.info_table_ddl_view = false;
-                        app.info_table_ddl_copied = false;
                         cx.notify();
                     });
                 },
@@ -2447,80 +2445,13 @@ impl AppView {
                 move |_event, _window, cx| {
                     let _ = weak_ddl.update(cx, |app, cx| {
                         app.info_table_ddl_view = true;
-                        app.info_table_ddl_copied = false;
-                        // The editor is the copyable surface: build it (with any already-loaded
-                        // script) the first time the DDL view opens.
+                        // Build the editor (with any already-loaded script) the first time the
+                        // DDL view opens.
                         app.ensure_ddl_editor(cx);
                         cx.notify();
                     });
                 },
             ));
-        }
-        // A copy button for the script, only while the DDL view is showing. It confirms the copy
-        // by turning into a green check + 已复制 for a moment, then goes back to 复制.
-        if let (true, Loadable::Loaded(Some(ddl))) =
-            (self.info_table_ddl_view && !documents, &self.info_table_ddl)
-        {
-            let ddl = ddl.clone();
-            let copied = self.info_table_ddl_copied;
-            let weak_copy = app.clone();
-            tabs = tabs.child(
-                div()
-                    .id("info-ddl-copy")
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .h(px(22.0))
-                    .px_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .text_color(rgb(if copied {
-                        theme.icon_connection
-                    } else {
-                        theme.text_muted
-                    }))
-                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                    .child(
-                        svg()
-                            .path(if copied {
-                                "icons/check.svg"
-                            } else {
-                                "icons/queries.svg"
-                            })
-                            .w(px(13.0))
-                            .h(px(13.0))
-                            .text_color(rgb(if copied {
-                                theme.icon_connection
-                            } else {
-                                theme.text_muted
-                            })),
-                    )
-                    .child(if copied {
-                        t!("info.ddl_copied").to_string()
-                    } else {
-                        t!("query.copy").to_string()
-                    })
-                    .on_click(move |_event, _window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(ddl.clone()));
-                        let _ = weak_copy.update(cx, |app, cx| {
-                            app.info_table_ddl_copied = true;
-                            cx.notify();
-                            cx.spawn(async move |app, cx| {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(1500))
-                                    .await;
-                                let _ = app.update(cx, |app, cx| {
-                                    if app.info_table_ddl_copied {
-                                        app.info_table_ddl_copied = false;
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .detach();
-                        });
-                    }),
-            );
         }
         div().flex().flex_col().w_full().child(
             div()
@@ -2542,15 +2473,23 @@ impl AppView {
             return editor;
         }
         let (font, size) = (self.editor_font(), self.editor_font_size());
+        let word_wrap = self.editor_word_wrap;
+        let weak = cx.weak_entity();
         let editor = cx.new(|cx| {
-            ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
-                language: "sql".into(),
-                font_family: font.into(),
-                font_size: size,
-                line_number: false,
-                readonly: true,
-                ..Default::default()
-            })
+            ui::SqlEditor::new(cx)
+                .options(ui::SqlEditorOptions {
+                    language: "sql".into(),
+                    font_family: font.into(),
+                    font_size: size,
+                    line_number: false,
+                    readonly: true,
+                    ..Default::default()
+                })
+                .word_wrap(word_wrap)
+                .on_zoom(Rc::new(move |step, cx| {
+                    weak.update(cx, |app, cx| app.zoom_editor_font(step, cx))
+                        .unwrap_or(false)
+                }))
         });
         if let Loadable::Loaded(Some(ddl)) = &self.info_table_ddl {
             editor.update(cx, |editor, cx| editor.set_text(ddl.clone(), cx));
@@ -2561,7 +2500,7 @@ impl AppView {
     }
 
     /// The table info pane's DDL view: the `CREATE` script in a read-only editor (selectable,
-    /// Ctrl+C-copyable), with the 复制 button in the view bar for the whole statement.
+    /// Ctrl+C-copyable), drawn edge to edge on the editor surface like the query editor.
     fn table_ddl_view(&self, name: &str, is_view: bool, theme: Theme) -> AnyElement {
         let _ = (name, is_view, theme);
         let script: AnyElement = match &self.info_table_ddl {
@@ -2574,21 +2513,12 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .flex_1()
+                        .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .px_3()
-                        .py_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .border_1()
-                                .border_color(rgb(self.theme.border))
-                                .rounded_md()
-                                .overflow_hidden()
-                                .child(editor),
-                        )
+                        .w_full()
+                        .overflow_hidden()
+                        .bg(rgb(self.theme.editor_bg))
+                        .child(editor)
                         .into_any_element(),
                     None => div().into_any_element(),
                 }

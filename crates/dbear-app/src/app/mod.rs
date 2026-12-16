@@ -2834,8 +2834,6 @@ pub struct AppView {
     grid_ddl: std::collections::HashMap<u64, Loadable<String>>,
     /// Each grid's read-only SQL editor for the DDL page (selectable and Ctrl+C-copyable).
     grid_ddl_editors: std::collections::HashMap<u64, Entity<ui::SqlEditor>>,
-    /// The grid whose DDL page was just copied, for the button's 已复制 feedback.
-    grid_ddl_copied: Option<u64>,
     /// The 属性 editor's active page and the lazily-loaded table properties behind it.
     grid_props_pages: std::collections::HashMap<u64, GridPropsPage>,
     grid_table_properties: std::collections::HashMap<u64, Loadable<dbear_core::TableProperties>>,
@@ -3498,8 +3496,6 @@ pub struct AppView {
     info_ddl_loaded: Option<String>,
     /// Whether the table info pane shows the details or the DDL script.
     info_table_ddl_view: bool,
-    /// Whether the DDL view's copy button is showing its "copied" confirmation.
-    info_table_ddl_copied: bool,
     /// The selected stored routine `(connection, database, name, kind)` driving the routine info
     /// pane, set by the connection tree and the Functions object list.
     info_routine_selected: Option<(usize, usize, String, RoutineKind)>,
@@ -4072,7 +4068,6 @@ impl AppView {
             grid_sub_tabs: std::collections::HashMap::new(),
             grid_ddl: std::collections::HashMap::new(),
             grid_ddl_editors: std::collections::HashMap::new(),
-            grid_ddl_copied: None,
             grid_props_pages: std::collections::HashMap::new(),
             grid_table_properties: std::collections::HashMap::new(),
             grid_props_header: std::collections::HashMap::new(),
@@ -4527,7 +4522,6 @@ impl AppView {
             info_ddl_editor: None,
             info_ddl_loaded: None,
             info_table_ddl_view: false,
-            info_table_ddl_copied: false,
             info_routine_selected: None,
             info_routine: Loadable::Idle,
             users: Loadable::Idle,
@@ -5465,14 +5459,17 @@ impl AppView {
         true
     }
 
-    /// The SQL editors the app owns in the main window: the query editors and the routine/view
-    /// SQL 预览 panes. The result 信息 log is excluded because it keeps a fixed 12px font.
+    /// The SQL editors the app owns in the main window: the query editors, the routine/view
+    /// SQL 预览 panes and the read-only DDL editors. The result 信息 log is excluded because it
+    /// keeps a fixed 12px font.
     fn open_sql_editors(&self) -> Vec<Entity<ui::SqlEditor>> {
         self.query_editors
             .iter()
             .flatten()
             // The result/信息 log is deliberately not zoomed; it stays at its fixed 12px.
             .chain(self.preview_editors.values())
+            .chain(self.grid_ddl_editors.values())
+            .chain(self.info_ddl_editor.iter())
             .cloned()
             .collect()
     }
@@ -5517,6 +5514,16 @@ impl AppView {
             });
         }
         for editor in self.preview_editors.values() {
+            editor.update(cx, |editor, cx| {
+                editor.set_display_options(font.clone(), size, false, word_wrap, window, cx)
+            });
+        }
+        for editor in self.grid_ddl_editors.values() {
+            editor.update(cx, |editor, cx| {
+                editor.set_display_options(font.clone(), size, false, word_wrap, window, cx)
+            });
+        }
+        if let Some(editor) = &self.info_ddl_editor {
             editor.update(cx, |editor, cx| {
                 editor.set_display_options(font.clone(), size, false, word_wrap, window, cx)
             });

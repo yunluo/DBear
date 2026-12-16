@@ -594,7 +594,7 @@ impl AppView {
                     GridPropsPage::Privileges => {
                         self.render_props_privileges_page(grid_id, properties, cx)
                     }
-                    GridPropsPage::Ddl => self.render_grid_ddl_page(grid_id, cx),
+                    GridPropsPage::Ddl => self.render_grid_ddl_page(grid_id),
                     GridPropsPage::Virtual => {
                         self.render_props_virtual_page(grid_id, properties, cx)
                     }
@@ -2141,7 +2141,7 @@ impl AppView {
     }
 
     /// The DDL sub-tab: the table's `CREATE` statement, from the driver's backup metadata.
-    fn render_grid_ddl_page(&self, grid_id: u64, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_grid_ddl_page(&self, grid_id: u64) -> AnyElement {
         let theme = self.theme;
         match self.grid_ddl.get(&grid_id) {
             None | Some(Loadable::Idle) => div().into_any_element(),
@@ -2170,112 +2170,27 @@ impl AppView {
                         .child(t!("grid.ddl_unavailable").to_string())
                         .into_any_element();
                 }
-                let mut page = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .min_h(px(0.0));
-                let copied = self.grid_ddl_copied == Some(grid_id);
-                let ddl_copy = ddl.clone();
-                page = page.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .px_2()
-                        .pt_2()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("grid-ddl-copy-{grid_id}")))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .h(px(22.0))
-                                .px_2()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(rgb(if copied {
-                                    theme.icon_connection
-                                } else {
-                                    theme.text_muted
-                                }))
-                                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                                .child(
-                                    svg()
-                                        .path(if copied {
-                                            "icons/check.svg"
-                                        } else {
-                                            "icons/queries.svg"
-                                        })
-                                        .w(px(13.0))
-                                        .h(px(13.0))
-                                        .text_color(rgb(if copied {
-                                            theme.icon_connection
-                                        } else {
-                                            theme.text_muted
-                                        })),
-                                )
-                                .child(if copied {
-                                    t!("info.ddl_copied").to_string()
-                                } else {
-                                    t!("query.copy").to_string()
-                                })
-                                .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        ddl_copy.clone(),
-                                    ));
-                                    this.grid_ddl_copied = Some(grid_id);
-                                    cx.notify();
-                                    cx.spawn(async move |this, cx| {
-                                        cx.background_executor()
-                                            .timer(Duration::from_millis(1500))
-                                            .await;
-                                        let _ = this.update(cx, |this, cx| {
-                                            if this.grid_ddl_copied == Some(grid_id) {
-                                                this.grid_ddl_copied = None;
-                                                cx.notify();
-                                            }
-                                        });
-                                    })
-                                    .detach();
-                                })),
-                        ),
-                );
-                let script: AnyElement = match self.grid_ddl_editors.get(&grid_id).cloned() {
-                    Some(editor) => editor.into_any_element(),
-                    None => div()
-                        .p_2()
-                        .text_size(px(12.0))
-                        .text_color(rgb(theme.text_muted))
-                        .child(t!("common.loading").to_string())
-                        .into_any_element(),
-                };
-                page.child(
-                    div()
+                match self.grid_ddl_editors.get(&grid_id).cloned() {
+                    Some(editor) => div()
+                        .id(SharedString::from(format!("grid-ddl-page-{grid_id}")))
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        .px_2()
-                        .pb_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .border_1()
-                                .border_color(rgb(theme.border))
-                                .rounded_md()
-                                .overflow_hidden()
-                                .child(script),
-                        ),
-                )
-                .into_any_element()
+                        .overflow_hidden()
+                        .bg(rgb(theme.editor_bg))
+                        .child(editor)
+                        .into_any_element(),
+                    None => div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .p_2()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("common.loading").to_string())
+                        .into_any_element(),
+                }
             }
         }
     }
@@ -2780,15 +2695,23 @@ impl AppView {
             return editor.clone();
         }
         let (font, size) = (self.editor_font(), self.editor_font_size());
+        let word_wrap = self.editor_word_wrap;
+        let weak = cx.weak_entity();
         let editor = cx.new(|cx| {
-            ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
-                language: "sql".into(),
-                font_family: font.into(),
-                font_size: size,
-                line_number: false,
-                readonly: true,
-                ..Default::default()
-            })
+            ui::SqlEditor::new(cx)
+                .options(ui::SqlEditorOptions {
+                    language: "sql".into(),
+                    font_family: font.into(),
+                    font_size: size,
+                    line_number: false,
+                    readonly: true,
+                    ..Default::default()
+                })
+                .word_wrap(word_wrap)
+                .on_zoom(Rc::new(move |step, cx| {
+                    weak.update(cx, |app, cx| app.zoom_editor_font(step, cx))
+                        .unwrap_or(false)
+                }))
         });
         self.grid_ddl_editors.insert(grid_id, editor.clone());
         editor

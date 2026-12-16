@@ -117,7 +117,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
 | 对象属性页(详细信息) | 属性页(表状态/库选项/服务器信息) | ✅ | |
-| DDL 源码页 | 属性面板 DDL 视图:**只读编辑器,可选中、Ctrl+C 复制**(`ead81e6`) + 复制按钮 | ✅ | |
+| DDL 源码页 | 属性面板 DDL 视图:**只读编辑器,可选中、Ctrl+C 复制**(`ead81e6`) | ✅ | |
 | 表/列注释编辑 | 表设计器 Comment 页签 | ✅ | |
 | 权限查看/编辑 | 权限管理器(privilege_manager,只读 SQL 预览) | 🔶 | 按库有差异 |
 
