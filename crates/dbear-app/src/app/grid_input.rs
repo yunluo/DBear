@@ -8,6 +8,10 @@ impl GridView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.record_view.is_some() {
+            self.record_mouse_down(event, window, cx);
+            return;
+        }
         self.fill_drag = None;
         if self.cell_editor.is_some() {
             // The in-place editor owns the mouse inside its own cell: let gpui-kit's input place
@@ -213,6 +217,9 @@ impl GridView {
     /// or last visible row: the auto-scroll tick then moves the viewport and calls this again, so
     /// the selection walks into the newly revealed rows instead of jumping to the page's end.
     fn grid_select_move(&mut self, position: Point<Pixels>, cx: &mut Context<'_, Self>) -> bool {
+        if self.record_view.is_some() {
+            return self.record_select_move(position, cx);
+        }
         let Some(row) = self.grid_drag_row(position) else {
             return false;
         };
@@ -255,8 +262,8 @@ impl GridView {
     /// The row a drag targets. Inside the viewport this is the row under the pointer; above or
     /// below it, it is the first/last row currently visible, which is where the selection stops
     /// until the auto-scroll reveals the next one.
-    fn grid_drag_row(&self, position: Point<Pixels>) -> Option<usize> {
-        let rows = self.display_row_count();
+    pub(super) fn grid_drag_row(&self, position: Point<Pixels>) -> Option<usize> {
+        let rows = self.scroll_row_count();
         if rows == 0 {
             return None;
         }
@@ -287,7 +294,31 @@ impl GridView {
     /// The column a drag targets, clamped to the visible table width. A pointer past the gutter
     /// lands on column zero and one past the last column on the rightmost field, so a diagonal
     /// drag keeps extending instead of stopping at the pane edge.
-    fn grid_drag_col(&self, position: Point<Pixels>) -> usize {
+    pub(super) fn grid_drag_col(&self, position: Point<Pixels>) -> usize {
+        if let Some(view) = self.record_view.as_ref() {
+            let last_col = view.records.len().saturating_sub(1);
+            if last_col == 0 {
+                return 0;
+            }
+            let viewport = self.hscroll.bounds();
+            let left = if viewport.size.width > px(0.0) {
+                f32::from(viewport.left())
+            } else {
+                f32::from(self.list_scroll.0.borrow().base_handle.bounds().left())
+            };
+            let local_x = (f32::from(position.x) - left).max(0.0);
+            let name_width = self.record_name_width();
+            if local_x <= name_width {
+                return 0;
+            }
+            let col_width = self.record_col_width();
+            if col_width <= 0.0 {
+                return last_col;
+            }
+            let record =
+                ((local_x - name_width + self.record_scroll()) / col_width).floor() as usize;
+            return record.min(last_col);
+        }
         let last_col = self.state.visible_columns.saturating_sub(1);
         if last_col == 0 {
             return 0;
@@ -364,7 +395,7 @@ impl GridView {
     fn scroll_grid_view(&mut self, delta: f32, cx: &mut Context<'_, Self>) -> bool {
         let handle = self.list_scroll.0.borrow().base_handle.clone();
         let viewport = f32::from(handle.bounds().size.height);
-        let rows = self.display_row_count();
+        let rows = self.scroll_row_count();
         let mut max = f32::from(handle.max_offset().y);
         if max <= 0.0 {
             max = (rows as f32 * GRID_ROW_HEIGHT - viewport).max(0.0);
@@ -550,7 +581,11 @@ impl GridView {
                 && self.date_picker.is_none()
                 && keystroke.key.eq_ignore_ascii_case("a")
             {
-                self.select_all_cells(cx);
+                if self.record_view.is_some() {
+                    self.record_select_all(cx);
+                } else {
+                    self.select_all_cells(cx);
+                }
                 cx.stop_propagation();
             } else if self.cell_editor.is_none()
                 && self.date_picker.is_none()
@@ -603,6 +638,10 @@ impl GridView {
         if keystroke.key == "escape" && self.has_pending_edits() {
             self.discard_edits(cx);
             cx.stop_propagation();
+            return;
+        }
+        if self.record_view.is_some() {
+            self.record_key(keystroke, window, cx);
             return;
         }
         let Some((row, col)) = self
@@ -720,12 +759,26 @@ impl GridView {
     }
 
     pub(super) fn set_selection_null(&mut self, cx: &mut Context<'_, Self>) {
-        let cells = self
-            .state
-            .selection
-            .as_ref()
-            .map(|selection| selection.cells())
-            .unwrap_or_default();
+        let cells = if self.record_view.is_some() {
+            self.effective_logical_selection()
+                .map(|selection| selection.cells())
+                .unwrap_or_default()
+        } else {
+            self.state
+                .selection
+                .as_ref()
+                .map(|selection| selection.cells())
+                .unwrap_or_default()
+        };
+        self.set_cells_null(cells, cx);
+    }
+
+    /// Stage SQL `NULL` into every logical cell in `cells` (one undo step).
+    pub(super) fn set_cells_null(
+        &mut self,
+        cells: Vec<(usize, usize)>,
+        cx: &mut Context<'_, Self>,
+    ) {
         if cells.is_empty() {
             return;
         }
@@ -902,7 +955,7 @@ impl GridView {
                 }
                 _ => String::new(),
             });
-        let cells = if readonly {
+        let cells = if readonly || self.record_view.is_some() {
             vec![(row, col)]
         } else {
             self.state
@@ -1260,6 +1313,10 @@ impl GridView {
         };
         let (row, col) = (editor.row, editor.col);
         self.commit_editor(cx);
+        if self.record_view.is_some() {
+            self.record_editor_tab(row, col, backwards, window, cx);
+            return;
+        }
 
         let column_count = self.state.visible_columns;
         let row_count = self.display_row_count();
@@ -1320,6 +1377,10 @@ impl GridView {
             return;
         }
         self.commit_editor(cx);
+        if self.record_view.is_some() {
+            self.record_editor_move(row, col, d_row, d_col, window, cx);
+            return;
+        }
         // Up / Down leave the row: its changes are saved, Down on the last row opens a new one,
         // and a new row that is left is saved or (untouched) removed.
         if d_row != 0 && self.leave_row_vertically(row, col, d_row > 0, cx) {
@@ -1477,7 +1538,7 @@ pub(super) enum GridJump {
 /// Where `jump` takes the cursor at `(row, col)` in a `rows` x `cols` grid, paging by `page` rows.
 /// Next / Prev walk the cells row by row (Tab / Shift+Tab, wrapping onto the neighbouring row) and
 /// stop at the first / last cell.
-fn grid_jump_target(
+pub(super) fn grid_jump_target(
     (row, col): (usize, usize),
     rows: usize,
     cols: usize,
@@ -1505,6 +1566,10 @@ impl GridView {
     /// while a cell editor or the date picker is open: those own the keys.
     pub(super) fn grid_jump(&mut self, jump: GridJump, extend: bool, cx: &mut Context<'_, Self>) {
         if self.cell_editor.is_some() || self.date_picker.is_some() {
+            return;
+        }
+        if self.record_view.is_some() {
+            self.record_jump(jump, extend, cx);
             return;
         }
         let rows = self.display_row_count();
@@ -1538,7 +1603,7 @@ impl GridView {
     }
 
     /// How many rows one Page Up / Page Down moves: a screenful less one row of context.
-    fn grid_page_rows(&self) -> usize {
+    pub(super) fn grid_page_rows(&self) -> usize {
         let height = f32::from(self.hscroll.bounds().size.height);
         ((height / GRID_ROW_HEIGHT).floor() as usize)
             .saturating_sub(2)
@@ -1546,7 +1611,7 @@ impl GridView {
     }
 
     /// Scroll horizontally so column `col` is fully visible.
-    fn reveal_column(&mut self, col: usize) {
+    pub(super) fn reveal_column(&mut self, col: usize) {
         let split = self.frozen_split();
         if col < split {
             // The frozen block never pans away.

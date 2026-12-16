@@ -2055,7 +2055,13 @@ impl AppView {
             return None;
         }
         let grid = self.active_grid.and_then(|index| self.grids.get(index))?;
-        let state = &grid.read(cx).state;
+        let view = grid.read(cx);
+        // Record view already shows the selected row as field/value rows; the edit form stays out
+        // of the way until the grid returns.
+        if view.record_view.is_some() {
+            return None;
+        }
+        let state = &view.state;
         let table_page = state.sql.is_none() && state.key_status.is_none() && state.show_toolbar;
         table_page.then(|| FormGrid {
             id: state.id,

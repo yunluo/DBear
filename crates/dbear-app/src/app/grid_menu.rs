@@ -154,7 +154,7 @@ impl GridView {
 
     /// The edit value of a cell: a staged edit/insert value if present, otherwise the loaded
     /// `CellValue`. `None` is SQL `NULL`.
-    fn cell_edit_value(&self, row: usize, col: usize) -> Option<String> {
+    pub(super) fn cell_edit_value(&self, row: usize, col: usize) -> Option<String> {
         if col >= self.state.visible_columns {
             return None;
         }
@@ -186,6 +186,10 @@ impl GridView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.record_view.is_some() {
+            self.record_right_mouse_down(event, window, cx);
+            return;
+        }
         if self.cell_editor.is_some() {
             let editing_here = self.grid_hit(event.position).is_some_and(|hit| match hit {
                 GridHit::Cell(row, col) => self
@@ -237,6 +241,10 @@ impl GridView {
     /// Copy the selected cells (their bounding rectangle) to the OS clipboard as TSV, and keep the
     /// exact values (including NULLs) in the in-app clipboard for 粘贴.
     pub(super) fn copy_selection(&mut self, cx: &mut Context<'_, Self>) {
+        if self.record_view.is_some() {
+            self.record_copy_selection(cx);
+            return;
+        }
         let Some(selection) = self.state.selection.clone() else {
             return;
         };
@@ -302,7 +310,7 @@ impl GridView {
 
     /// Copy the selected rows as `INSERT` statements.
     pub(super) fn copy_selection_as_insert(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(selection) = self.state.selection.clone() else {
+        let Some(selection) = self.effective_logical_selection() else {
             return;
         };
         let (start_row, end_row) = selection.rows();
@@ -370,7 +378,7 @@ impl GridView {
     /// statements cover whole rows — not just the selected cells — and quote per dialect.
     /// A document store keeps its JSON `insert` command (the only runnable form there).
     pub(super) fn copy_selection_as_sql(&mut self, kind: GeneratedSql, cx: &mut Context<'_, Self>) {
-        let Some(selection) = self.state.selection.clone() else {
+        let Some(selection) = self.effective_logical_selection() else {
             return;
         };
         if self.state.visible_columns == 0 {
@@ -544,6 +552,10 @@ impl GridView {
         if block.is_empty() {
             return;
         }
+        if self.record_view.is_some() {
+            self.paste_record_block(&block, cx);
+            return;
+        }
         let selection = self.state.selection.clone();
         let (start_row, start_col) = match selection.as_ref() {
             Some(selection) => {
@@ -613,7 +625,7 @@ impl GridView {
     }
 
     /// Stage one pasted value into an existing row's edit map or a pending insert row.
-    fn stage_paste_cell(
+    pub(super) fn stage_paste_cell(
         &mut self,
         row: usize,
         col: usize,

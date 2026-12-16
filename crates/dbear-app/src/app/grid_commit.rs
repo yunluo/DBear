@@ -88,6 +88,9 @@ impl GridView {
                     .iter()
                     .find(|&&col| col < self.state.visible_columns)
             {
+                if self.record_view.is_some() {
+                    self.exit_record_view(cx);
+                }
                 self.grid_select_cell((row, first), None, cx);
             }
             self.show_toast(
@@ -375,9 +378,10 @@ impl GridView {
         if !self.state.editable {
             return;
         }
-        let Some(selected_rows) = self.state.selection.as_ref().map(|s| s.row_indices()) else {
+        let selected_rows = self.selected_display_rows();
+        if selected_rows.is_empty() {
             return;
-        };
+        }
         let data_rows = self.state.rows.len();
         let mut inserts = Vec::new();
         let mut toggled = false;

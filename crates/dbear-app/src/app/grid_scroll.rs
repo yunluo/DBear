@@ -23,11 +23,17 @@ impl GridView {
     /// gutter, which keeps the existing horizontal scroll maths unchanged.
     pub(super) fn grid_scroll_viewport(&self) -> f32 {
         let table = f32::from(self.hscroll.bounds().size.width);
+        if self.record_view.is_some() {
+            return (table - self.record_name_width()).max(0.0);
+        }
         (table - self.gutter_width() - self.frozen_width()).max(0.0)
     }
 
     /// How far the non-frozen columns can pan; zero when they already fit.
     pub(super) fn grid_scroll_max(&self) -> f32 {
+        if self.record_view.is_some() {
+            return self.record_scroll_max();
+        }
         let split = self.frozen_split();
         let total: f32 = self
             .state
@@ -41,6 +47,9 @@ impl GridView {
 
     /// The current pan of the non-frozen columns, clamped to the current maximum.
     pub(super) fn grid_column_scroll(&self) -> f32 {
+        if self.record_view.is_some() {
+            return self.record_scroll();
+        }
         let scroll = if self.frozen_split() > 0 {
             self.column_scroll
         } else {
@@ -55,13 +64,25 @@ impl GridView {
     /// where a press was read as a track click, which is why freezing a column left a scrollbar
     /// that could not be dragged.
     pub(super) fn grid_hscroll_track_left(&self) -> Pixels {
-        self.hscroll.bounds().left() + px(self.gutter_width() + self.frozen_width())
+        let lead = if self.record_view.is_some() {
+            self.record_name_width()
+        } else {
+            self.gutter_width() + self.frozen_width()
+        };
+        self.hscroll.bounds().left() + px(lead)
     }
 
     /// Move the non-frozen columns to `scroll`. A frozen grid keeps the offset in its own field
     /// (the tracked handle must not translate the frozen subtree); otherwise it drives `hscroll`
     /// exactly as before.
     pub(super) fn set_grid_column_scroll(&mut self, scroll: f32) {
+        if self.record_view.is_some() {
+            let max = self.record_scroll_max();
+            if let Some(view) = self.record_view.as_mut() {
+                view.scroll = scroll.clamp(0.0, max);
+            }
+            return;
+        }
         let scroll = scroll.clamp(0.0, self.grid_scroll_max());
         if self.frozen_split() > 0 {
             self.column_scroll = scroll;
@@ -73,10 +94,14 @@ impl GridView {
 
     pub(super) fn render_grid_vscrollbar(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let header_height = self.header_height(cx);
+        let header_height = if self.record_view.is_some() {
+            GRID_ROW_HEIGHT
+        } else {
+            self.header_height(cx)
+        };
         let handle = self.list_scroll.0.borrow().base_handle.clone();
         let viewport = f32::from(handle.bounds().size.height);
-        let max = (self.display_row_count() as f32 * GRID_ROW_HEIGHT - viewport).max(0.0);
+        let max = (self.scroll_row_count() as f32 * GRID_ROW_HEIGHT - viewport).max(0.0);
         if max <= 0.0 {
             return div().into_any_element();
         }
@@ -105,7 +130,11 @@ impl GridView {
         let max = self.grid_scroll_max();
         // The track sits under the scrolling columns only: the frozen block (and the gutter)
         // stay unpanned, so a track over them would paint its thumb at the wrong offset.
-        let lead = self.gutter_width() + self.frozen_width();
+        let lead = if self.record_view.is_some() {
+            self.record_name_width()
+        } else {
+            self.gutter_width() + self.frozen_width()
+        };
         let row = div()
             .flex_none()
             .flex()
@@ -194,7 +223,7 @@ impl GridView {
         let handle = self.list_scroll.0.borrow().base_handle.clone();
         let bounds = handle.bounds();
         let viewport = f32::from(bounds.size.height);
-        let max = (self.display_row_count() as f32 * GRID_ROW_HEIGHT - viewport).max(0.0);
+        let max = (self.scroll_row_count() as f32 * GRID_ROW_HEIGHT - viewport).max(0.0);
         let (thumb_h, travel) = scrollbar_thumb(viewport, max);
         if travel <= 0.0 {
             return;
@@ -233,7 +262,7 @@ impl GridView {
     ) {
         let handle = self.list_scroll.0.borrow().base_handle.clone();
         let viewport = f32::from(handle.bounds().size.height);
-        let rows = self.display_row_count();
+        let rows = self.scroll_row_count();
         let max = (rows as f32 * GRID_ROW_HEIGHT - viewport).max(0.0);
         let (_, travel) = scrollbar_thumb(viewport, max);
         if travel <= 0.0 {
@@ -258,13 +287,21 @@ impl GridView {
         if rows == 0 || viewport <= 0.0 {
             return;
         }
-        let Some((row, col)) = self
-            .state
-            .selection
-            .as_ref()
-            .map(|selection| selection.active_cursor())
-        else {
-            return;
+        let (row, col) = if let Some(view) = self.record_view.as_ref() {
+            let Some(cursor) = view.selection.as_ref().map(CellSelection::active_cursor) else {
+                return;
+            };
+            cursor
+        } else {
+            let Some(cursor) = self
+                .state
+                .selection
+                .as_ref()
+                .map(CellSelection::active_cursor)
+            else {
+                return;
+            };
+            cursor
         };
         let old_first = (old_scroll / GRID_ROW_HEIGHT).floor() as isize;
         let first = (scroll / GRID_ROW_HEIGHT).floor() as isize;
@@ -275,7 +312,11 @@ impl GridView {
         let target = (row as isize) + (first - old_first);
         let new_row = target.clamp(first, (last - 1).max(first)) as usize;
         if new_row != row {
-            self.state.selection = Some(CellSelection::single((new_row, col), (new_row, col)));
+            if let Some(view) = self.record_view.as_mut() {
+                view.selection = Some(CellSelection::single((new_row, col), (new_row, col)));
+            } else {
+                self.state.selection = Some(CellSelection::single((new_row, col), (new_row, col)));
+            }
         }
     }
 }

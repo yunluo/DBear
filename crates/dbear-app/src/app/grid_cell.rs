@@ -12,20 +12,31 @@ impl GridView {
             return div().into_any_element();
         }
         let theme = self.theme;
-        let header_height = self.header_height(cx);
-        let width = self
-            .state
-            .column_widths
-            .get(col)
-            .copied()
-            .unwrap_or(120.0)
-            .max(120.0);
-        let cell_left: f32 =
-            GRID_GUTTER_WIDTH + self.state.column_widths.iter().take(col).sum::<f32>();
+        let record_view = self.record_view.is_some();
+        let header_height = if record_view {
+            GRID_ROW_HEIGHT
+        } else {
+            self.header_height(cx)
+        };
         let handle = self.list_scroll.0.borrow().base_handle.clone();
         let offset_y = f32::from(handle.offset().y);
         let viewport_h = f32::from(handle.bounds().size.height);
-        let cell_top = header_height + row as f32 * GRID_ROW_HEIGHT + offset_y;
+        let (width, cell_left, cell_top) = if record_view {
+            let (left, top, col_width) = self.record_popup_anchor(row, col);
+            (col_width.max(120.0), left, top)
+        } else {
+            let width = self
+                .state
+                .column_widths
+                .get(col)
+                .copied()
+                .unwrap_or(120.0)
+                .max(120.0);
+            let cell_left: f32 =
+                GRID_GUTTER_WIDTH + self.state.column_widths.iter().take(col).sum::<f32>();
+            let cell_top = header_height + row as f32 * GRID_ROW_HEIGHT + offset_y;
+            (width, cell_left, cell_top)
+        };
         let popup_h = (members.len() as f32 * GRID_ROW_HEIGHT + 4.0).min(240.0);
         let top = if cell_top + GRID_ROW_HEIGHT + popup_h > header_height + viewport_h {
             (cell_top - popup_h).max(header_height)
@@ -78,27 +89,39 @@ impl GridView {
         let theme = self.theme;
         // The header is taller when the 数据 option paints the fields' comments, so the picker must
         // clear it instead of assuming one row.
-        let header_height = self.header_height(cx);
+        let record_view = self.record_view.is_some();
+        let header_height = if record_view {
+            GRID_ROW_HEIGHT
+        } else {
+            self.header_height(cx)
+        };
         let width = 192.0f32;
-        let content_width: f32 = GRID_GUTTER_WIDTH
-            + self
-                .state
-                .column_widths
-                .iter()
-                .take(self.state.visible_columns)
-                .sum::<f32>();
-        let cell_left: f32 = GRID_GUTTER_WIDTH
-            + self
-                .state
-                .column_widths
-                .iter()
-                .take(picker.col)
-                .sum::<f32>();
-        let left = cell_left.min((content_width - width).max(0.0)).max(0.0);
         let handle = self.list_scroll.0.borrow().base_handle.clone();
         let offset_y = f32::from(handle.offset().y);
         let viewport_h = f32::from(handle.bounds().size.height);
-        let cell_top = header_height + picker.row as f32 * GRID_ROW_HEIGHT + offset_y;
+        let (left, cell_top) = if record_view {
+            let (left, top, _) = self.record_popup_anchor(picker.row, picker.col);
+            let content_width = self.record_content_width();
+            (left.min((content_width - width).max(0.0)).max(0.0), top)
+        } else {
+            let content_width: f32 = GRID_GUTTER_WIDTH
+                + self
+                    .state
+                    .column_widths
+                    .iter()
+                    .take(self.state.visible_columns)
+                    .sum::<f32>();
+            let cell_left: f32 = GRID_GUTTER_WIDTH
+                + self
+                    .state
+                    .column_widths
+                    .iter()
+                    .take(picker.col)
+                    .sum::<f32>();
+            let left = cell_left.min((content_width - width).max(0.0)).max(0.0);
+            let cell_top = header_height + picker.row as f32 * GRID_ROW_HEIGHT + offset_y;
+            (left, cell_top)
+        };
         let popup_h = if picker.has_time { 248.0 } else { 210.0 };
         let top = if cell_top + GRID_ROW_HEIGHT + popup_h > header_height + viewport_h {
             (cell_top - popup_h).max(header_height)

@@ -109,24 +109,18 @@ impl GridView {
             self.save_value_editor(window, cx);
             return;
         }
-        let Some((row, col)) = self
-            .state
-            .selection
-            .as_ref()
-            .map(|selection| selection.active_cursor())
-        else {
+        let Some((row, col)) = self.selection_cursor_logical() else {
             return;
         };
-        if row >= self.display_row_count() || col >= self.state.visible_columns {
-            return;
-        }
         if self.cell_editor.is_some() {
             self.commit_editor(cx);
         }
         let (value, column) = self.cell_value_and_column(row, col);
         let view = auto_view_for(&value);
         self.close_calc_panel();
-        self.state.selection = Some(CellSelection::new(row, col));
+        if self.record_view.is_none() {
+            self.state.selection = Some(CellSelection::new(row, col));
+        }
         self.value_editor = Some(ValueEditor {
             row,
             col,
@@ -174,26 +168,30 @@ impl GridView {
         if !self.state.editable {
             return;
         }
-        let selection = self.state.selection.take();
-        self.state.selection = Some(CellSelection::new(row, col));
+        // Record view keeps its own transposed selection; the grid selection is only swapped in
+        // grid mode (where begin_edit reads it to build a multi-cell preview).
+        let selection = if self.record_view.is_none() {
+            let saved = self.state.selection.take();
+            self.state.selection = Some(CellSelection::new(row, col));
+            Some(saved)
+        } else {
+            None
+        };
         self.begin_edit((row, col), None, window, cx);
         if let Some(cell_editor) = self.cell_editor.as_mut() {
             cell_editor.value = text;
         }
         self.commit_editor(cx);
-        self.state.selection = selection;
+        if let Some(selection) = selection {
+            self.state.selection = selection;
+        }
     }
 
     /// While the panel is open, follow the grid's cursor: when it moved to another cell, save a
     /// changed value into the old cell first, then show the new cell's value. The editors are
     /// rebuilt around the new value (which may deserve another representation tab).
     fn follow_cursor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(cursor) = self
-            .state
-            .selection
-            .as_ref()
-            .map(|selection| selection.active_cursor())
-        else {
+        let Some(cursor) = self.selection_cursor_logical() else {
             return;
         };
         let Some(value_editor) = self.value_editor.as_ref() else {

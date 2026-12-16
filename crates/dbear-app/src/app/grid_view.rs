@@ -100,6 +100,7 @@ impl GridView {
             fill_drag: None,
             value_editor: None,
             calc: grid_calc::CalcPanel::default(),
+            record_view: None,
             cell_dragged: false,
             cell_editor: None,
             cell_editor_blur_subscription: None,
@@ -278,14 +279,14 @@ impl GridView {
     }
 
     /// Whether a fetch or a write is running, so the body shows the loading card.
-    fn is_busy(&self) -> bool {
+    pub(super) fn is_busy(&self) -> bool {
         self.state.loading || self.busy.is_some()
     }
 
     /// The table's loading state: a centered card over the body while a fetch or a long write
     /// runs. It is an overlay, not a row, so starting or finishing an operation never shifts the
     /// table; the old rows stay visible underneath, dimmed, until the new page replaces them.
-    fn render_loading_overlay(&self) -> impl IntoElement {
+    pub(super) fn render_loading_overlay(&self) -> impl IntoElement {
         let message = self
             .busy
             .clone()
@@ -301,10 +302,14 @@ impl GridView {
 impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.prepare_frame(window, cx);
+        self.sync_record_view();
         let theme = self.theme;
         let key_page = self.is_key_page();
         if key_page && self.is_string_key_page() {
             return self.render_string_key_page(cx);
+        }
+        if !key_page && self.record_view.is_some() {
+            return self.render_record_view(window, cx);
         }
         if key_page {
             self.layout_key_page_columns();
@@ -1549,6 +1554,9 @@ impl Render for GridView {
                 .on_action(cx.listener(|this, _: &GridCalcPanel, window, cx| {
                     this.toggle_calc_panel(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridRecordView, window, cx| {
+                    this.toggle_record_view(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &GridPageUp, _window, cx| {
                     this.grid_jump(super::grid_input::GridJump::PageUp, false, cx)
                 }))
@@ -1750,7 +1758,11 @@ impl Render for GridView {
 /// The clipped, horizontally panned group holding the columns after a frozen field. The group is
 /// `flex_1` so it takes the rest of its row; the absolutely positioned inner strip is moved by the
 /// grid's own column offset, which keeps the frozen group before it fixed.
-fn scrolling_column_group(cells: Vec<AnyElement>, scroll: f32, height: f32) -> AnyElement {
+pub(super) fn scrolling_column_group(
+    cells: Vec<AnyElement>,
+    scroll: f32,
+    height: f32,
+) -> AnyElement {
     div()
         .relative()
         .flex_1()

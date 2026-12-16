@@ -1632,21 +1632,30 @@ impl AppView {
                     .find(|grid| grid.read(cx).state.id == grid_id)
                     .cloned();
                 if let Some(grid) = grid {
-                    let (has_selection, editable, deletable, key_value, can_filter, documents) = {
+                    let (
+                        has_selection,
+                        editable,
+                        deletable,
+                        key_value,
+                        can_filter,
+                        documents,
+                        record_mode,
+                    ) = {
                         let g = grid.read(cx);
                         let cell_is_data = cell.is_some_and(|(row, _)| {
                             matches!(g.row_at(row), Some(GridRow::Data(_)))
                         });
                         (
-                            g.state.selection.is_some(),
+                            g.has_effective_selection(),
                             g.state.editable,
                             g.state.editable
                                 && g.busy.is_none()
-                                && g.state.selection.is_some()
+                                && g.has_effective_selection()
                                 && !g.state.rows.is_empty(),
                             g.state.key_status.is_some(),
                             g.state.sql.is_none() && g.state.key_status.is_none() && cell_is_data,
                             g.state.documents,
+                            g.record_view.is_some(),
                         )
                     };
                     let for_filter = grid.clone();
@@ -1657,6 +1666,7 @@ impl AppView {
                     let for_paste = grid.clone();
                     let for_refresh = grid.clone();
                     let for_null = grid.clone();
+                    let for_record = grid.clone();
                     let delete_label = if key_value {
                         t!("redis.key.delete_selected").to_string()
                     } else {
@@ -1781,6 +1791,24 @@ impl AppView {
                                 t!("grid.set_null").to_string(),
                             )
                         });
+                    }
+                    if !key_value {
+                        let record_label = if record_mode {
+                            t!("grid.record_view_exit").to_string()
+                        } else {
+                            t!("grid.record_view").to_string()
+                        };
+                        items = items.child(self.context_item(
+                            "grid-ctx-record-view",
+                            record_label,
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_menu = None;
+                                for_record.update(cx, |grid, cx| {
+                                    grid.toggle_record_view(window, cx);
+                                });
+                                cx.notify();
+                            }),
+                        ));
                     }
                     items = items
                         .child(PopupMenuItem::separator())

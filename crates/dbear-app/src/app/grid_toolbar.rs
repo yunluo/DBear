@@ -1867,7 +1867,7 @@ impl GridView {
                         && !self.saving
                         && !busy
                         && self.state.visible_columns > 0
-                        && self.state.selection.is_some()
+                        && self.has_effective_selection()
                         && !self.state.rows.is_empty(),
                     t!("grid.duplicate_row").to_string(),
                     Some(&GridDuplicateRow),
@@ -1880,7 +1880,7 @@ impl GridView {
                     !scalar_key
                         && !self.saving
                         && !busy
-                        && self.state.selection.is_some()
+                        && self.has_effective_selection()
                         && !self.state.rows.is_empty(),
                     t!("grid.delete_row").to_string(),
                     None,
@@ -2104,6 +2104,22 @@ impl GridView {
             None,
             cx.listener(|this, _event, window, cx| this.toggle_calc_panel(window, cx)),
         ));
+        // DBeaver's Grid/Record view toggle (记录视图): shows the selected record(s) as columns
+        // with the visible fields as rows. Query results and table pages both offer it.
+        bar = bar.child(self.grid_icon_button(
+            "grid-record",
+            "icons/record-view.svg",
+            if self.record_view.is_some() {
+                theme.primary
+            } else {
+                muted
+            },
+            !self.state.all_columns.is_empty()
+                && (self.record_view.is_some() || self.display_row_count() > 0),
+            t!("grid.record_view_hint").to_string(),
+            Some(&GridRecordView),
+            cx.listener(|this, _event, window, cx| this.toggle_record_view(window, cx)),
+        ));
         // A fetch on a grid without a toolbar (SQL results) spins here, next to its status.
         if (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar {
             bar = bar.child(self.render_loading_spinner());
@@ -2155,13 +2171,15 @@ impl GridView {
     /// clickable) while a data row is selected, and opens the right-hand pane's row form.
     fn render_form_toggle(&self, cx: &mut Context<'_, Self>) -> Button {
         let theme = self.theme;
-        let has_row = self.state.selection.as_ref().is_some_and(|selection| {
-            selection
-                .row_indices()
-                .into_iter()
-                .any(|row| matches!(self.row_at(row), Some(GridRow::Data(_))))
-        });
-        let open = self.app.upgrade().is_some_and(|app| app.read(cx).form_open);
+        let has_row = self.record_view.is_none()
+            && self.state.selection.as_ref().is_some_and(|selection| {
+                selection
+                    .row_indices()
+                    .into_iter()
+                    .any(|row| matches!(self.row_at(row), Some(GridRow::Data(_))))
+            });
+        let open = self.record_view.is_none()
+            && self.app.upgrade().is_some_and(|app| app.read(cx).form_open);
         let button = self.grid_icon_button(
             "grid-form",
             "icons/form.svg",
@@ -2330,7 +2348,9 @@ impl GridView {
     /// Called from `render`, so it stays linear in the selected cell count: a page may hold up to
     /// a million rows and a whole-column selection must not turn into a quadratic scan.
     fn selection_sum(&self) -> Option<String> {
-        let selection = self.state.selection.as_ref()?;
+        // Record view translates its transposed selection back to logical cells first, so the
+        // sum counts the same values the grid would.
+        let selection = self.effective_logical_selection()?;
         let cell_count: usize = selection
             .ranges
             .iter()
@@ -2346,13 +2366,13 @@ impl GridView {
 
         // The sum is O(selected cells); a whole-column selection over a large page would otherwise
         // be recomputed on every frame. Cache it keyed by a cheap signature of the inputs.
-        let signature = self.selection_sum_signature(selection);
+        let signature = self.selection_sum_signature(&selection);
         if let Some((cached_signature, cached)) = self.sum_cache.borrow().as_ref()
             && *cached_signature == signature
         {
             return cached.clone();
         }
-        let result = self.compute_selection_sum(selection);
+        let result = self.compute_selection_sum(&selection);
         *self.sum_cache.borrow_mut() = Some((signature, result.clone()));
         result
     }
@@ -2468,7 +2488,12 @@ impl GridView {
 
     /// DBeaver's selection stats: `行数: X, 列数: Y, 单元格数: Z` for the current selection.
     fn selection_info_text(&self) -> Option<String> {
-        let selection = self.state.selection.as_ref()?;
+        let selection = if let Some(view) = self.record_view.as_ref() {
+            // In record view the rows on screen are fields and the columns are records.
+            view.selection.as_ref()?
+        } else {
+            self.state.selection.as_ref()?
+        };
         let rows = selection.row_indices().len();
         let cols = selection.col_indices().len();
         if rows == 0 || cols == 0 {

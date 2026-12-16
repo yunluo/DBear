@@ -694,14 +694,16 @@ impl GridView {
     }
 
     fn calc_results(&self) -> Option<Vec<CalcResultGroup>> {
-        let selection = self.state.selection.as_ref()?;
-        let signature = self.calc_signature(selection);
+        // In record view the selection is transposed; translate it back to logical cells so the
+        // Calc panel computes over the same values the grid would.
+        let selection = self.effective_logical_selection()?;
+        let signature = self.calc_signature(&selection);
         if let Some((cached, results)) = self.calc.cache.borrow().as_ref()
             && *cached == signature
         {
             return Some(results.clone());
         }
-        let results = self.compute_calc_results(selection);
+        let results = self.compute_calc_results(&selection);
         *self.calc.cache.borrow_mut() = Some((signature, results.clone()));
         Some(results)
     }

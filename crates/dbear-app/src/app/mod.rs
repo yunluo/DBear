@@ -289,6 +289,7 @@ gpui::actions!(
         GridDuplicateRow,
         GridEditValue,
         GridCalcPanel,
+        GridRecordView,
         GridPageUp,
         GridPageDown,
         GridSelectPageUp,
@@ -2081,6 +2082,8 @@ struct GridView {
     value_editor: Option<grid_value::ValueEditor>,
     /// The Calc (计算) panel state for this grid (see `grid_calc.rs`).
     calc: grid_calc::CalcPanel,
+    /// DBeaver's Grid/Record view for this grid, when active (see `grid_record.rs`).
+    record_view: Option<grid_record::RecordView>,
     cell_dragged: bool,
 
     cell_editor: Option<CellEditor>,
@@ -3623,6 +3626,7 @@ mod grid_fill;
 mod grid_input;
 mod grid_key;
 mod grid_menu;
+mod grid_record;
 mod grid_scroll;
 mod grid_toolbar;
 mod grid_value;

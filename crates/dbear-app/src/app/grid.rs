@@ -369,6 +369,11 @@ impl GridView {
         {
             return;
         }
+        // Adding a record is a grid gesture: leave record view first so the new row appears and
+        // opens on the grid as usual.
+        if self.record_view.is_some() {
+            self.exit_record_view(cx);
+        }
         // Repeatedly pressing "+" right after an untouched row should just refocus it.
         let last = self.display_row_count().saturating_sub(1);
         let blank = self.display_row_count() > 0
@@ -409,6 +414,11 @@ impl GridView {
             || self.state.rows.is_empty()
         {
             return;
+        }
+        // Duplicating inserts a pending row in the grid; leave record view first (which turns the
+        // focused record/field back into the grid selection) so the clone opens in its own row.
+        if self.record_view.is_some() {
+            self.exit_record_view(cx);
         }
         // Stage the live editor first (without flushing it to the database), so the copy sees the
         // value the user just typed.
@@ -464,8 +474,21 @@ impl GridView {
         cx.notify();
     }
 
-    /// The row the grid asks about: the selection's active cursor, or its first row.
+    /// The row the grid asks about: the selection's active cursor, or its first row. In record
+    /// view it is the focused record column.
     fn selected_row(&self) -> Option<usize> {
+        if let Some(view) = self.record_view.as_ref() {
+            let record = view
+                .selection
+                .as_ref()
+                .map(|selection| selection.active_cursor().1)
+                .unwrap_or(0);
+            return view
+                .records
+                .get(record)
+                .copied()
+                .filter(|row| *row < self.display_row_count());
+        }
         let selection = self.state.selection.as_ref()?;
         let cursor = selection.active_cursor().0;
         if cursor < self.display_row_count() {
