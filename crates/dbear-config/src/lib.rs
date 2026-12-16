@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 22;
+const SETTINGS_VERSION: u32 = 23;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -345,6 +345,51 @@ pub struct GridColorRule {
     pub background2: String,
 }
 
+/// One client-side virtual unique key for a table (DBeaver's Virtual Unique Key). A table without a
+/// database primary key uses the first usable virtual key's columns to identify a row for
+/// `UPDATE`/`DELETE` and generated SQL, instead of falling back to every column.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualUniqueKey {
+    #[serde(default)]
+    pub name: String,
+    /// The key's column names in key order.
+    #[serde(default)]
+    pub columns: Vec<String>,
+}
+
+/// One client-side virtual foreign key for a table (DBeaver's Virtual Foreign Key): lets reference
+/// navigation jump from this table's columns to another table even when no physical FK exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualForeignKey {
+    #[serde(default)]
+    pub name: String,
+    /// Columns on this table (parallel to `referenced_columns`).
+    #[serde(default)]
+    pub columns: Vec<String>,
+    /// Target table in DBear's table-name shape (`schema.table` or a bare table).
+    #[serde(default)]
+    pub referenced_table: String,
+    /// Target columns on `referenced_table`, parallel to `columns`.
+    #[serde(default)]
+    pub referenced_columns: Vec<String>,
+}
+
+/// The client-side virtual structures (虚拟结构) remembered for one table: virtual unique keys and
+/// virtual foreign keys. Stored per connection/database/table in settings, never in the database.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridVirtualStructure {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique_keys: Vec<VirtualUniqueKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_keys: Vec<VirtualForeignKey>,
+}
+
+impl GridVirtualStructure {
+    pub fn is_empty(&self) -> bool {
+        self.unique_keys.is_empty() && self.foreign_keys.is_empty()
+    }
+}
+
 /// One group in the connection tree. Groups nest: a group's `children` may hold both nested groups
 /// and connections (referenced by their `ConnectionProfile::id`). Group names are not required to be
 /// unique, so the numeric `id` is what identifies a group.
@@ -461,6 +506,10 @@ struct SettingsFile {
     /// connection + SQL for ad-hoc query results), persisted in settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     grid_color_rules: BTreeMap<String, Vec<GridColorRule>>,
+    /// The client-side virtual structures (虚拟唯一键/虚拟外键) per table, keyed by
+    /// connection/database/table.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    grid_virtual_structures: BTreeMap<String, GridVirtualStructure>,
     /// Whether the grid header shows each column's comment under its name.
     #[serde(default)]
     grid_show_comments: bool,
@@ -661,6 +710,9 @@ pub struct AppSettings {
     /// The data-coloring rules (数据着色) per grid, keyed by connection/database/table (or by
     /// connection + SQL for ad-hoc query results).
     pub grid_color_rules: BTreeMap<String, Vec<GridColorRule>>,
+    /// The client-side virtual structures (虚拟唯一键/虚拟外键) per table, keyed by
+    /// connection/database/table.
+    pub grid_virtual_structures: BTreeMap<String, GridVirtualStructure>,
     /// Whether the grid header shows each column's comment under its name.
     pub grid_show_comments: bool,
     /// Whether the grid header shows each column's data type between its name and comment.
@@ -721,6 +773,7 @@ impl Default for AppSettings {
             table_remarks: BTreeMap::new(),
             grid_field_layouts: BTreeMap::new(),
             grid_color_rules: BTreeMap::new(),
+            grid_virtual_structures: BTreeMap::new(),
             grid_show_comments: false,
             grid_show_types: false,
             sync_hide_same: true,
@@ -1190,6 +1243,7 @@ impl ConfigStore {
             table_remarks: file.table_remarks,
             grid_field_layouts: file.grid_field_layouts,
             grid_color_rules: file.grid_color_rules,
+            grid_virtual_structures: file.grid_virtual_structures,
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
             sync_hide_same: file.sync_hide_same,
@@ -1241,6 +1295,7 @@ impl ConfigStore {
             table_remarks: settings.table_remarks.clone(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
+            grid_virtual_structures: settings.grid_virtual_structures.clone(),
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             sync_hide_same: settings.sync_hide_same,
@@ -1942,6 +1997,50 @@ mod tests {
         assert!(!minimal.range);
         assert!(!minimal.single_column);
         assert!(minimal.background.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grid_virtual_structures_default_empty_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 22 }"#).expect("parse v22");
+        assert!(older.grid_virtual_structures.is_empty());
+
+        let root = temp_dir("grid-virtual-structures");
+        let store = ConfigStore::with_root(&root);
+        let mut settings = AppSettings::default();
+        store.save_settings(&settings).expect("save empty");
+        let empty_json = fs::read_to_string(store.settings_path()).expect("read empty");
+        assert!(!empty_json.contains("grid_virtual_structures"));
+
+        let structure = GridVirtualStructure {
+            unique_keys: vec![VirtualUniqueKey {
+                name: "KEY_1".to_string(),
+                columns: vec!["code".to_string(), "region".to_string()],
+            }],
+            foreign_keys: vec![VirtualForeignKey {
+                name: "FK_1".to_string(),
+                columns: vec!["user_id".to_string()],
+                referenced_table: "public.users".to_string(),
+                referenced_columns: vec!["id".to_string()],
+            }],
+        };
+        settings
+            .grid_virtual_structures
+            .insert("conn\u{1f}db\u{1f}orders".to_string(), structure.clone());
+        store.save_settings(&settings).expect("save with virtual");
+        let loaded = store.load_settings().expect("load with virtual");
+        assert_eq!(
+            loaded
+                .grid_virtual_structures
+                .get("conn\u{1f}db\u{1f}orders"),
+            Some(&structure)
+        );
+        let minimal: GridVirtualStructure =
+            serde_json::from_str(r#"{ "unique_keys": [{ "name": "K" }] }"#)
+                .expect("parse minimal virtual structure");
+        assert_eq!(minimal.unique_keys.len(), 1);
+        assert!(minimal.unique_keys[0].columns.is_empty());
+        assert!(minimal.foreign_keys.is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }

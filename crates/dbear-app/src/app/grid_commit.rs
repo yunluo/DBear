@@ -120,22 +120,10 @@ impl GridView {
             .collect()
     }
 
-    /// The display columns that identify a row for an `UPDATE`/`DELETE`: the primary key, or
-    /// every column when the table has none.
+    /// The display columns that identify a row for an `UPDATE`/`DELETE`: the primary key, the
+    /// first usable virtual unique key, or every column when the table has neither.
     pub(super) fn key_columns(&self) -> Vec<usize> {
-        let primary_keys: Vec<usize> = self
-            .state
-            .columns
-            .iter()
-            .enumerate()
-            .filter(|(_, column)| column.primary_key)
-            .map(|(index, _)| index)
-            .collect();
-        if primary_keys.is_empty() {
-            (0..self.state.columns.len()).collect()
-        } else {
-            primary_keys
-        }
+        self.effective_key_columns()
     }
 
     /// Build one page row's pending edits as an engine-agnostic [`RowUpdate`].

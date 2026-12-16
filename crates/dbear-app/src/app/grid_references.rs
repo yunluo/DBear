@@ -247,15 +247,11 @@ pub(super) fn selected_row_maps(
     maps
 }
 
-/// The current grid's primary-key columns, in table order (used when an FK omits its referenced
-/// columns, e.g. SQLite's implicit primary-key reference).
+/// The current grid's row-identity columns (the database primary key, else the first usable
+/// virtual unique key), in table order — used when an FK omits its referenced columns, e.g.
+/// SQLite's implicit primary-key reference.
 pub(super) fn primary_key_columns(grid: &GridView) -> Vec<String> {
-    grid.state
-        .all_columns
-        .iter()
-        .filter(|column| column.primary_key)
-        .map(|column| column.name.clone())
-        .collect()
+    grid.effective_key_names()
 }
 
 /// Start loading a table grid's foreign keys once, when the table opens.
@@ -310,6 +306,21 @@ pub(super) struct ReferencesDialog {
 }
 
 impl GridView {
+    /// Every foreign key that can drive reference navigation: the physical constraints loaded from
+    /// the table schema plus the client-side virtual foreign keys configured for this table.
+    pub(super) fn all_foreign_keys(&self) -> Vec<ForeignKeyDef> {
+        let mut fks = match &self.foreign_keys {
+            Some(Loadable::Loaded(fks)) => fks.clone(),
+            _ => Vec::new(),
+        };
+        for virtual_fk in &self.virtual_structure.foreign_keys {
+            if let Some(definition) = super::grid_virtual::virtual_foreign_key_def(virtual_fk) {
+                fks.push(definition);
+            }
+        }
+        fks
+    }
+
     /// Walk to the reference behind a foreign-key hint icon click. Deferred to the next frame
     /// because the click runs inside this grid's update, and opening the target table reads the
     /// grid list (including this grid) on `AppView`.
@@ -320,10 +331,7 @@ impl GridView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(fk) = (match &self.foreign_keys {
-            Some(Loadable::Loaded(fks)) => fks.get(fk_index).cloned(),
-            _ => None,
-        }) else {
+        let Some(fk) = self.all_foreign_keys().get(fk_index).cloned() else {
             return;
         };
         let Some(row_map) = row_value_map(self, display_row) else {
@@ -503,8 +511,17 @@ impl AppView {
             return;
         };
         let runtime = self.runtime.clone();
+        let connection_id = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.id.clone())
+            .unwrap_or_default();
+        let virtual_structures = self.grid_virtual_structures.clone();
         cx.spawn(async move |this, cx| {
             let source_table = table.clone();
+            let database_scan = database.clone();
+            let connection_id_scan = connection_id.clone();
+            let virtual_scan = virtual_structures.clone();
             let result = runtime
                 .spawn(async move {
                     let tables = connection.list_tables(&database).await?;
@@ -513,16 +530,35 @@ impl AppView {
                         if matches!(table.kind, dbear_core::ObjectKind::View) {
                             continue;
                         }
-                        let Ok(schema) = connection.table_schema(&database, &table.name).await
-                        else {
-                            continue;
-                        };
-                        for fk in schema.foreign_keys {
-                            if fk_references_table(&fk, &source_table) {
-                                entries.push(ReferenceEntry {
-                                    table: table.name.clone(),
-                                    fk,
-                                });
+                        if let Ok(schema) = connection.table_schema(&database, &table.name).await {
+                            for fk in schema.foreign_keys {
+                                if fk_references_table(&fk, &source_table) {
+                                    entries.push(ReferenceEntry {
+                                        table: table.name.clone(),
+                                        fk,
+                                    });
+                                }
+                            }
+                        }
+                        if !connection_id_scan.is_empty() {
+                            let key = format!(
+                                "{connection_id_scan}\u{1f}{database_scan}\u{1f}{}",
+                                table.name
+                            );
+                            if let Some(structure) = virtual_scan.get(&key) {
+                                for virtual_fk in &structure.foreign_keys {
+                                    let Some(fk) =
+                                        super::grid_virtual::virtual_foreign_key_def(virtual_fk)
+                                    else {
+                                        continue;
+                                    };
+                                    if fk_references_table(&fk, &source_table) {
+                                        entries.push(ReferenceEntry {
+                                            table: table.name.clone(),
+                                            fk,
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -613,7 +649,16 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> PopupMenuItem {
-        let (connection_index, database, table, row_maps, source_pk, foreign_keys, clicked_column) = {
+        let (
+            connection_index,
+            database,
+            table,
+            row_maps,
+            source_pk,
+            foreign_keys,
+            physical_state,
+            clicked_column,
+        ) = {
             let grid = grid.read(cx);
             let Some(connection_index) = self.connection_index_of(&grid.state.connection) else {
                 return PopupMenuItem::new(t!("grid.references.menu").to_string()).disabled(true);
@@ -627,69 +672,71 @@ impl AppView {
                 grid.state.table.clone(),
                 selected_row_maps(grid, cell),
                 primary_key_columns(grid),
+                grid.all_foreign_keys(),
                 grid.foreign_keys.clone(),
                 clicked_column,
             )
         };
 
         let mut items: Vec<PopupMenuItem> = Vec::new();
-        match foreign_keys {
-            Some(Loadable::Loaded(fks)) if !fks.is_empty() => {
-                let mut ordered: Vec<ForeignKeyDef> = fks;
-                if let Some(column) = clicked_column.as_ref() {
-                    ordered.sort_by_key(|fk| {
-                        !fk.columns
-                            .iter()
-                            .any(|name| name.eq_ignore_ascii_case(column))
-                    });
+        if !foreign_keys.is_empty() {
+            let mut ordered: Vec<ForeignKeyDef> = foreign_keys;
+            if let Some(column) = clicked_column.as_ref() {
+                ordered.sort_by_key(|fk| {
+                    !fk.columns
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(column))
+                });
+            }
+            for fk in ordered {
+                let target = reference_target_table(&fk);
+                let detail = if fk.name.trim().is_empty() {
+                    fk.columns.join(", ")
+                } else {
+                    fk.name.clone()
+                };
+                let label = t!(
+                    "grid.references.goto",
+                    table = target.as_str(),
+                    detail = detail.as_str()
+                )
+                .to_string();
+                let database_call = database.clone();
+                let row_maps_call = row_maps.clone();
+                items.push(PopupMenuItem::new(label).on_click(cx.listener(
+                    move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        this.navigate_foreign_key(
+                            connection_index,
+                            database_call.clone(),
+                            fk.clone(),
+                            row_maps_call.clone(),
+                            cx,
+                        );
+                        cx.notify();
+                    },
+                )));
+            }
+        } else {
+            match physical_state {
+                Some(Loadable::Loaded(_)) => {
+                    items.push(
+                        PopupMenuItem::new(t!("grid.references.no_foreign_keys").to_string())
+                            .disabled(true),
+                    );
                 }
-                for fk in ordered {
-                    let target = reference_target_table(&fk);
-                    let detail = if fk.name.trim().is_empty() {
-                        fk.columns.join(", ")
-                    } else {
-                        fk.name.clone()
-                    };
-                    let label = t!(
-                        "grid.references.goto",
-                        table = target.as_str(),
-                        detail = detail.as_str()
-                    )
-                    .to_string();
-                    let database_call = database.clone();
-                    let row_maps_call = row_maps.clone();
-                    items.push(PopupMenuItem::new(label).on_click(cx.listener(
-                        move |this, _event, _window, cx| {
-                            this.context_menu = None;
-                            this.navigate_foreign_key(
-                                connection_index,
-                                database_call.clone(),
-                                fk.clone(),
-                                row_maps_call.clone(),
-                                cx,
-                            );
-                            cx.notify();
-                        },
-                    )));
+                Some(Loadable::Failed(_)) => {
+                    items.push(
+                        PopupMenuItem::new(t!("grid.references.foreign_keys_failed").to_string())
+                            .disabled(true),
+                    );
                 }
-            }
-            Some(Loadable::Loaded(_)) => {
-                items.push(
-                    PopupMenuItem::new(t!("grid.references.no_foreign_keys").to_string())
-                        .disabled(true),
-                );
-            }
-            Some(Loadable::Failed(_)) => {
-                items.push(
-                    PopupMenuItem::new(t!("grid.references.foreign_keys_failed").to_string())
-                        .disabled(true),
-                );
-            }
-            _ => {
-                items.push(
-                    PopupMenuItem::new(t!("grid.references.loading_foreign_keys").to_string())
-                        .disabled(true),
-                );
+                _ => {
+                    items.push(
+                        PopupMenuItem::new(t!("grid.references.loading_foreign_keys").to_string())
+                            .disabled(true),
+                    );
+                }
             }
         }
         items.push(PopupMenuItem::separator());

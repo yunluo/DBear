@@ -595,7 +595,9 @@ impl AppView {
                         self.render_props_privileges_page(grid_id, properties, cx)
                     }
                     GridPropsPage::Ddl => self.render_grid_ddl_page(grid_id, cx),
-                    GridPropsPage::Virtual => self.render_props_virtual_page(properties),
+                    GridPropsPage::Virtual => {
+                        self.render_props_virtual_page(grid_id, properties, cx)
+                    }
                 };
                 div()
                     .flex()
@@ -1441,24 +1443,213 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The 虚拟 page. Virtual structures are client-side and this build does not define them yet;
-    /// the page mirrors DBeaver's four empty grids instead of pretending to edit them.
-    fn render_props_virtual_page(&self, _properties: &dbear_core::TableProperties) -> AnyElement {
+    /// The 虚拟 page (DBeaver's Virtual Structure page): client-side virtual unique keys and
+    /// virtual foreign keys remembered per table, plus the incoming virtual references derived from
+    /// other tables' virtual foreign keys. Virtual expression columns are not implemented.
+    fn render_props_virtual_page(
+        &self,
+        grid_id: u64,
+        _properties: &dbear_core::TableProperties,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
-        let grid = |title_key: &str, columns: &[(&str, f32)]| {
-            let mut section = div().flex().flex_col().gap_1().flex_1().min_w(px(0.0));
-            section = section.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!(title_key).to_string()),
-            );
-            let labels = columns
+        let (structure, incoming) = {
+            let Some(grid) = self
+                .grids
+                .iter()
+                .find(|grid| grid.read(cx).state.id == grid_id)
+            else {
+                return div().into_any_element();
+            };
+            let grid = grid.read(cx);
+            let key = grid_virtual::virtual_structure_key_for_state(&grid.state);
+            let structure = key
+                .as_ref()
+                .and_then(|key| self.grid_virtual_structures.get(key).cloned())
+                .unwrap_or_default();
+            let mut incoming: Vec<(String, dbear_config::VirtualForeignKey)> = Vec::new();
+            if let Some(key) = key.as_ref()
+                && let Some((prefix, _)) = key.rsplit_once('\u{1f}')
+            {
+                for (other_key, other) in &self.grid_virtual_structures {
+                    if other_key == key {
+                        continue;
+                    }
+                    let Some((other_prefix, other_table)) = other_key.rsplit_once('\u{1f}') else {
+                        continue;
+                    };
+                    if other_prefix != prefix {
+                        continue;
+                    }
+                    for vfk in &other.foreign_keys {
+                        let Some(def) = grid_virtual::virtual_foreign_key_def(vfk) else {
+                            continue;
+                        };
+                        if grid_references::fk_references_table(&def, &grid.state.table) {
+                            incoming.push((other_table.to_string(), vfk.clone()));
+                        }
+                    }
+                }
+            }
+            (structure, incoming)
+        };
+        let labels = |columns: &[(&str, f32)]| {
+            columns
                 .iter()
                 .map(|(key, width)| (t!(*key).to_string(), *width))
-                .collect::<Vec<_>>();
-            section.child(Self::props_grid(theme, &labels, Vec::new()))
+                .collect::<Vec<_>>()
         };
+        let section_header = |title_key: &str, action: Option<AnyElement>| {
+            let mut header = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!(title_key).to_string()),
+                )
+                .child(div().flex_1());
+            if let Some(action) = action {
+                header = header.child(action);
+            }
+            header
+        };
+
+        let columns_section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(section_header("grid.props.virtual_columns", None))
+            .child(Self::props_grid(
+                theme,
+                &labels(&[
+                    ("grid.props.col_name", 90.0),
+                    ("grid.props.col_type", 80.0),
+                    ("grid.props.col_expression", 0.0),
+                ]),
+                Vec::new(),
+            ));
+        let key_rows = structure
+            .unique_keys
+            .iter()
+            .map(|key| {
+                (
+                    "icons/dbeaver/key.svg",
+                    vec![key.name.clone(), key.columns.join(", ")],
+                )
+            })
+            .collect::<Vec<_>>();
+        let keys_section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(section_header(
+                "grid.props.virtual_unique_keys",
+                Some(
+                    ui::plain_button(
+                        "props-virtual-keys",
+                        t!("grid.virtual.edit_keys").to_string(),
+                        true,
+                        theme,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.start_virtual_keys_dialog(grid_id, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+            ))
+            .child(Self::props_grid(
+                theme,
+                &labels(&[
+                    ("grid.props.col_key_name", 90.0),
+                    ("grid.props.col_columns", 0.0),
+                ]),
+                key_rows,
+            ));
+        let fk_rows = structure
+            .foreign_keys
+            .iter()
+            .map(|fk| {
+                (
+                    "icons/dbeaver/foreign_key.svg",
+                    vec![
+                        fk.name.clone(),
+                        fk.referenced_table.clone(),
+                        fk.columns.join(", "),
+                        fk.referenced_columns.join(", "),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        let fks_section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(section_header(
+                "grid.props.virtual_foreign_keys",
+                Some(
+                    ui::plain_button(
+                        "props-virtual-fks",
+                        t!("grid.virtual.edit_fks").to_string(),
+                        true,
+                        theme,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.start_virtual_fk_dialog(grid_id, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+            ))
+            .child(Self::props_grid(
+                theme,
+                &labels(&[
+                    ("grid.props.col_name", 64.0),
+                    ("grid.props.col_target_table", 92.0),
+                    ("grid.props.col_columns", 86.0),
+                    ("grid.props.col_referenced", 0.0),
+                ]),
+                fk_rows,
+            ));
+        let reference_rows = incoming
+            .iter()
+            .map(|(table, fk)| {
+                (
+                    "icons/dbeaver/foreign_key.svg",
+                    vec![
+                        table.clone(),
+                        fk.columns.join(", "),
+                        fk.referenced_columns.join(", "),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        let references_section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(section_header("grid.props.virtual_references", None))
+            .child(Self::props_grid(
+                theme,
+                &labels(&[
+                    ("grid.props.col_source_table", 96.0),
+                    ("grid.props.col_columns", 86.0),
+                    ("grid.props.col_referenced", 0.0),
+                ]),
+                reference_rows,
+            ));
         div()
             .id("props-virtual")
             .flex()
@@ -1474,43 +1665,16 @@ impl AppView {
                     .flex()
                     .flex_row()
                     .gap_2()
-                    .child(grid(
-                        "grid.props.virtual_columns",
-                        &[
-                            ("grid.props.col_name", 180.0),
-                            ("grid.props.col_type", 120.0),
-                            ("grid.props.col_expression", 0.0),
-                        ],
-                    ))
-                    .child(grid(
-                        "grid.props.virtual_unique_keys",
-                        &[
-                            ("grid.props.col_key_name", 160.0),
-                            ("grid.props.col_columns", 0.0),
-                        ],
-                    )),
+                    .child(columns_section)
+                    .child(keys_section),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .gap_2()
-                    .child(grid(
-                        "grid.props.virtual_foreign_keys",
-                        &[
-                            ("grid.props.col_target_table", 160.0),
-                            ("grid.props.col_columns", 120.0),
-                            ("grid.props.col_target_source", 0.0),
-                        ],
-                    ))
-                    .child(grid(
-                        "grid.props.virtual_references",
-                        &[
-                            ("grid.props.col_source_table", 160.0),
-                            ("grid.props.col_columns", 120.0),
-                            ("grid.props.col_source_source", 0.0),
-                        ],
-                    )),
+                    .child(fks_section)
+                    .child(references_section),
             )
             .child(
                 div()

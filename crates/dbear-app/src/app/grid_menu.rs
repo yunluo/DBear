@@ -399,7 +399,7 @@ impl GridView {
         let target = display_table_path(self.state.dialect, &database, &table);
         let columns: Vec<usize> = (0..self.state.visible_columns).collect();
         let key_columns = self.key_columns();
-        let has_primary_key = self.state.columns.iter().any(|column| column.primary_key);
+        let has_primary_key = self.has_effective_key();
         let dialect = self.state.dialect;
         let (start_row, end_row) = selection.rows();
 

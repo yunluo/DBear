@@ -102,6 +102,7 @@ impl GridView {
             calc: grid_calc::CalcPanel::default(),
             record_view: None,
             foreign_keys: None,
+            virtual_structure: GridVirtualStructure::default(),
             cell_dragged: false,
             cell_editor: None,
             cell_editor_blur_subscription: None,
@@ -207,6 +208,10 @@ impl GridView {
                     combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
                 }
                 self.sync_calc_theme(theme, cx);
+            }
+            let virtual_structure = app.read(cx).virtual_structure_for_state(&self.state);
+            if virtual_structure != self.virtual_structure {
+                self.virtual_structure = virtual_structure;
             }
         }
         if self.cell_editor_focus_pending {
@@ -344,25 +349,22 @@ impl Render for GridView {
         let column_scroll = self.grid_column_scroll();
         let color_rules = Arc::new(self.prepared_color_rules(cx, &self.state.columns));
         // Display column -> the first foreign key that uses it, so FK cells can show the
-        // reference-navigation arrow (DBeaver's value hint).
-        let fk_column_indices: Arc<BTreeMap<usize, usize>> = Arc::new(match &self.foreign_keys {
-            Some(Loadable::Loaded(fks)) => {
-                let mut map = BTreeMap::new();
-                for (fk_index, fk) in fks.iter().enumerate() {
-                    for column in &fk.columns {
-                        if let Some(display_index) = self
-                            .state
-                            .columns
-                            .iter()
-                            .position(|info| info.name.eq_ignore_ascii_case(column))
-                        {
-                            map.entry(display_index).or_insert(fk_index);
-                        }
+        // reference-navigation arrow (DBeaver's value hint). Includes virtual foreign keys.
+        let fk_column_indices: Arc<BTreeMap<usize, usize>> = Arc::new({
+            let mut map = BTreeMap::new();
+            for (fk_index, fk) in self.all_foreign_keys().iter().enumerate() {
+                for column in &fk.columns {
+                    if let Some(display_index) = self
+                        .state
+                        .columns
+                        .iter()
+                        .position(|info| info.name.eq_ignore_ascii_case(column))
+                    {
+                        map.entry(display_index).or_insert(fk_index);
                     }
                 }
-                map
             }
-            _ => BTreeMap::new(),
+            map
         });
 
         let mut header = div()

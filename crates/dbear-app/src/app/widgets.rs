@@ -1835,6 +1835,12 @@ impl AppView {
                                 window,
                                 cx,
                             ));
+                            let for_virtual = grid.clone();
+                            items = items.child(self.grid_virtual_submenu_item(
+                                for_virtual,
+                                window,
+                                cx,
+                            ));
                         }
                     }
                     items = items
@@ -1928,6 +1934,8 @@ impl AppView {
                             window,
                             cx,
                         ));
+                        items =
+                            items.child(self.grid_virtual_submenu_item(grid.clone(), window, cx));
                     }
                     items = items.child(PopupMenuItem::separator());
                     // 冻结列 / 取消冻结 are one item: the frozen column itself offers 取消冻结,

@@ -58,6 +58,10 @@ impl AppView {
                 Some(DialogKind::GridColors)
             } else if self.references_dialog.is_some() {
                 Some(DialogKind::References)
+            } else if self.virtual_key_dialog.is_some() {
+                Some(DialogKind::VirtualKeys)
+            } else if self.virtual_fk_dialog.is_some() {
+                Some(DialogKind::VirtualForeignKey)
             } else if self.schema_dialog.is_some() {
                 Some(DialogKind::Schema)
             } else if self.create_table_dialog.is_some() {
@@ -106,6 +110,8 @@ impl AppView {
             Some(DialogKind::Optimize) => self.open_optimize_dialog(window, cx),
             Some(DialogKind::GridColors) => self.open_grid_color_dialog(window, cx),
             Some(DialogKind::References) => self.open_references_dialog(window, cx),
+            Some(DialogKind::VirtualKeys) => self.open_virtual_keys_dialog(window, cx),
+            Some(DialogKind::VirtualForeignKey) => self.open_virtual_fk_dialog(window, cx),
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),

@@ -8,7 +8,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use dbear_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout,
-    GridColorRule, GroupEntry, LanguageSetting, ThemeSetting,
+    GridColorRule, GridVirtualStructure, GroupEntry, LanguageSetting, ThemeSetting,
 };
 use dbear_core::{
     AccountKind, BackupObjectKind, CatalogKind, CatalogList, CellValue, CollectionDefinition,
@@ -65,6 +65,7 @@ use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
 use grid_colors::GridColorDialog;
 use grid_references::ReferencesDialog;
+use grid_virtual::{VirtualForeignKeyDialog, VirtualKeysDialog};
 use metadata_search::MetadataSearchDialog;
 use optimize::OptimizeDialog;
 use ui::{
@@ -2088,6 +2089,9 @@ struct GridView {
     record_view: Option<grid_record::RecordView>,
     /// The table's foreign keys, loaded in the background for 引用导航 (see `grid_references.rs`).
     foreign_keys: Option<Loadable<Vec<dbear_core::ForeignKeyDef>>>,
+    /// The table's client-side virtual structures (virtual unique keys/foreign keys), refreshed
+    /// from `AppView` each frame (see `grid_virtual.rs`).
+    virtual_structure: GridVirtualStructure,
     cell_dragged: bool,
 
     cell_editor: Option<CellEditor>,
@@ -2562,6 +2566,10 @@ enum DialogKind {
     GridColors,
     /// The 引用表 (incoming foreign keys) modal.
     References,
+    /// The 虚拟唯一键 modal.
+    VirtualKeys,
+    /// The 虚拟外键 modal.
+    VirtualForeignKey,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2983,6 +2991,9 @@ pub struct AppView {
     /// The 引用表 (incoming foreign keys) modal and its stale-load token.
     references_dialog: Option<ReferencesDialog>,
     next_references_token: u64,
+    /// The 虚拟唯一键 / 虚拟外键 modals.
+    virtual_key_dialog: Option<VirtualKeysDialog>,
+    virtual_fk_dialog: Option<VirtualForeignKeyDialog>,
     /// Generation counter for SQL 优化 scans and executions.
     next_optimize_token: u64,
     /// The save-query dialog's connection and database pickers.
@@ -3170,6 +3181,9 @@ pub struct AppView {
     /// The data-coloring rules (数据着色) per grid, keyed by connection/database/table (or by
     /// connection + SQL for an ad-hoc query result), persisted in settings.
     grid_color_rules: BTreeMap<String, Vec<GridColorRule>>,
+    /// The client-side virtual structures (虚拟唯一键/虚拟外键) per table, keyed by
+    /// connection/database/table.
+    grid_virtual_structures: BTreeMap<String, GridVirtualStructure>,
     /// The user's keymap overrides (command id -> keystrokes), edited on the Options window's
     /// 快捷键 page; see [`keymap`].
     shortcuts: BTreeMap<String, Vec<String>>,
@@ -3652,6 +3666,7 @@ mod grid_toolbar;
 mod grid_value;
 mod grid_value_filter;
 mod grid_view;
+mod grid_virtual;
 mod groups;
 mod history;
 mod import;
@@ -4169,6 +4184,8 @@ impl AppView {
             grid_color_dialog: None,
             references_dialog: None,
             next_references_token: 0,
+            virtual_key_dialog: None,
+            virtual_fk_dialog: None,
             next_optimize_token: 0,
             save_connection_combo: None,
             save_database_combo: None,
@@ -4275,6 +4292,7 @@ impl AppView {
             grid_show_types: settings.grid_show_types,
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
+            grid_virtual_structures: settings.grid_virtual_structures.clone(),
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
             restore_session: settings.restore_session,
@@ -5229,6 +5247,7 @@ impl AppView {
             table_remarks: self.table_remarks.clone(),
             grid_field_layouts: self.grid_field_layouts.clone(),
             grid_color_rules: self.grid_color_rules.clone(),
+            grid_virtual_structures: self.grid_virtual_structures.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
             sync_hide_same: self.sync.hide_same,
@@ -5943,6 +5962,12 @@ impl AppView {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
         if let Some(dialog) = self.grid_color_dialog.as_ref() {
+            dialog.update_theme(theme, cx);
+        }
+        if let Some(dialog) = self.virtual_key_dialog.as_ref() {
+            dialog.update_theme(theme, cx);
+        }
+        if let Some(dialog) = self.virtual_fk_dialog.as_ref() {
             dialog.update_theme(theme, cx);
         }
         for input in &self.param_bind_rows {
