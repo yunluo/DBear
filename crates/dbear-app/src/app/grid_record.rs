@@ -1211,6 +1211,86 @@ impl GridView {
         let column_order = Arc::new(self.state.column_order.clone());
         let inserts = self.inserts.clone();
         let new_row_hints = self.new_row_columns.clone();
+        let color_rules = Arc::new(self.prepared_color_rules(
+            cx,
+            &self.state.columns[..field_count.min(self.state.columns.len())],
+        ));
+        // Color rules are row-oriented in the grid but transposed here: resolve every selected
+        // record's field texts once so whole-row and per-field rules can be looked up per cell.
+        let record_rule_colors: Arc<Vec<grid_colors::RowRuleColors>> = Arc::new(
+            records
+                .iter()
+                .map(|&display_row| {
+                    let origin = row_origin(&inserts, rows.len(), display_row);
+                    let data_row = match origin {
+                        Some(GridRow::Data(data)) => Some(data),
+                        _ => None,
+                    };
+                    let insert = match origin {
+                        Some(GridRow::Insert(index)) => {
+                            inserts.get(index).map(|insert| &insert.values)
+                        }
+                        _ => None,
+                    };
+                    let mut texts = Vec::with_capacity(field_count);
+                    let mut nulls = Vec::with_capacity(field_count);
+                    for field in 0..field_count {
+                        let column = &columns[field];
+                        let source = column_order.get(field).copied().unwrap_or(field);
+                        let staged = insert.and_then(|values| values.get(&field));
+                        let edited = data_row.and_then(|data| edits.get(&(data, field)));
+                        let is_null = if insert.is_some() {
+                            !matches!(staged, Some(Some(_)))
+                        } else {
+                            match edited {
+                                Some(Some(_)) => false,
+                                Some(None) => true,
+                                None => rows
+                                    .get(data_row.unwrap_or(usize::MAX))
+                                    .and_then(|values| values.get(source))
+                                    .is_none_or(|cell| matches!(cell, CellValue::Null)),
+                            }
+                        };
+                        let display = if insert.is_some() {
+                            match staged {
+                                Some(Some(value)) => value.clone(),
+                                Some(None) => String::new(),
+                                None => new_row_hints
+                                    .as_ref()
+                                    .and_then(|hints| hints.get(&column.name))
+                                    .map(|column| column.hint.clone())
+                                    .unwrap_or_else(|| "(Null)".to_string()),
+                            }
+                        } else {
+                            match edited {
+                                Some(Some(value)) => value.clone(),
+                                Some(None) => String::new(),
+                                None => {
+                                    if is_null {
+                                        String::new()
+                                    } else {
+                                        data_row
+                                            .and_then(|data| {
+                                                rows.get(data).and_then(|values| values.get(source))
+                                            })
+                                            .map(|cell| cell.as_display())
+                                            .unwrap_or_default()
+                                    }
+                                }
+                            }
+                        };
+                        let display = if display.contains(['\r', '\n', '\t']) {
+                            single_line(&display)
+                        } else {
+                            display
+                        };
+                        texts.push(display);
+                        nulls.push(is_null);
+                    }
+                    color_rules.evaluate(&texts, &nulls)
+                })
+                .collect(),
+        );
         let record_columns = Arc::new(records);
         let selection = Arc::new(selection);
         let action_weak = self.self_weak.clone();
@@ -1342,12 +1422,25 @@ impl GridView {
                             } else {
                                 theme.editor_bg
                             };
+                            let record_rules = record_rule_colors.get(record);
+                            let field_rules = record_rules
+                                .and_then(|rules| rules.cells.get(field))
+                                .copied()
+                                .unwrap_or_default();
+                            let rule_background = field_rules
+                                .background
+                                .or_else(|| record_rules.and_then(|rules| rules.row.background));
+                            let rule_foreground = field_rules
+                                .foreground
+                                .or_else(|| record_rules.and_then(|rules| rules.row.foreground));
                             let cell_background = if editing_here || pressing_here {
                                 theme.input_bg
                             } else if selected {
                                 theme.grid_selection_bg
                             } else if edited.is_some() || staged.is_some() || insert.is_some() {
                                 theme.cell_edit_bg
+                            } else if !row_deleted && let Some(color) = rule_background {
+                                color
                             } else {
                                 base_background
                             };
@@ -1507,6 +1600,8 @@ impl GridView {
                                 cell_element = cell_element
                                     .text_color(rgb(theme.text_null))
                                     .font_weight(FontWeight::THIN);
+                            } else if let Some(color) = rule_foreground {
+                                cell_element = cell_element.text_color(rgb(color));
                             }
                             if editing_here {
                                 let next_weak = action_weak.clone();

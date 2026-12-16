@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 21;
+const SETTINGS_VERSION: u32 = 22;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -240,6 +240,111 @@ pub struct FieldLayout {
     pub hidden: Vec<String>,
 }
 
+/// The comparison operator of one grid data-coloring rule (DBeaver's Color Settings).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridColorOperator {
+    #[default]
+    Equals,
+    NotEquals,
+    Greater,
+    GreaterEquals,
+    Less,
+    LessEquals,
+    Like,
+    NotLike,
+    ILike,
+    Regex,
+}
+
+impl GridColorOperator {
+    pub const ALL: [GridColorOperator; 10] = [
+        GridColorOperator::Equals,
+        GridColorOperator::NotEquals,
+        GridColorOperator::Greater,
+        GridColorOperator::GreaterEquals,
+        GridColorOperator::Less,
+        GridColorOperator::LessEquals,
+        GridColorOperator::Like,
+        GridColorOperator::NotLike,
+        GridColorOperator::ILike,
+        GridColorOperator::Regex,
+    ];
+
+    /// The operator's SQL-ish symbol, shown in the dialog and the rule summary.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            GridColorOperator::Equals => "=",
+            GridColorOperator::NotEquals => "<>",
+            GridColorOperator::Greater => ">",
+            GridColorOperator::GreaterEquals => ">=",
+            GridColorOperator::Less => "<",
+            GridColorOperator::LessEquals => "<=",
+            GridColorOperator::Like => "LIKE",
+            GridColorOperator::NotLike => "NOT LIKE",
+            GridColorOperator::ILike => "ILIKE",
+            GridColorOperator::Regex => "REGEX",
+        }
+    }
+
+    /// The stable id stored in settings (matches `#[serde(rename_all = "snake_case")]`).
+    pub fn id(self) -> &'static str {
+        match self {
+            GridColorOperator::Equals => "equals",
+            GridColorOperator::NotEquals => "not_equals",
+            GridColorOperator::Greater => "greater",
+            GridColorOperator::GreaterEquals => "greater_equals",
+            GridColorOperator::Less => "less",
+            GridColorOperator::LessEquals => "less_equals",
+            GridColorOperator::Like => "like",
+            GridColorOperator::NotLike => "not_like",
+            GridColorOperator::ILike => "ilike",
+            GridColorOperator::Regex => "regex",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|operator| operator.id() == id)
+    }
+}
+
+/// One data-coloring rule for a table grid (DBeaver's "Customize colors").
+///
+/// The rule tests one column: ordinary rules compare the column's value against `value` with
+/// `operator`; range rules (`range = true`) map a numeric value inside `[value, value2]` onto a
+/// gradient between the start and end colors (the operator is not used then). By default a match
+/// colors the whole row; `single_column = true` colors only the matched column's cell. Colors are
+/// `#RRGGBB` strings, empty meaning "no override".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridColorRule {
+    /// The column the rule applies to (by name, so a field layout change cannot break it).
+    pub column: String,
+    #[serde(default)]
+    pub operator: GridColorOperator,
+    /// The comparison value (or the range start when `range` is true).
+    #[serde(default)]
+    pub value: String,
+    /// The range end when `range` is true.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value2: String,
+    /// Use the numeric range/gradient behaviour instead of the operator comparison.
+    #[serde(default)]
+    pub range: bool,
+    /// Color only this column's cell instead of the whole row.
+    #[serde(default)]
+    pub single_column: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub foreground: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub background: String,
+    /// The gradient's foreground end color (range rules only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub foreground2: String,
+    /// The gradient's background end color (range rules only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub background2: String,
+}
+
 /// One group in the connection tree. Groups nest: a group's `children` may hold both nested groups
 /// and connections (referenced by their `ConnectionProfile::id`). Group names are not required to be
 /// unique, so the numeric `id` is what identifies a group.
@@ -352,6 +457,10 @@ struct SettingsFile {
     /// `"<connection id>\u{1f}<database>\u{1f}<table>"` string.
     #[serde(default)]
     grid_field_layouts: BTreeMap<String, FieldLayout>,
+    /// The data-coloring rules (数据着色) per grid, keyed by connection/database/table (or by
+    /// connection + SQL for ad-hoc query results), persisted in settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    grid_color_rules: BTreeMap<String, Vec<GridColorRule>>,
     /// Whether the grid header shows each column's comment under its name.
     #[serde(default)]
     grid_show_comments: bool,
@@ -549,6 +658,9 @@ pub struct AppSettings {
     pub table_remarks: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
     /// The remembered field layout (字段筛选) per table grid, keyed by connection/database/table.
     pub grid_field_layouts: BTreeMap<String, FieldLayout>,
+    /// The data-coloring rules (数据着色) per grid, keyed by connection/database/table (or by
+    /// connection + SQL for ad-hoc query results).
+    pub grid_color_rules: BTreeMap<String, Vec<GridColorRule>>,
     /// Whether the grid header shows each column's comment under its name.
     pub grid_show_comments: bool,
     /// Whether the grid header shows each column's data type between its name and comment.
@@ -608,6 +720,7 @@ impl Default for AppSettings {
             connection_remarks: BTreeMap::new(),
             table_remarks: BTreeMap::new(),
             grid_field_layouts: BTreeMap::new(),
+            grid_color_rules: BTreeMap::new(),
             grid_show_comments: false,
             grid_show_types: false,
             sync_hide_same: true,
@@ -1076,6 +1189,7 @@ impl ConfigStore {
             connection_remarks: file.connection_remarks,
             table_remarks: file.table_remarks,
             grid_field_layouts: file.grid_field_layouts,
+            grid_color_rules: file.grid_color_rules,
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
             sync_hide_same: file.sync_hide_same,
@@ -1126,6 +1240,7 @@ impl ConfigStore {
             connection_remarks: settings.connection_remarks.clone(),
             table_remarks: settings.table_remarks.clone(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
+            grid_color_rules: settings.grid_color_rules.clone(),
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             sync_hide_same: settings.sync_hide_same,
@@ -1788,6 +1903,45 @@ mod tests {
                 .map(String::as_str),
             Some("客户主表")
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grid_color_rules_default_empty_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 21 }"#).expect("parse v21");
+        assert!(older.grid_color_rules.is_empty());
+
+        let root = temp_dir("grid-color-rules");
+        let store = ConfigStore::with_root(&root);
+        let mut settings = AppSettings::default();
+        store.save_settings(&settings).expect("save empty");
+        let empty_json = fs::read_to_string(store.settings_path()).expect("read empty");
+        assert!(!empty_json.contains("grid_color_rules"));
+
+        let rule = GridColorRule {
+            column: "score".to_string(),
+            operator: GridColorOperator::GreaterEquals,
+            value: "60".to_string(),
+            background: "#fff2b3".to_string(),
+            single_column: true,
+            ..Default::default()
+        };
+        settings
+            .grid_color_rules
+            .insert("conn\u{1f}db\u{1f}users".to_string(), vec![rule.clone()]);
+        store.save_settings(&settings).expect("save with rules");
+        let loaded = store.load_settings().expect("load with rules");
+        assert_eq!(
+            loaded.grid_color_rules.get("conn\u{1f}db\u{1f}users"),
+            Some(&vec![rule])
+        );
+        // A minimal rule JSON written by hand keeps its defaults.
+        let minimal: GridColorRule =
+            serde_json::from_str(r#"{ "column": "name" }"#).expect("parse minimal color rule");
+        assert_eq!(minimal.operator, GridColorOperator::Equals);
+        assert!(!minimal.range);
+        assert!(!minimal.single_column);
+        assert!(minimal.background.is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }

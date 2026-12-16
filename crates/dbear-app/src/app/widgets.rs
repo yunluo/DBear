@@ -1798,17 +1798,31 @@ impl AppView {
                         } else {
                             t!("grid.record_view").to_string()
                         };
-                        items = items.child(self.context_item(
-                            "grid-ctx-record-view",
-                            record_label,
-                            cx.listener(move |this, _event, window, cx| {
-                                this.context_menu = None;
-                                for_record.update(cx, |grid, cx| {
-                                    grid.toggle_record_view(window, cx);
-                                });
-                                cx.notify();
-                            }),
-                        ));
+                        items = items
+                            .child(self.context_item(
+                                "grid-ctx-record-view",
+                                record_label,
+                                cx.listener(move |this, _event, window, cx| {
+                                    this.context_menu = None;
+                                    for_record.update(cx, |grid, cx| {
+                                        grid.toggle_record_view(window, cx);
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.context_item(
+                                "grid-ctx-colors",
+                                t!("grid.colors.customize").to_string(),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.start_grid_colors_dialog(
+                                        grid_id,
+                                        cell.map(|(_, column)| column),
+                                        cx,
+                                    );
+                                    cx.notify();
+                                }),
+                            ));
                     }
                     items = items
                         .child(PopupMenuItem::separator())
@@ -1873,6 +1887,22 @@ impl AppView {
                         self.context_item_disabled(
                             "grid-head-filter",
                             t!("grid.filter").to_string(),
+                        )
+                    });
+                    items = items.child(if valid {
+                        self.context_item(
+                            "grid-head-colors",
+                            t!("grid.colors.customize").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.start_grid_colors_dialog(grid_id, Some(column), cx);
+                                cx.notify();
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "grid-head-colors",
+                            t!("grid.colors.customize").to_string(),
                         )
                     });
                     items = items.child(PopupMenuItem::separator());

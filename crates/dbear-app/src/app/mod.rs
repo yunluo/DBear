@@ -7,8 +7,8 @@ use std::time::Duration;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use dbear_config::{
-    AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
-    LanguageSetting, ThemeSetting,
+    AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout,
+    GridColorRule, GroupEntry, LanguageSetting, ThemeSetting,
 };
 use dbear_core::{
     AccountKind, BackupObjectKind, CatalogKind, CatalogList, CellValue, CollectionDefinition,
@@ -63,6 +63,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
+use grid_colors::GridColorDialog;
 use metadata_search::MetadataSearchDialog;
 use optimize::OptimizeDialog;
 use ui::{
@@ -2554,6 +2555,8 @@ enum DialogKind {
     SqlSafety,
     /// The 数据库优化 (PostgreSQL health check / maintenance) modal.
     Optimize,
+    /// The 自定义颜色 (data coloring rules) modal.
+    GridColors,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2968,6 +2971,8 @@ pub struct AppView {
     metadata_search_database_combo: Option<Entity<ComboBox>>,
     /// The 数据库优化 modal (PostgreSQL database health check and maintenance).
     optimize_dialog: Option<OptimizeDialog>,
+    /// The 自定义颜色 (data coloring rules) modal, open while editing one grid's rules.
+    grid_color_dialog: Option<GridColorDialog>,
     /// Generation counter for SQL 优化 scans and executions.
     next_optimize_token: u64,
     /// The save-query dialog's connection and database pickers.
@@ -3152,6 +3157,9 @@ pub struct AppView {
     /// The remembered field layout (字段筛选) per table grid, keyed by connection/database/table,
     /// persisted in settings.
     grid_field_layouts: BTreeMap<String, FieldLayout>,
+    /// The data-coloring rules (数据着色) per grid, keyed by connection/database/table (or by
+    /// connection + SQL for an ad-hoc query result), persisted in settings.
+    grid_color_rules: BTreeMap<String, Vec<GridColorRule>>,
     /// The user's keymap overrides (command id -> keystrokes), edited on the Options window's
     /// 快捷键 page; see [`keymap`].
     shortcuts: BTreeMap<String, Vec<String>>,
@@ -3619,6 +3627,7 @@ mod form;
 mod grid;
 mod grid_calc;
 mod grid_cell;
+mod grid_colors;
 mod grid_commit;
 mod grid_document;
 mod grid_fields;
@@ -4146,6 +4155,7 @@ impl AppView {
             metadata_search_connection_combo: None,
             metadata_search_database_combo: None,
             optimize_dialog: None,
+            grid_color_dialog: None,
             next_optimize_token: 0,
             save_connection_combo: None,
             save_database_combo: None,
@@ -4251,6 +4261,7 @@ impl AppView {
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             grid_field_layouts: settings.grid_field_layouts.clone(),
+            grid_color_rules: settings.grid_color_rules.clone(),
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
             restore_session: settings.restore_session,
@@ -5204,6 +5215,7 @@ impl AppView {
             connection_remarks: self.connection_remarks.clone(),
             table_remarks: self.table_remarks.clone(),
             grid_field_layouts: self.grid_field_layouts.clone(),
+            grid_color_rules: self.grid_color_rules.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
             sync_hide_same: self.sync.hide_same,
@@ -5916,6 +5928,9 @@ impl AppView {
         }
         if let Some(input) = self.conn_remark_input.as_ref() {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
+        if let Some(dialog) = self.grid_color_dialog.as_ref() {
+            dialog.update_theme(theme, cx);
         }
         for input in &self.param_bind_rows {
             input.update(cx, |input, cx| input.set_theme(theme, cx));

@@ -341,6 +341,7 @@ impl Render for GridView {
         // the whole table keeps the original single content strip.
         let frozen_split = self.frozen_split();
         let column_scroll = self.grid_column_scroll();
+        let color_rules = Arc::new(self.prepared_color_rules(cx, &self.state.columns));
 
         let mut header = div()
             .flex()
@@ -733,6 +734,71 @@ impl Render for GridView {
                         let current_row = selection
                             .as_ref()
                             .is_some_and(|selection| selection.active_cursor().0 == row_index);
+                        // Resolve every cell's displayed text once, so the row's color rules can
+                        // test any column before the cell loop renders them (staged edits, previews
+                        // and pending inserts participate, so the colors follow the live values).
+                        let mut display_texts: Vec<String> = Vec::with_capacity(column_count);
+                        let mut null_flags: Vec<bool> = Vec::with_capacity(column_count);
+                        for index in 0..column_count {
+                            let staged = insert.and_then(|row| row.get(&index));
+                            let edited = data_row.and_then(|data| edits.get(&(data, index)));
+                            let previewed = preview
+                                .as_ref()
+                                .filter(|(cells, _)| cells.contains(&(row_index, index)))
+                                .map(|(_, value)| value.as_str());
+                            let is_null = if insert.is_some() {
+                                !matches!(staged, Some(Some(_)))
+                            } else {
+                                let cell = data_row.and_then(|data| {
+                                    source_cell(&rows, &column_order, data, index)
+                                });
+                                match (edited, previewed) {
+                                    (Some(Some(_)), _) | (_, Some(_)) => false,
+                                    (Some(None), _) => true,
+                                    (None, None) => matches!(cell, Some(CellValue::Null)),
+                                }
+                            };
+                            let display = if insert.is_some() {
+                                match staged {
+                                    Some(Some(value)) => value.clone(),
+                                    Some(None) => String::new(),
+                                    None => column_names
+                                        .get(index)
+                                        .and_then(|name| {
+                                            new_row_hints.as_ref().and_then(|hints| hints.get(name))
+                                        })
+                                        .map(|column| column.hint.clone())
+                                        .unwrap_or_else(|| "(Null)".to_string()),
+                                }
+                            } else if let Some(value) = previewed {
+                                value.to_string()
+                            } else {
+                                match edited {
+                                    Some(Some(value)) => value.clone(),
+                                    Some(None) => String::new(),
+                                    None => {
+                                        if is_null {
+                                            String::new()
+                                        } else {
+                                            data_row
+                                                .and_then(|data| {
+                                                    source_cell(&rows, &column_order, data, index)
+                                                })
+                                                .map(|cell| cell.as_display())
+                                                .unwrap_or_default()
+                                        }
+                                    }
+                                }
+                            };
+                            let display = if display.contains(['\r', '\n', '\t']) {
+                                single_line(&display)
+                            } else {
+                                display
+                            };
+                            display_texts.push(display);
+                            null_flags.push(is_null);
+                        }
+                        let rule_colors = color_rules.evaluate(&display_texts, &null_flags);
                         let mut row_element = div()
                             .flex()
                             .flex_row()
@@ -871,6 +937,12 @@ impl Render for GridView {
                                 Some((row, col, _)) if (*row, *col) == (row_index, index)
                             );
                             let pressing_here = !dragged && pressed == Some((row_index, index));
+                            let cell_rule =
+                                rule_colors.cells.get(index).copied().unwrap_or_default();
+                            let rule_background =
+                                cell_rule.background.or(rule_colors.row.background);
+                            let rule_foreground =
+                                cell_rule.foreground.or(rule_colors.row.foreground);
                             let cell_background = if editing_here || pressing_here {
                                 theme.input_bg
                             } else if selected {
@@ -888,6 +960,10 @@ impl Render for GridView {
                             {
                                 // A new row is amber as a whole, typed into or not.
                                 theme.cell_edit_bg
+                            } else if !row_deleted && let Some(color) = rule_background {
+                                // A staged delete keeps its red row; otherwise a matching data
+                                // coloring rule paints the cell (or the whole row via row rules).
+                                color
                             } else {
                                 base_background
                             };
@@ -904,52 +980,10 @@ impl Render for GridView {
                                 }
                             };
 
-                            // A NULL is a blank cell (DBeaver's default); only a pending
-                            // insert's untouched column still shows what the server would store
-                            // (the default, `(Auto)`...), muted until something is typed.
-                            let display = if insert.is_some() {
-                                match staged {
-                                    Some(Some(value)) => value.clone(),
-                                    Some(None) => String::new(),
-                                    None => column_names
-                                        .get(index)
-                                        .and_then(|name| {
-                                            new_row_hints.as_ref().and_then(|hints| hints.get(name))
-                                        })
-                                        .map(|column| column.hint.clone())
-                                        .unwrap_or_else(|| "(Null)".to_string()),
-                                }
-                            } else if let Some(value) = previewed {
-                                value
-                            } else {
-                                match edited {
-                                    Some(Some(value)) => value.clone(),
-                                    Some(None) => String::new(),
-                                    None => {
-                                        if is_null {
-                                            String::new()
-                                        } else {
-                                            data_row
-                                                .and_then(|data| {
-                                                    source_cell(&rows, &column_order, data, index)
-                                                })
-                                                .map(|cell| cell.as_display())
-                                                .unwrap_or_default()
-                                        }
-                                    }
-                                }
-                            };
-                            // A cell is exactly one row tall and truncates horizontally, so a value
-                            // that carries embedded line breaks (long PEM/base64 text, `TEXT`
-                            // columns) must be flattened first — otherwise its extra lines spill
-                            // over the rows below and the grid reads as garbled. The raw value is
-                            // kept for the editor and for copy/paste; only the display is collapsed.
-                            // Avoid the extra allocation when the value has no line break.
-                            let display = if display.contains(['\r', '\n', '\t']) {
-                                single_line(&display)
-                            } else {
-                                display
-                            };
+                            // The displayed text was resolved in the row's pre-pass (rules need
+                            // every column before rendering); only a pending insert's untouched
+                            // column still shows what the server would store, muted until typed.
+                            let display = display_texts.get(index).cloned().unwrap_or_default();
                             let align = column_aligns
                                 .get(index)
                                 .copied()
@@ -1068,6 +1102,8 @@ impl Render for GridView {
                                 cell_element = cell_element
                                     .text_color(rgb(theme.text_null))
                                     .font_weight(FontWeight::THIN);
+                            } else if let Some(color) = rule_foreground {
+                                cell_element = cell_element.text_color(rgb(color));
                             }
                             if editing_here {
                                 let next_weak = action_weak.clone();
