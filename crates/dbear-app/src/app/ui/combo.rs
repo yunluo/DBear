@@ -271,6 +271,18 @@ impl ComboBox {
         cx.notify();
     }
 
+    /// Drops the selection and any pick not yet adopted, returning the trigger to its placeholder.
+    /// Action menus (the grid's Calc add-function picker) use this after a pick is handled: the
+    /// pick is a command, not a value the trigger should keep showing.
+    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let had_picked = self.picked.take().is_some();
+        if !self.selected.is_empty() || had_picked {
+            self.selected.clear();
+            self.pending_selected = true;
+            cx.notify();
+        }
+    }
+
     /// Sets the multi-select values. The kit applies them on the next render.
     pub(crate) fn set_selected_values(&mut self, values: Vec<String>, cx: &mut Context<Self>) {
         if self.selected_values == values {

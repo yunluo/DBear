@@ -2089,6 +2089,21 @@ impl GridView {
                     .child(t!("grid.selection_sum", sum = sum).to_string()),
             );
         }
+        // The Calc panel toggle (DBeaver's bottom panel tab): lights up while the statistics
+        // panel under the rows is open. Available on table pages and query results alike.
+        bar = bar.child(self.grid_icon_button(
+            "grid-calc",
+            "icons/calc.svg",
+            if self.calc.is_open() {
+                theme.primary
+            } else {
+                muted
+            },
+            !self.state.all_columns.is_empty(),
+            t!("grid.calc.toggle_hint").to_string(),
+            None,
+            cx.listener(|this, _event, window, cx| this.toggle_calc_panel(window, cx)),
+        ));
         // A fetch on a grid without a toolbar (SQL results) spins here, next to its status.
         if (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar {
             bar = bar.child(self.render_loading_spinner());
@@ -2772,7 +2787,7 @@ pub(super) fn flatten_status_sql(sql: &str) -> String {
 
 /// One numeric value lifted out of a cell for the status bar's aggregate. Integers keep their
 /// exact value (a `BIGINT` column can exceed what `f64` represents), floats fall back to `f64`.
-enum NumericCell {
+pub(super) enum NumericCell {
     Int(i128),
     Float(f64),
 }
@@ -2780,7 +2795,7 @@ enum NumericCell {
 /// Running total of the selected numeric cells. Integers are summed exactly and only folded into
 /// `f64` at the end, so a column of `BIGINT`s stays exact as long as it holds no decimal.
 #[derive(Default)]
-struct NumericSum {
+pub(super) struct NumericSum {
     int: i128,
     float: f64,
     has_float: bool,
@@ -2788,7 +2803,7 @@ struct NumericSum {
 }
 
 impl NumericSum {
-    fn add(&mut self, value: Option<NumericCell>) {
+    pub(super) fn add(&mut self, value: Option<NumericCell>) {
         match value {
             Some(NumericCell::Int(value)) => {
                 self.int += value;
@@ -2805,7 +2820,7 @@ impl NumericSum {
 
     /// The formatted sum, or `None` when the selection held no numbers at all (text, `NULL` and
     /// binary cells only) — the status bar then shows just the selection text.
-    fn render(&self) -> Option<String> {
+    pub(super) fn render(&self) -> Option<String> {
         if self.count == 0 {
             return None;
         }
@@ -2815,12 +2830,22 @@ impl NumericSum {
             self.int.to_string()
         })
     }
+
+    /// The arithmetic mean of the numeric values added, or `None` when none were added.
+    pub(super) fn mean(&self) -> Option<String> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(format_numeric_sum(
+            (self.int as f64 + self.float) / self.count as f64,
+        ))
+    }
 }
 
 /// Read a staged cell string (a pending edit or a pending insert row) as a number. `"(Null)"`,
 /// blank text and non-numeric text all fail to parse, which is the "not a number" answer we
 /// want; non-finite spellings (`NaN`, `inf`) are rejected too so they cannot poison the sum.
-fn parse_numeric_text(text: &str) -> Option<NumericCell> {
+pub(super) fn parse_numeric_text(text: &str) -> Option<NumericCell> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -2836,7 +2861,7 @@ fn parse_numeric_text(text: &str) -> Option<NumericCell> {
 
 /// Render a summed `f64` for the status bar: no trailing `.0`, no float noise (`0.1 + 0.2`
 /// prints as `0.3`).
-fn format_numeric_sum(value: f64) -> String {
+pub(super) fn format_numeric_sum(value: f64) -> String {
     if !value.is_finite() {
         return value.to_string();
     }

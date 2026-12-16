@@ -288,6 +288,7 @@ gpui::actions!(
         GridInsertRow,
         GridDuplicateRow,
         GridEditValue,
+        GridCalcPanel,
         GridPageUp,
         GridPageDown,
         GridSelectPageUp,
@@ -2078,6 +2079,8 @@ struct GridView {
     fill_drag: Option<grid_fill::FillDrag>,
     /// F2's value editor panel, when open (see `grid_value.rs`).
     value_editor: Option<grid_value::ValueEditor>,
+    /// The Calc (计算) panel state for this grid (see `grid_calc.rs`).
+    calc: grid_calc::CalcPanel,
     cell_dragged: bool,
 
     cell_editor: Option<CellEditor>,
@@ -3611,6 +3614,7 @@ mod file_dialog;
 mod file_drop;
 mod form;
 mod grid;
+mod grid_calc;
 mod grid_cell;
 mod grid_commit;
 mod grid_document;

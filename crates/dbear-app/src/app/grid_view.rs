@@ -99,6 +99,7 @@ impl GridView {
             cell_press_reselect: false,
             fill_drag: None,
             value_editor: None,
+            calc: grid_calc::CalcPanel::default(),
             cell_dragged: false,
             cell_editor: None,
             cell_editor_blur_subscription: None,
@@ -203,6 +204,7 @@ impl GridView {
                 for combo in combos {
                     combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
                 }
+                self.sync_calc_theme(theme, cx);
             }
         }
         if self.cell_editor_focus_pending {
@@ -1544,6 +1546,9 @@ impl Render for GridView {
                 .on_action(cx.listener(|this, _: &GridEditValue, window, cx| {
                     this.open_value_editor(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridCalcPanel, window, cx| {
+                    this.toggle_calc_panel(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &GridPageUp, _window, cx| {
                     this.grid_jump(super::grid_input::GridJump::PageUp, false, cx)
                 }))
@@ -1696,8 +1701,12 @@ impl Render for GridView {
             root = root.child(self.render_record_limit_panel(cx));
         }
 
-        // F2's value editor sits under the rows, above the footer (as in Navicat).
+        // F2's value editor sits under the rows, above the footer (as in Navicat). The Calc panel
+        // shares that band; opening one closes the other.
         if let Some(panel) = self.render_value_editor(window, cx) {
+            root = root.child(panel);
+        }
+        if let Some(panel) = self.render_calc_panel(cx) {
             root = root.child(panel);
         }
 

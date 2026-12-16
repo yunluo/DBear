@@ -125,6 +125,7 @@ impl GridView {
         }
         let (value, column) = self.cell_value_and_column(row, col);
         let view = auto_view_for(&value);
+        self.close_calc_panel();
         self.state.selection = Some(CellSelection::new(row, col));
         self.value_editor = Some(ValueEditor {
             row,
@@ -226,7 +227,7 @@ impl GridView {
     }
 
     /// Save the value viewer's text tab into its cell (when the grid is editable) and close it.
-    fn save_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn save_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(value_editor) = self.value_editor.take() else {
             return;
         };
