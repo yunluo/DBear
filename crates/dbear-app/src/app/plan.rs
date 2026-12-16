@@ -267,7 +267,9 @@ pub(super) fn plan_rows(nodes: &[PlanNode]) -> Vec<Vec<CellValue>> {
 /// * `None`: the engine has no plan support (Redis, Access and ODBC gateways).
 pub(super) fn explain_statements(dialect: DriverDialect, statement: &str) -> Option<String> {
     match dialect {
-        DriverDialect::Postgres | DriverDialect::Mysql => Some(format!("EXPLAIN {statement}")),
+        DriverDialect::DuckDb | DriverDialect::Postgres | DriverDialect::Mysql => {
+            Some(format!("EXPLAIN {statement}"))
+        }
         DriverDialect::Sqlite => Some(format!("EXPLAIN QUERY PLAN {statement}")),
         DriverDialect::Oracle => Some(format!(
             "EXPLAIN PLAN FOR {statement};\nSELECT * FROM TABLE(DBMS_XPLAN.DISPLAY)"

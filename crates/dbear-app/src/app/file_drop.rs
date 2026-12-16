@@ -1,12 +1,12 @@
 //! Opening files by dragging them onto the window (or launching DBear with one as its argument).
 //!
 //! The drop frame itself is deliberately generic: it says only that the file will be opened, so a
-//! future format plugs into [`classify_dropped_file`] instead of needing its own overlay. SQLite is
-//! the format implemented today: a dropped database file becomes an ordinary connection named after
-//! the file, added to the tree and opened. A file that already has a connection is not added twice:
-//! its connection is selected and opened again. While a file is dragged over the window, a scrim
-//! shows where it will land; the overlay is one element with a short opacity animation, so the
-//! indicator costs nothing per mouse move.
+//! future format plugs into [`classify_dropped_file`] instead of needing its own overlay. SQLite
+//! and DuckDB files are opened today: a dropped database file becomes an ordinary connection named
+//! after the file, added to the tree and opened. A file that already has a connection is not added
+//! twice: its connection is selected and opened again. While a file is dragged over the window, a
+//! scrim shows where it will land; the overlay is one element with a short opacity animation, so
+//! the indicator costs nothing per mouse move.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,9 @@ use super::*;
 /// check below is authoritative.
 pub(super) const SQLITE_EXTENSIONS: &[&str] = &["db", "db3", "s3db", "sl3", "sqlite", "sqlite3"];
 
+/// Conventional DuckDB database file extensions.
+pub(super) const DUCKDB_EXTENSIONS: &[&str] = &["duckdb", "ddb"];
+
 /// The 16-byte header every SQLite database file starts with.
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
@@ -27,6 +30,7 @@ const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// formats: add a variant, classify it below, and handle it in [`AppView::open_dropped_file`].
 enum DroppedFile {
     SqliteDatabase(PathBuf),
+    DuckDbDatabase(PathBuf),
 }
 
 /// Whether `path` carries one of SQLite's conventional extensions. The header is authoritative for
@@ -46,10 +50,25 @@ fn has_sqlite_extension(path: &Path) -> bool {
 /// Decide what a dropped file is. Unrecognised formats return `None`; the drop handler then shows
 /// the generic "unsupported file type" message.
 fn classify_dropped_file(path: &Path) -> Option<DroppedFile> {
+    if has_duckdb_extension(path) {
+        return Some(DroppedFile::DuckDbDatabase(path.to_path_buf()));
+    }
     if is_sqlite_file(path) || has_sqlite_extension(path) {
         return Some(DroppedFile::SqliteDatabase(path.to_path_buf()));
     }
     None
+}
+
+/// Whether `path` carries a DuckDB file extension. DuckDB has no simple fixed header check here;
+/// the extension is the hint and the connection attempt reports a real error for a wrong file.
+fn has_duckdb_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            DUCKDB_EXTENSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
 }
 
 /// Whether `path` is a SQLite database file: either its header proves it, or it is an empty file
@@ -94,11 +113,11 @@ fn same_file(left: &str, right: &Path) -> bool {
 }
 
 impl AppView {
-    /// The index of an existing connection that already points at `path`.
-    fn sqlite_connection_index(&self, path: &Path) -> Option<usize> {
+    /// The index of an existing connection of `driver` that already points at `path`.
+    fn file_connection_index(&self, driver: &str, path: &Path) -> Option<usize> {
         let canonical = std::fs::canonicalize(path).ok();
         self.connections.iter().position(|node| {
-            if node.profile.driver.as_str() != "sqlite" {
+            if node.profile.driver.as_str() != driver {
                 return false;
             }
             let Some(database) = node.profile.database.as_deref() else {
@@ -116,7 +135,7 @@ impl AppView {
     }
 
     /// A connection name unique among the configured ones: the file stem, then `name (2)`.
-    fn unique_sqlite_name(&self, path: &Path) -> String {
+    fn unique_file_name(&self, path: &Path, fallback: &str) -> String {
         let base = path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -126,7 +145,7 @@ impl AppView {
                 path.file_name()
                     .map(|name| name.to_string_lossy().into_owned())
             })
-            .unwrap_or_else(|| "SQLite".to_string());
+            .unwrap_or_else(|| fallback.to_string());
         let used: std::collections::HashSet<&str> = self
             .connections
             .iter()
@@ -148,15 +167,24 @@ impl AppView {
     /// Open one classified dropped file. A new format adds its arm here and its classifier above.
     fn open_dropped_file(&mut self, file: DroppedFile, cx: &mut Context<'_, Self>) {
         match file {
-            DroppedFile::SqliteDatabase(path) => self.open_sqlite_file(path, cx),
+            DroppedFile::SqliteDatabase(path) => {
+                self.open_file_connection(path, "sqlite", "SQLite", cx)
+            }
+            DroppedFile::DuckDbDatabase(path) => {
+                self.open_file_connection(path, "duckdb", "DuckDB", cx)
+            }
         }
     }
 
-    /// Open a dropped (or command-line) SQLite file: reuse its connection when the file is already
-    /// configured, otherwise add and connect a new one named after the file. Command-line paths
-    /// have not been classified, so they are checked here; a dropped file already passed
+    /// Open a dropped (or command-line) database file: reuse its connection when the file is
+    /// already configured, otherwise add and connect a new one named after the file. Command-line
+    /// paths have not been classified, so they are checked here; a dropped file already passed
     /// [`classify_dropped_file`] and must not be rejected again by the header check.
     pub(crate) fn open_sqlite_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        if has_duckdb_extension(&path) {
+            self.open_file_connection(path, "duckdb", "DuckDB", cx);
+            return;
+        }
         if !is_sqlite_file(&path) {
             self.toast(
                 ToastKind::Error,
@@ -165,20 +193,26 @@ impl AppView {
             );
             return;
         }
-        self.open_sqlite_file(path, cx);
+        self.open_file_connection(path, "sqlite", "SQLite", cx);
     }
 
-    /// Open a file already known to be a SQLite database.
-    fn open_sqlite_file(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
-        if let Some(index) = self.sqlite_connection_index(&path) {
+    /// Open a database file with its driver: reuse an existing connection or add a new one.
+    fn open_file_connection(
+        &mut self,
+        path: PathBuf,
+        driver: &str,
+        fallback_name: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(index) = self.file_connection_index(driver, &path) {
             self.focus_sqlite_connection(index, cx);
             return;
         }
 
         let profile = ConnectionProfile {
             id: format!("conn-{}", crate::form::now_nanos()),
-            name: self.unique_sqlite_name(&path),
-            driver: DriverId::new("sqlite"),
+            name: self.unique_file_name(&path, fallback_name),
+            driver: DriverId::new(driver),
             host: String::new(),
             port: 0,
             username: String::new(),
@@ -221,7 +255,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// Show the first database of `index` (SQLite has exactly one, `main`), opening it when it is
+    /// Show the first database of `index` (file-based engines have exactly one), opening it when it is
     /// still closed and merely re-selecting it when a restored session already opened it.
     pub(super) fn open_first_database(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         if let Some(profile_id) = self
@@ -260,8 +294,8 @@ impl AppView {
         }
     }
 
-    /// Connect a freshly built SQLite profile, add it to the tree and open its database once the
-    /// connection is up.
+    /// Connect a freshly built file-based profile, add it to the tree and open its database once
+    /// the connection is up.
     fn connect_sqlite_profile(&mut self, profile: ConnectionProfile, cx: &mut Context<'_, Self>) {
         let Some(driver) = self.registry.get(&profile.driver) else {
             self.error_dialog = Some(t!("error.driver_missing").to_string());
@@ -481,6 +515,29 @@ mod tests {
         assert!(matches!(
             classify_dropped_file(&file),
             Some(DroppedFile::SqliteDatabase(path)) if path == file
+        ));
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, b"not a database").unwrap();
+        assert!(classify_dropped_file(&other).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn duckdb_files_are_classified_by_extension() {
+        let dir =
+            std::env::temp_dir().join(format!("dbear-duckdb-drop-{}", crate::form::now_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("warehouse.duckdb");
+        std::fs::write(&file, b"not parsed at drop time").unwrap();
+        assert!(matches!(
+            classify_dropped_file(&file),
+            Some(DroppedFile::DuckDbDatabase(path)) if path == file
+        ));
+        let short = dir.join("WAREHOUSE.DDB");
+        std::fs::write(&short, b"").unwrap();
+        assert!(matches!(
+            classify_dropped_file(&short),
+            Some(DroppedFile::DuckDbDatabase(_))
         ));
         let other = dir.join("notes.txt");
         std::fs::write(&other, b"not a database").unwrap();

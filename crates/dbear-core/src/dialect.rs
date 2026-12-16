@@ -15,6 +15,8 @@ pub enum DriverDialect {
     SqlServer,
     /// SQLite.
     Sqlite,
+    /// DuckDB.
+    DuckDb,
     /// PostgreSQL.
     Postgres,
     /// Oracle Database.
@@ -31,7 +33,10 @@ impl DriverDialect {
         match self {
             DriverDialect::Mysql | DriverDialect::Sqlite => ('`', '`'),
             DriverDialect::SqlServer => ('[', ']'),
-            DriverDialect::Postgres | DriverDialect::Oracle | DriverDialect::Generic => ('"', '"'),
+            DriverDialect::DuckDb
+            | DriverDialect::Postgres
+            | DriverDialect::Oracle
+            | DriverDialect::Generic => ('"', '"'),
         }
     }
 
@@ -138,7 +143,10 @@ impl DriverDialect {
             DriverDialect::SqlServer | DriverDialect::Oracle => {
                 format!("OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY")
             }
-            DriverDialect::Sqlite | DriverDialect::Postgres | DriverDialect::Generic => {
+            DriverDialect::DuckDb
+            | DriverDialect::Sqlite
+            | DriverDialect::Postgres
+            | DriverDialect::Generic => {
                 format!("LIMIT {limit} OFFSET {offset}")
             }
         }
@@ -152,12 +160,58 @@ impl DriverDialect {
             DriverDialect::Mysql => MYSQL_FUNCTIONS,
             DriverDialect::SqlServer => SQLSERVER_FUNCTIONS,
             DriverDialect::Sqlite => SQLITE_FUNCTIONS,
+            DriverDialect::DuckDb => DUCKDB_FUNCTIONS,
             DriverDialect::Postgres => POSTGRES_FUNCTIONS,
             DriverDialect::Oracle => ORACLE_FUNCTIONS,
             DriverDialect::Generic => &[],
         }
     }
 }
+
+/// Common DuckDB functions (a concise set of its scalar/aggregate/table functions).
+const DUCKDB_FUNCTIONS: &[&str] = &[
+    "ABS",
+    "ARRAY_LENGTH",
+    "AVG",
+    "CEIL",
+    "COALESCE",
+    "CONCAT",
+    "COUNT",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "DATE_DIFF",
+    "DATE_PART",
+    "DATE_TRUNC",
+    "EPOCH",
+    "FLOOR",
+    "GREATEST",
+    "LEAST",
+    "LENGTH",
+    "LIST_VALUE",
+    "LOWER",
+    "MAX",
+    "MD5",
+    "MIN",
+    "NOW",
+    "NULLIF",
+    "QUANTILE_CONT",
+    "RANGE",
+    "READ_CSV_AUTO",
+    "READ_JSON_AUTO",
+    "READ_PARQUET",
+    "REGEXP_MATCHES",
+    "REPLACE",
+    "ROUND",
+    "SHA256",
+    "STRING_AGG",
+    "STRFTIME",
+    "SUBSTRING",
+    "SUM",
+    "TRIM",
+    "UNNEST",
+    "UPPER",
+];
 
 /// Common MySQL/MariaDB functions.
 const MYSQL_FUNCTIONS: &[&str] = &[

@@ -258,6 +258,7 @@ fn builtin_registry() -> DriverRegistry {
         .with(Arc::new(dbear_mysql::MysqlDriver::new()))
         .with(Arc::new(dbear_mysql::MariaDbDriver::new()))
         .with(Arc::new(dbear_sqlite::SqliteDriver::new()))
+        .with(Arc::new(dbear_duckdb::DuckDbDriver::new()))
         .with(Arc::new(dbear_sqlserver::SqlServerDriver::new()))
         .with(Arc::new(dbear_postgresql::PostgresDriver::new()))
         .with(Arc::new(dbear_oracle::OracleDriver::new()))

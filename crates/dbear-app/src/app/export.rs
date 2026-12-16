@@ -1284,7 +1284,7 @@ impl AppView {
             .unwrap_or_default();
         // The `.sql` writer quotes identifiers per engine; the other formats are engine-agnostic.
         let sql_dialect = match dialect {
-            DriverDialect::Postgres => SqlDialect::Postgres,
+            DriverDialect::DuckDb | DriverDialect::Postgres => SqlDialect::Postgres,
             DriverDialect::Oracle => SqlDialect::Oracle,
             _ => SqlDialect::MySql,
         };

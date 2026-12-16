@@ -30,6 +30,16 @@ not a later refactor.
   no stored routines or events, so those trait methods return empty. The 常规 page has no credential
   field (`ConnectionFormSpec::file_credentials = false`); the 高级 page keeps the busy timeout
   (relabelled 连接超时), the read-only flag and the init SQL.
+- `crates/dbear-duckdb` — the file-based **DuckDB** driver, built on the official `duckdb` crate with
+  statically bundled DuckDB (v2.0.1, `json` + `parquet` extensions compiled in by `cc`, so the single
+  exe stays self-contained). One database is one `.duckdb` file; a missing path is created on connect
+  and the 高级 page offers read-only and init SQL. Schemas (`main` + user schemas, system schemas
+  hidden) are a tree level, and `list_tables` reports `schema.name` objects like PostgreSQL. The API is
+  synchronous, so every operation holds the connection's `Mutex`; paging, bound filters, grid edits,
+  transactions, query scripts (split by the driver), table designer DDL/alter, views, backup/restore
+  and metadata search are implemented. DuckDB rejects most column alterations and table renames while
+  explicit indexes depend on the table, so the driver's DDL wraps those in drop/recreate index
+  statements and `save_table_schema` runs the script in one transaction.
 - `vendor/sqlx-mysql` — the published `sqlx-mysql` 0.9.0 (the version sqlx 0.9 drives MySQL with),
   patched through `[patch.crates-io]`. The older fixes let MySQL before 5.5 log in; the current
   ones make it match **MariaDB Connector/C**, which Navicat uses, on MySQL-protocol middlewares:

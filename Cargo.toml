@@ -7,6 +7,7 @@ members = [
     "crates/dbear-import",
     "crates/dbear-mysql",
     "crates/dbear-sqlite",
+    "crates/dbear-duckdb",
     "crates/dbear-sqlserver",
     "crates/dbear-postgresql",
     "crates/dbear-oracle",
@@ -36,6 +37,7 @@ dbear-export = { path = "crates/dbear-export" }
 dbear-import = { path = "crates/dbear-import" }
 dbear-mysql = { path = "crates/dbear-mysql" }
 dbear-sqlite = { path = "crates/dbear-sqlite" }
+dbear-duckdb = { path = "crates/dbear-duckdb" }
 dbear-sqlserver = { path = "crates/dbear-sqlserver" }
 dbear-postgresql = { path = "crates/dbear-postgresql" }
 dbear-oracle = { path = "crates/dbear-oracle" }
@@ -46,6 +48,10 @@ dbear-access = { path = "crates/dbear-access" }
 dbear-config = { path = "crates/dbear-config" }
 
 async-trait = "0.1"
+# DuckDB embedded engine. `bundled` statically compiles the DuckDB library (v2.0.1) with the cc
+# crate (MSVC C++ build tools required); `json`/`parquet` link those extensions into the single exe.
+# Default features (vcpkg/pkg-config/download-lib) are off so no DLL is fetched or loaded.
+duckdb = { version = "1.20001.0", default-features = false, features = ["bundled", "json", "parquet"] }
 chrono = "0.4"
 # gpui-kit 0.11's calendar and time field take jiff civil types; the app bridges its own chrono
 # values to them at the picker boundary.

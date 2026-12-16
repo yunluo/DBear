@@ -22,7 +22,7 @@ use crate::session::TxSession;
 /// `BEGIN` on SQL Server would not even start a transaction.
 pub(super) fn begin_statement(dialect: DriverDialect) -> Option<&'static str> {
     match dialect {
-        DriverDialect::Postgres | DriverDialect::Sqlite => Some("BEGIN"),
+        DriverDialect::DuckDb | DriverDialect::Postgres | DriverDialect::Sqlite => Some("BEGIN"),
         DriverDialect::Mysql => Some("START TRANSACTION"),
         DriverDialect::Oracle => None,
         DriverDialect::SqlServer | DriverDialect::Generic => None,

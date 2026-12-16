@@ -472,6 +472,7 @@ fn make_form_input(
     value: String,
     masked: bool,
     field: FormField,
+    home: dbear_core::ConnectionHomePage,
     app: &WeakEntity<AppView>,
     cx: &mut Context<'_, AppView>,
 ) -> Entity<TextInput> {
@@ -484,7 +485,7 @@ fn make_form_input(
             value,
             TextInputOptions {
                 masked,
-                placeholder: form_field_placeholder(field).into(),
+                placeholder: form_field_placeholder(field, home).into(),
                 size: Some(gpui_kit::component::Size::Medium),
                 text_size: Some(13.0),
                 accepts: None,
@@ -509,10 +510,13 @@ fn make_form_input(
 }
 
 /// The placeholder of one connection-form field.
-fn form_field_placeholder(field: FormField) -> String {
+fn form_field_placeholder(field: FormField, home: dbear_core::ConnectionHomePage) -> String {
     match field {
         FormField::Name => t!("form.alias_placeholder").to_string(),
         FormField::Password => t!("form.password_placeholder").to_string(),
+        FormField::Database if home == dbear_core::ConnectionHomePage::File => {
+            t!("form.database_file_placeholder").to_string()
+        }
         FormField::Database => t!("form.database_placeholder").to_string(),
         FormField::Host
         | FormField::Port

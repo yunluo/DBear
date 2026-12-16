@@ -798,7 +798,6 @@ pub(crate) struct OptimizeExecutionReport {
 /// The modal dialog state kept on [`AppView`].
 pub(crate) struct OptimizeDialog {
     pub connection_index: usize,
-    pub database_index: usize,
     pub database: String,
     /// Generation id: async scan/execution results from an older dialog are ignored.
     pub token: u64,
@@ -822,10 +821,9 @@ pub(crate) struct OptimizeDialog {
 }
 
 impl OptimizeDialog {
-    fn new(connection_index: usize, database_index: usize, database: String, token: u64) -> Self {
+    fn new(connection_index: usize, database: String, token: u64) -> Self {
         Self {
             connection_index,
-            database_index,
             database,
             token,
             scanning: false,
@@ -872,12 +870,7 @@ impl AppView {
             return;
         }
         let token = self.next_optimize_token();
-        self.optimize_dialog = Some(OptimizeDialog::new(
-            connection_index,
-            database_index,
-            database,
-            token,
-        ));
+        self.optimize_dialog = Some(OptimizeDialog::new(connection_index, database, token));
         self.start_optimize_scan(cx);
         cx.notify();
     }

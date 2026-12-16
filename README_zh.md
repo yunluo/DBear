@@ -5,7 +5,7 @@
 > 用 Rust 打造的对齐 DBeaver 的数据库管理工具 —— 原生、轻量、零学习成本。
 
 DBear 是一款使用 **Rust + GPUI** 构建的 Windows（64 位，MSVC）数据库管理工具，支持
-PostgreSQL / Oracle / MySQL / SQL Server / SQLite / Redis / Access。它的界面布局和交互习惯对齐
+PostgreSQL / Oracle / MySQL / SQL Server / SQLite / DuckDB / Redis / Access。它的界面布局和交互习惯对齐
 DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作一致，迁移毫无成本。
 
 项目仓库、截图与性能报告：**<https://gitee.com/yunluo/dbear>**
@@ -59,6 +59,7 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 | MySQL                      | 5.1+                              | 已支持                            |
 | MariaDB                    | 10.0+                             | 已支持                            |
 | SQLite                     | SQLite 3.x                        | 已支持                            |
+| DuckDB                     | 2.x                               | 已支持（嵌入式文件库，内置 v2.0.1）|
 | SQL Server                 | 2016+                             | 已支持                            |
 | PostgreSQL                 | 9.3+                              | 已支持                            |
 | Oracle                     | 19c+                              | 已支持（已测试 19c / 21c / 26ai） |
@@ -72,8 +73,8 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 - **连接管理** —— 新建 / 编辑 / 删除、连接与密码提示、可拖拽的嵌套分组、按连接设置环境颜色
   （红 / 黄 / 绿）、TLS 与 SSH / SOCKS5 / HTTP 隧道，以及 DBear / Navicat / DBX 连接的
   导入和 DBear 连接导出。密码在磁盘上加密存储（XChaCha20-Poly1305），配置文件中不保存明文。
-- **数据库与模式** —— 枚举数据库，并在引擎支持时新建 / 编辑 / 删除；SQL Server、PostgreSQL
-  和 Oracle 在连接树中以模式分层展示。
+- **数据库与模式** —— 枚举数据库，并在引擎支持时新建 / 编辑 / 删除；SQL Server、PostgreSQL、
+  Oracle 和 DuckDB 在连接树中以模式分层展示。
 - **表与视图** —— 可搜索的对象列表，列可排序、可拖拽调整宽度；分页数据网格支持就地编辑、
   Excel 式多区域选择、复制 / 粘贴、排序、树形筛选器、字段布局（隐藏 / 重排）、选中单元格求和，
   以及对表执行删除 / 清空 / 截断 / 重命名。
@@ -131,6 +132,7 @@ cargo run -p dbear-app
 - `crates/dbear-core` —— 与引擎无关的领域层：驱动 / 连接 trait 与模型。
 - `crates/dbear-mysql` —— MySQL 与 MariaDB 驱动。
 - `crates/dbear-sqlite` —— SQLite 驱动。
+- `crates/dbear-duckdb` —— DuckDB 驱动（嵌入式文件库，内置引擎及 JSON/Parquet 扩展）。
 - `crates/dbear-sqlserver` —— SQL Server 驱动。
 - `crates/dbear-postgresql` —— PostgreSQL 驱动。
 - `crates/dbear-oracle` —— Oracle 驱动（Oracle 官方纯 Rust `oracledb` thin 驱动，无需 Instant Client）。
