@@ -620,10 +620,10 @@ impl AppView {
             let Some(key) = color_rules_key(&grid.state) else {
                 return;
             };
-            let title = if !grid.state.table.is_empty() {
-                grid.state.table.clone()
-            } else {
+            let title = if grid.state.sql.is_some() || grid.state.table.is_empty() {
                 t!("grid.colors.query_result").to_string()
+            } else {
+                grid.state.table.clone()
             };
             let columns: Vec<String> = grid
                 .state

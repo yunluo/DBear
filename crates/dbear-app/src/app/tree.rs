@@ -2521,7 +2521,19 @@ impl AppView {
             let has_filters = !filters.is_empty();
             self.activate_grid(Some(index), cx);
             if has_filters && let Some(grid) = existing {
-                grid.update(cx, |grid, cx| grid.apply_reference_filter(filters, cx));
+                let pending = grid.read(cx).has_pending_edits();
+                if pending {
+                    // We are inside an `AppView` update here, so queue the discard confirmation
+                    // directly instead of letting the grid update `AppView` back (a re-entrant
+                    // entity update would panic).
+                    self.unsaved_confirm = Some(PendingAction::GridDiscard {
+                        grid_id: grid.read(cx).state.id,
+                        nav: GridNav::SetFilters(filters),
+                    });
+                    cx.notify();
+                } else {
+                    grid.update(cx, |grid, cx| grid.apply_reference_filter_now(filters, cx));
+                }
                 if let Some(grid_id) = grid_id {
                     self.set_grid_sub_tab(grid_id, GridSubTab::Data, cx);
                 }

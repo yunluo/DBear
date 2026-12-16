@@ -1641,11 +1641,15 @@ impl AppView {
                         documents,
                         record_mode,
                         referenceable,
+                        virtualizable,
                     ) = {
                         let g = grid.read(cx);
                         let cell_is_data = cell.is_some_and(|(row, _)| {
                             matches!(g.row_at(row), Some(GridRow::Data(_)))
                         });
+                        let referenceable = !g.state.table.is_empty()
+                            && !g.state.documents
+                            && g.state.key_status.is_none();
                         (
                             g.has_effective_selection(),
                             g.state.editable,
@@ -1657,9 +1661,12 @@ impl AppView {
                             g.state.sql.is_none() && g.state.key_status.is_none() && cell_is_data,
                             g.state.documents,
                             g.record_view.is_some(),
-                            !g.state.table.is_empty()
-                                && !g.state.documents
-                                && g.state.key_status.is_none(),
+                            referenceable,
+                            // Virtual structures key on a real table (connection id + table), so an
+                            // ad-hoc query result with an inferred table has nowhere to store them.
+                            referenceable
+                                && g.state.sql.is_none()
+                                && !g.state.connection_id.is_empty(),
                         )
                     };
                     let for_filter = grid.clone();
@@ -1835,6 +1842,8 @@ impl AppView {
                                 window,
                                 cx,
                             ));
+                        }
+                        if virtualizable {
                             let for_virtual = grid.clone();
                             items = items.child(self.grid_virtual_submenu_item(
                                 for_virtual,
@@ -1871,8 +1880,19 @@ impl AppView {
                     .find(|grid| grid.read(cx).state.id == grid_id)
                     .cloned();
                 if let Some(grid) = grid {
-                    let (valid, on_frozen_column, has_frozen, can_hide, can_filter, referenceable) = {
+                    let (
+                        valid,
+                        on_frozen_column,
+                        has_frozen,
+                        can_hide,
+                        can_filter,
+                        referenceable,
+                        virtualizable,
+                    ) = {
                         let g = grid.read(cx);
+                        let referenceable = !g.state.table.is_empty()
+                            && !g.state.documents
+                            && g.state.key_status.is_none();
                         (
                             column < g.state.visible_columns,
                             g.state
@@ -1882,9 +1902,10 @@ impl AppView {
                             !g.state.frozen_columns.is_empty(),
                             g.state.sql.is_none() && g.state.visible_columns > 1,
                             g.state.sql.is_none(),
-                            !g.state.table.is_empty()
-                                && !g.state.documents
-                                && g.state.key_status.is_none(),
+                            referenceable,
+                            referenceable
+                                && g.state.sql.is_none()
+                                && !g.state.connection_id.is_empty(),
                         )
                     };
                     let for_filter = grid.clone();
@@ -1934,6 +1955,8 @@ impl AppView {
                             window,
                             cx,
                         ));
+                    }
+                    if virtualizable {
                         items =
                             items.child(self.grid_virtual_submenu_item(grid.clone(), window, cx));
                     }

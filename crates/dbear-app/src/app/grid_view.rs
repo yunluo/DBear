@@ -1126,7 +1126,7 @@ impl Render for GridView {
                                 cell_element = cell_element
                                     .text_color(rgb(theme.text_null))
                                     .font_weight(FontWeight::THIN);
-                            } else if let Some(color) = rule_foreground {
+                            } else if !row_deleted && let Some(color) = rule_foreground {
                                 cell_element = cell_element.text_color(rgb(color));
                             }
                             if editing_here {

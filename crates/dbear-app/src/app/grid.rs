@@ -2463,27 +2463,27 @@ impl GridView {
         true
     }
 
-    /// Apply a reference-navigation filter to this grid (referenced/referencing rows), asking
-    /// first when pending edits would be discarded by the reload.
-    pub(super) fn apply_reference_filter(
+    /// Apply a reference-navigation filter to this grid (referenced/referencing rows). The
+    /// pending-edit confirmation is handled by the caller (`select_table_with_filters`) so this
+    /// never re-enters `AppView` while it is already being updated.
+    pub(super) fn apply_reference_filter_now(
         &mut self,
         filters: Vec<FilterNode>,
         cx: &mut Context<'_, Self>,
     ) {
-        if filters.is_empty() {
-            return;
-        }
-        if self.guard_pending(GridNav::SetFilters(filters.clone()), cx) {
-            return;
-        }
-        self.apply_reference_filter_now(filters, cx);
-    }
-
-    fn apply_reference_filter_now(&mut self, filters: Vec<FilterNode>, cx: &mut Context<'_, Self>) {
         self.state.filters = filters.clone();
         self.state.filter_draft = filters;
         self.state.filter_open = false;
         self.state.page_index = 0;
+        // The replaced filter tree may reuse the old node paths: drop the cached filter controls
+        // so reopening the panel builds them from the new conditions instead of showing stale
+        // operators/values from the previous filter.
+        self.filter_value_inputs.clear();
+        self.filter_operator_combos.clear();
+        self.filter_date_picker = None;
+        self.filter_field_dropdown = None;
+        self.filter_field_search.clear();
+        self.filter_field_focus_pending = false;
         self.sync_page_input(cx);
         self.load_page(cx);
     }

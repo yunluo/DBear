@@ -147,8 +147,11 @@ pub(super) fn build_reference_filters(
         let mut complete = true;
         for column in source_columns {
             match row_value(row, column) {
-                Some(value) => values.push(value.clone()),
-                None => {
+                // The filter engine treats an empty comparison value as an inactive condition,
+                // which would silently drop the WHERE clause (and show the whole table). Skip such
+                // rows instead; report NoKeyValues if no row has a usable key.
+                Some(value) if !value.is_empty() => values.push(value.clone()),
+                _ => {
                     complete = false;
                     break;
                 }
@@ -208,7 +211,12 @@ pub(super) fn row_value_map(
     let mut map = BTreeMap::new();
     for (display_index, column) in grid.state.columns.iter().enumerate() {
         let source = grid.state.source_col(display_index);
-        let value = row.get(source).and_then(CellValue::as_edit_value);
+        // A staged edit is the value the user currently sees in the cell; navigating with the
+        // fetched value would disagree with the cell the arrow belongs to.
+        let value = match grid.state.edits.get(&(data, display_index)) {
+            Some(edited) => edited.clone(),
+            None => row.get(source).and_then(CellValue::as_edit_value),
+        };
         map.insert(column.name.clone(), value);
     }
     Some(map)
@@ -1066,6 +1074,11 @@ mod tests {
         let only_null = vec![row(&[("user_id", None)])];
         assert_eq!(
             build_reference_filters(&only_null, &["user_id".to_string()], &["id".to_string()]),
+            Err(ReferenceFilterError::NoKeyValues)
+        );
+        let empty = vec![row(&[("user_id", Some(""))])];
+        assert_eq!(
+            build_reference_filters(&empty, &["user_id".to_string()], &["id".to_string()]),
             Err(ReferenceFilterError::NoKeyValues)
         );
         assert_eq!(
