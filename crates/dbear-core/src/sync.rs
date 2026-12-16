@@ -712,13 +712,17 @@ fn render_keys(keys: &[(String, Option<String>)], dialect: DriverDialect) -> Str
         return "1 = 0".to_string();
     }
     keys.iter()
-        .map(|(column, value)| match value {
-            None => format!("{} IS NULL", dialect.quote_identifier(column)),
-            Some(_) => format!(
-                "{} = {}",
-                dialect.quote_identifier(column),
-                render_literal(value, dialect)
-            ),
+        .map(|(column, value)| {
+            // Oracle's pseudo-column ROWID cannot be quoted; quoting it looks for a real column.
+            let name = if dialect == DriverDialect::Oracle && column.eq_ignore_ascii_case("ROWID") {
+                "ROWID".to_string()
+            } else {
+                dialect.quote_identifier(column)
+            };
+            match value {
+                None => format!("{name} IS NULL"),
+                Some(_) => format!("{name} = {}", render_literal(value, dialect)),
+            }
         })
         .collect::<Vec<_>>()
         .join(" AND ")
@@ -1110,6 +1114,17 @@ mod tests {
         assert_eq!(
             render_change_sql("public.users", &delete, DriverDialect::Postgres),
             "DELETE FROM \"public\".\"users\" WHERE \"id\" IS NULL;"
+        );
+        // Oracle's ROWID pseudo-column is never quoted in the generated WHERE.
+        let rowid_delete = RowChange {
+            kind: RowChangeKind::Delete,
+            keys: vec![("ROWID".to_string(), Some("AAAR3sAAEAAAACXAAA".to_string()))],
+            values: Vec::new(),
+            changes: Vec::new(),
+        };
+        assert_eq!(
+            render_change_sql("app.users", &rowid_delete, DriverDialect::Oracle),
+            "DELETE FROM \"app\".\"users\" WHERE ROWID = 'AAAR3sAAEAAAACXAAA';"
         );
     }
 }

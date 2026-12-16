@@ -1094,6 +1094,7 @@ impl RedisConnection {
             page: page.page,
             page_size,
             total_rows: total,
+            row_keys: Vec::new(),
         })
     }
 

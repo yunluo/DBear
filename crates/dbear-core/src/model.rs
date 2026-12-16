@@ -720,6 +720,11 @@ pub struct TablePage {
     pub page: u64,
     pub page_size: u64,
     pub total_rows: Option<u64>,
+    /// Driver-supplied row identities, parallel to `rows`. Used as the UPDATE/DELETE key columns
+    /// when the table declares no primary key (e.g. Oracle `ROWID`), so an edit matches exactly
+    /// one row without comparing every column. Empty when the driver has none.
+    #[serde(default)]
+    pub row_keys: Vec<Vec<(String, Option<String>)>>,
 }
 
 /// A single-row update: `SET` assignments plus the key columns used in the `WHERE` clause.

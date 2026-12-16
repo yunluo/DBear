@@ -398,12 +398,27 @@ impl GridView {
         };
         let target = display_table_path(self.state.dialect, &database, &table);
         let columns: Vec<usize> = (0..self.state.visible_columns).collect();
-        let key_columns = self.key_columns();
-        let has_primary_key = self.has_effective_key();
+        // With a driver-supplied row identity (Oracle ROWID) no visible column is part of the key,
+        // so UPDATE lists every column and the WHERE uses that identity instead.
+        let key_columns = if self.state.row_keys.is_empty() {
+            self.key_columns()
+        } else {
+            Vec::new()
+        };
+        let has_primary_key = self.has_effective_key() || !self.state.row_keys.is_empty();
         let dialect = self.state.dialect;
         let (start_row, end_row) = selection.rows();
 
         let row_keys = |row: usize| -> Vec<(String, Option<String>)> {
+            if let Some(GridRow::Data(data)) = self.row_at(row)
+                && self
+                    .state
+                    .row_keys
+                    .get(data)
+                    .is_some_and(|keys| !keys.is_empty())
+            {
+                return self.row_keys(data);
+            }
             key_columns
                 .iter()
                 .filter_map(|&col| {
@@ -445,7 +460,7 @@ impl GridView {
                                 .map(|(column, value)| {
                                     format!(
                                         "{} = {}",
-                                        dialect.quote_identifier(column),
+                                        key_identifier(column, dialect),
                                         render_literal(value, dialect)
                                     )
                                 })
@@ -632,6 +647,16 @@ impl GridView {
         value: &Option<String>,
         action: &mut EditAction,
     ) {
+        // A generated (virtual/computed) column can never be written, so a paste into it is
+        // dropped like a typed edit.
+        if self
+            .state
+            .columns
+            .get(col)
+            .is_some_and(|column| column.generated)
+        {
+            return;
+        }
         // An empty clipboard cell is "no value". A numeric/temporal column cannot store `''`
         // (MySQL rejects it with 1366), so pasting one must stage SQL NULL rather than an empty
         // string; text columns keep an explicit empty string.
@@ -677,6 +702,16 @@ fn sql_literal(value: &Option<String>) -> String {
     match value {
         None => "NULL".to_string(),
         Some(text) => format!("'{}'", text.replace('\'', "''")),
+    }
+}
+
+/// Quote a key column for the generated SQL. Oracle's pseudo-column `ROWID` (the row identity of a
+/// dependency-free table) must stay unquoted; a quoted `"ROWID"` is a real column and would fail.
+fn key_identifier(column: &str, dialect: DriverDialect) -> String {
+    if dialect == DriverDialect::Oracle && column.eq_ignore_ascii_case("ROWID") {
+        "ROWID".to_string()
+    } else {
+        dialect.quote_identifier(column)
     }
 }
 

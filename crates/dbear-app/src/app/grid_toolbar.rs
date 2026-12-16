@@ -1460,7 +1460,7 @@ impl GridView {
             _ => String::new(),
         };
         let temporal = enabled && is_temporal_type(&column_type);
-        let has_time = temporal_has_time(&column_type);
+        let has_time = temporal_has_time_for_dialect(&column_type, self.state.dialect);
         let picker_open = self
             .filter_date_picker
             .as_ref()

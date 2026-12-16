@@ -145,17 +145,20 @@ impl GridView {
         if set.is_empty() {
             return None;
         }
-        let keys = key_columns
-            .iter()
-            .filter_map(|&col| {
-                Some((
-                    self.state.columns.get(col)?.name.clone(),
-                    row_values
-                        .get(self.state.source_col(col))
-                        .and_then(|value| value.as_edit_value()),
-                ))
-            })
-            .collect();
+        let keys = match self.state.row_keys.get(row) {
+            Some(keys) if !keys.is_empty() => keys.clone(),
+            _ => key_columns
+                .iter()
+                .filter_map(|&col| {
+                    Some((
+                        self.state.columns.get(col)?.name.clone(),
+                        row_values
+                            .get(self.state.source_col(col))
+                            .and_then(|value| value.as_edit_value()),
+                    ))
+                })
+                .collect(),
+        };
         Some(RowUpdate { set, keys })
     }
 
@@ -221,9 +224,15 @@ impl GridView {
             .collect()
     }
 
-    /// One page row's identifying keys for an `UPDATE`/`DELETE`: the primary key, or every
-    /// column when the table has none. Empty when the row is out of range.
-    fn row_keys(&self, row: usize) -> Vec<(String, Option<String>)> {
+    /// One page row's identifying keys for an `UPDATE`/`DELETE`: the driver-supplied row identity
+    /// when the page carries one (e.g. Oracle `ROWID`), else the primary key, or every column when
+    /// the table has none. Empty when the row is out of range.
+    pub(super) fn row_keys(&self, row: usize) -> Vec<(String, Option<String>)> {
+        if let Some(keys) = self.state.row_keys.get(row)
+            && !keys.is_empty()
+        {
+            return keys.clone();
+        }
         let Some(values) = self.state.rows.get(row) else {
             return Vec::new();
         };

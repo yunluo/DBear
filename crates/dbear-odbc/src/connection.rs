@@ -1053,6 +1053,7 @@ impl Connection for OdbcConnection {
             page: page.page,
             page_size,
             total_rows,
+            row_keys: Vec::new(),
         })
     }
 

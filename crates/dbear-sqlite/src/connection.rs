@@ -438,6 +438,7 @@ impl Connection for SqliteConnection {
             page: page.page,
             page_size: page.page_size,
             total_rows,
+            row_keys: Vec::new(),
         })
     }
 

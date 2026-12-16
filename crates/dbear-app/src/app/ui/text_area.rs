@@ -27,6 +27,8 @@ pub(crate) struct TextAreaOptions {
     pub line_numbers: bool,
     pub placeholder: SharedString,
     pub text_size: f32,
+    /// Reject user edits while keeping selection and copy (generated columns).
+    pub readonly: bool,
 }
 
 impl Default for TextAreaOptions {
@@ -36,6 +38,7 @@ impl Default for TextAreaOptions {
             line_numbers: false,
             placeholder: SharedString::default(),
             text_size: 12.0,
+            readonly: false,
         }
     }
 }
@@ -46,6 +49,7 @@ pub(crate) struct TextArea {
     line_numbers: bool,
     placeholder: SharedString,
     text_size: f32,
+    readonly: bool,
     /// The text queued for the next render, where a `Window` is available.
     pending_text: Option<String>,
     pending_placeholder: Option<SharedString>,
@@ -79,6 +83,7 @@ impl TextArea {
             line_numbers: options.line_numbers,
             placeholder: options.placeholder,
             text_size: options.text_size,
+            readonly: options.readonly,
             pending_text: None,
             pending_placeholder: None,
             pending_line_numbers: None,
@@ -285,6 +290,7 @@ impl Render for TextArea {
                 Editor::new(&state)
                     .appearance(false)
                     .bordered(false)
+                    .readonly(self.readonly)
                     .text_size(px(self.text_size))
                     .flex_1()
                     .min_h(px(0.0)),

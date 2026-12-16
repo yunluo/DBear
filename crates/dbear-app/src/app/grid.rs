@@ -647,7 +647,8 @@ impl GridView {
                             &previous_widths,
                             manual,
                         );
-                        grid.state.install_page(page.columns, page.rows, widths);
+                        grid.state
+                            .install_page(page.columns, page.rows, widths, page.row_keys);
                         grid.open_requested_new_row(cx);
                         // The page is fetched with `skip_total`; a total that did arrive (an
                         // engine that counts inline) still wins over the background count.
@@ -886,8 +887,12 @@ impl GridView {
                         // every column in the statement's own order.
                         let widths =
                             compute_column_widths(&query_result.columns, &query_result.rows);
-                        grid.state
-                            .install_page(query_result.columns, query_result.rows, widths);
+                        grid.state.install_page(
+                            query_result.columns,
+                            query_result.rows,
+                            widths,
+                            Vec::new(),
+                        );
                         grid.open_requested_new_row(cx);
                         grid.state.total_rows = Some(total);
                         grid.state.page_index = 0;

@@ -69,9 +69,15 @@ struct FormField {
     json: bool,
     /// The field uses a multi-line editor (`json` or long/text-like values).
     multiline: bool,
+    /// The column is generated (virtual/computed) by the engine: the editor is read-only so the
+    /// value can still be read and copied, but an edit is never staged.
+    readonly: bool,
+    /// Whether the field's date/time picker should show the time row (Oracle DATE includes time).
+    temporal_has_time: bool,
 }
 
 impl FormField {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
         data_type: String,
@@ -79,6 +85,8 @@ impl FormField {
         value: String,
         original: String,
         null: bool,
+        readonly: bool,
+        temporal_has_time: bool,
     ) -> Self {
         let json = form_value_is_json(&data_type, &value);
         let multiline = form_value_is_multiline(&data_type, &value, json);
@@ -91,6 +99,8 @@ impl FormField {
             null,
             json,
             multiline,
+            readonly,
+            temporal_has_time,
         }
     }
 
@@ -124,6 +134,8 @@ fn form_field_at(state: &GridState, row: usize, col: usize) -> Option<FormField>
         value,
         original,
         null,
+        column.generated,
+        temporal_has_time_for_dialect(&column.data_type, state.dialect),
     ))
 }
 
@@ -143,8 +155,12 @@ fn adopt_form_row_fields(
     for (index, field) in fields.into_iter().enumerate() {
         let old = form.fields.get(index);
         let changed = old.is_none_or(|old| old.value != field.value || old.null != field.null);
-        let kind_changed =
-            old.is_none_or(|old| old.json != field.json || old.multiline != field.multiline);
+        let kind_changed = old.is_none_or(|old| {
+            old.json != field.json
+                || old.multiline != field.multiline
+                || old.readonly != field.readonly
+                || old.temporal_has_time != field.temporal_has_time
+        });
         // A rebuilt editor already shows the new value, so it needs no mirror write.
         value_changed.push(changed && !kind_changed);
         if kind_changed {
@@ -2843,6 +2859,7 @@ fn build_form_input(
                     line_numbers: field.pretty(),
                     placeholder: placeholder.clone(),
                     text_size: 12.0,
+                    readonly: field.readonly,
                 },
                 cx,
             )
@@ -2896,6 +2913,7 @@ fn build_form_input(
                 TextInputOptions {
                     text_size: Some(12.0),
                     placeholder: placeholder.clone(),
+                    readonly: field.readonly,
                     ..Default::default()
                 },
                 cx,
@@ -3369,7 +3387,7 @@ fn render_form_field(
     match input {
         Some(input) => {
             let temporal = is_temporal_type(&field.data_type);
-            let has_time = temporal_has_time(&field.data_type);
+            let has_time = field.temporal_has_time;
             let multiline = matches!(input, FormInput::Multi(_));
             let json = field.json;
             let editor_height = if multiline { height } else { FORM_INPUT_HEIGHT };
@@ -3406,7 +3424,7 @@ fn render_form_field(
                 .gap_1()
                 .w_full()
                 .child(editor);
-            if temporal {
+            if temporal && !field.readonly {
                 value_row = value_row.child(form_picker_toggle(
                     theme,
                     index,
@@ -3786,6 +3804,8 @@ mod tests {
             value.to_string(),
             value.to_string(),
             false,
+            false,
+            temporal_has_time(data_type),
         )
     }
 

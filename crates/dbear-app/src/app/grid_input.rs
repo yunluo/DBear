@@ -788,6 +788,14 @@ impl GridView {
             if col >= self.state.visible_columns {
                 continue;
             }
+            if self
+                .state
+                .columns
+                .get(col)
+                .is_some_and(|column| column.generated)
+            {
+                continue;
+            }
             let origin = row_origin(&self.inserts, data_rows, row);
             if let Some(GridRow::Insert(index)) = origin {
                 // Pending insert rows have no undo stack: clearing just stages an explicit NULL.
@@ -850,6 +858,14 @@ impl GridView {
     pub(super) fn toggle_bool_cell(&mut self, cell: (usize, usize), cx: &mut Context<'_, Self>) {
         let (row, col) = cell;
         if !self.state.editable || col >= self.state.visible_columns {
+            return;
+        }
+        if self
+            .state
+            .columns
+            .get(col)
+            .is_some_and(|column| column.generated)
+        {
             return;
         }
         let Some(GridRow::Data(data)) = self.row_at(row) else {
@@ -933,11 +949,22 @@ impl GridView {
         {
             return;
         }
+        // A generated (virtual/computed) column is computed by the engine and can never be
+        // written: opening its editor is read-only so the value can still be read and copied,
+        // but typing does nothing.
+        let generated = self
+            .state
+            .columns
+            .get(col)
+            .is_some_and(|column| column.generated);
+        if generated && initial.is_some() {
+            return;
+        }
         // A read-only grid has no edit mode, but its cells still have to be readable and
         // copyable: the explicit edit gesture (double-click / Enter) opens the value in a
         // read-only in-place field, where a substring can be selected and copied. Typing a
         // character keeps doing nothing there, exactly as before.
-        let readonly = !self.state.editable;
+        let readonly = !self.state.editable || generated;
         if readonly && initial.is_some() {
             return;
         }
@@ -1055,7 +1082,8 @@ impl GridView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let has_time = temporal_has_time(&self.state.columns[col].data_type);
+        let has_time =
+            temporal_has_time_for_dialect(&self.state.columns[col].data_type, self.state.dialect);
         let base = parse_datetime(value).unwrap_or_else(|| chrono::Local::now().naive_local());
         let date = NaiveDate::from_ymd_opt(base.year(), base.month(), base.day())
             .unwrap_or_else(|| chrono::Local::now().date_naive());
@@ -1224,9 +1252,15 @@ impl GridView {
             return;
         }
         let data_rows = self.state.rows.len();
+        let editable_cell = |col: usize| {
+            self.state
+                .columns
+                .get(col)
+                .is_some_and(|column| !column.generated)
+        };
         let mut action = Vec::new();
         for (row, col) in editor.cells {
-            if col >= self.state.visible_columns {
+            if col >= self.state.visible_columns || !editable_cell(col) {
                 continue;
             }
             match row_origin(&self.inserts, data_rows, row) {
@@ -1428,6 +1462,14 @@ impl GridView {
         cx: &mut Context<'_, Self>,
     ) {
         if !self.state.editable || row >= self.state.rows.len() || col >= self.state.visible_columns
+        {
+            return;
+        }
+        if self
+            .state
+            .columns
+            .get(col)
+            .is_some_and(|column| column.generated)
         {
             return;
         }

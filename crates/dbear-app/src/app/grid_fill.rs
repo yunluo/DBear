@@ -379,6 +379,16 @@ impl GridView {
         value: Option<String>,
         action: &mut EditAction,
     ) {
+        // A generated (virtual/computed) column can never be written, so a fill into it is
+        // dropped like a typed edit.
+        if self
+            .state
+            .columns
+            .get(col)
+            .is_some_and(|column| column.generated)
+        {
+            return;
+        }
         let data_type = self
             .state
             .columns

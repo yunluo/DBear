@@ -7087,6 +7087,14 @@ fn temporal_has_time(data_type: &str) -> bool {
     base.starts_with("datetime") || base.starts_with("timestamp") || base == "smalldatetime"
 }
 
+/// Like [`temporal_has_time`], but Oracle's `DATE` is a datetime (always carries a time of day),
+/// unlike the date-only `date` types of MySQL/PostgreSQL/SQLite/SQL Server/DuckDB. Without this
+/// the picker dropped the time part when editing or filtering an Oracle DATE cell.
+fn temporal_has_time_for_dialect(data_type: &str, dialect: DriverDialect) -> bool {
+    temporal_has_time(data_type)
+        || (dialect == DriverDialect::Oracle && temporal_base_type(data_type).starts_with("date"))
+}
+
 /// A data grid column's value alignment (DBeaver's rule): numbers, dates and times hug the
 /// right edge, booleans sit centered, everything else (text) hugs the left.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7158,6 +7166,13 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
     if value.is_empty() {
         return None;
     }
+    // The grid shows Oracle time-zone timestamps as `YYYY-MM-DD HH:MM:SS +00:00` and older
+    // values may still carry a trailing `Z`; parse both the plain and offset spellings.
+    let plain = value
+        .strip_suffix('Z')
+        .or_else(|| value.strip_suffix('z'))
+        .unwrap_or(value)
+        .trim_end();
     for format in [
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S%.f",
@@ -7166,11 +7181,22 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
         "%Y-%m-%d %H:%M",
         "%Y-%m-%dT%H:%M",
     ] {
-        if let Ok(parsed) = NaiveDateTime::parse_from_str(value, format) {
+        if let Ok(parsed) = NaiveDateTime::parse_from_str(plain, format) {
             return Some(parsed);
         }
     }
-    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+    for format in [
+        "%Y-%m-%d %H:%M:%S%.f %:z",
+        "%Y-%m-%d %H:%M:%S%.f%:z",
+        "%Y-%m-%d %H:%M:%S %:z",
+        "%Y-%m-%d %H:%M:%S%:z",
+        "%Y-%m-%dT%H:%M:%S%.f%:z",
+    ] {
+        if let Ok(parsed) = chrono::DateTime::parse_from_str(plain, format) {
+            return Some(parsed.naive_local());
+        }
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(plain, "%Y-%m-%d") {
         return date.and_hms_opt(0, 0, 0);
     }
     None
@@ -7312,6 +7338,16 @@ mod tests {
         assert!(temporal_has_time("smalldatetime"));
         assert!(!temporal_has_time("date"));
         assert!(!temporal_has_time("Date32"));
+        // Oracle DATE is a datetime (time of day included); other engines' date is date-only.
+        assert!(temporal_has_time_for_dialect("DATE", DriverDialect::Oracle));
+        assert!(!temporal_has_time_for_dialect(
+            "date",
+            DriverDialect::Postgres
+        ));
+        assert!(temporal_has_time_for_dialect(
+            "TIMESTAMP(6)",
+            DriverDialect::Oracle
+        ));
     }
 
     #[test]
@@ -7320,6 +7356,15 @@ mod tests {
             parse_datetime("2026-10-16 10:33:49.123"),
             NaiveDate::from_ymd_opt(2026, 10, 16)
                 .and_then(|date| date.and_hms_milli_opt(10, 33, 49, 123))
+        );
+        // Oracle time-zone values arrive as `… +00:00` or ISO `…Z` and must still drive the picker.
+        assert_eq!(
+            parse_datetime("2026-10-16 10:33:49 +00:00"),
+            NaiveDate::from_ymd_opt(2026, 10, 16).and_then(|date| date.and_hms_opt(10, 33, 49))
+        );
+        assert_eq!(
+            parse_datetime("2026-10-16T10:33:49Z"),
+            NaiveDate::from_ymd_opt(2026, 10, 16).and_then(|date| date.and_hms_opt(10, 33, 49))
         );
     }
 

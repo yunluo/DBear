@@ -1225,6 +1225,9 @@ pub struct GridState {
     /// the unfrozen order, so clearing this list restores every field to its original place.
     pub frozen_columns: Vec<String>,
     pub rows: Arc<Vec<Vec<CellValue>>>,
+    /// Driver-supplied row identities parallel to `rows` (e.g. Oracle `ROWID` for a table without
+    /// a primary key). Empty when the driver supplies none.
+    pub row_keys: Vec<Vec<(String, Option<String>)>>,
     pub column_widths: Vec<f32>,
     /// Set once the user drags a column edge. Keeps the widths for the rest of this grid's life
     /// so paging/refreshing does not snap them back to the auto-fitted values.
@@ -1690,11 +1693,13 @@ impl GridState {
 
     /// Install a freshly fetched page in the table's natural order and project the field layout on
     /// top of it. `widths` are the natural-order widths; they are re-ordered alongside the columns.
+    /// `row_keys` are driver-supplied row identities parallel to `rows` (may be empty).
     pub fn install_page(
         &mut self,
         columns: Vec<ColumnInfo>,
         rows: Vec<Vec<CellValue>>,
         widths: Vec<f32>,
+        row_keys: Vec<Vec<(String, Option<String>)>>,
     ) {
         self.all_columns = columns;
         self.column_order = (0..self.all_columns.len()).collect();
@@ -1702,6 +1707,7 @@ impl GridState {
         self.column_widths = widths;
         self.visible_columns = self.columns.len();
         self.rows = Arc::new(rows);
+        self.row_keys = row_keys;
         self.reproject_fields();
     }
 

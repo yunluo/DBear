@@ -702,6 +702,7 @@ impl Connection for PostgresConnection {
             page: page.page,
             page_size: page.page_size,
             total_rows,
+            row_keys: Vec::new(),
         })
     }
 

@@ -479,6 +479,7 @@ impl AppView {
                 visible_columns: column_count,
                 frozen_columns: Vec::new(),
                 rows: Arc::new(rows),
+                row_keys: Vec::new(),
                 column_widths,
                 manual_column_widths: false,
                 total_rows: Some(total),

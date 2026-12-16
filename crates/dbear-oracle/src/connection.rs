@@ -13,8 +13,9 @@ use dbear_core::{
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
 
 use crate::helpers::{
-    bind_expression, decode_cell, filter_clause, metadata_column, order_clause, prepare_statement,
-    qualify, quote_identifier, resolve_object, returns_result_set, split_statements,
+    bind_expression, decode_cell, filter_clause, metadata_column, normalize_temporal_bind,
+    order_clause, prepare_statement, qualify, quote_identifier, resolve_object, returns_result_set,
+    split_statements,
 };
 
 /// An Oracle connection. Oracle is a schema-first engine: one pooled connection can see every
@@ -269,18 +270,30 @@ fn key_clause(
 ) -> String {
     keys.iter()
         .map(|(column, value)| {
-            let name = quote_identifier(column);
+            // A table without a primary key is keyed by its pseudo-column `ROWID`: Oracle has no
+            // catalog column for it, so match the unquoted pseudo-column against the text bind
+            // (the same `ROWID = ?` DBeaver generates; implicit conversion also covers IOT UROWIDs).
+            let is_rowid = column.eq_ignore_ascii_case("ROWID")
+                && !columns
+                    .iter()
+                    .any(|candidate| candidate.name.eq_ignore_ascii_case(column));
             match value {
-                Some(value) => {
+                Some(value) if is_rowid => {
                     binds.push(value.clone());
+                    format!("ROWID = :{}", binds.len())
+                }
+                Some(value) => {
+                    let name = quote_identifier(column);
                     let data_type = columns
                         .iter()
                         .find(|candidate| candidate.name == *column)
                         .map(|candidate| candidate.data_type.as_str())
                         .unwrap_or("");
+                    binds.push(normalize_temporal_bind(value, data_type));
                     format!("{name} = {}", bind_expression(binds.len(), data_type))
                 }
-                None => format!("{name} IS NULL"),
+                None if is_rowid => "1 = 0".to_string(),
+                None => format!("{} IS NULL", quote_identifier(column)),
             }
         })
         .collect::<Vec<_>>()
@@ -686,33 +699,54 @@ impl Connection for OracleConnection {
         let columns_for_order = columns.clone();
         let explicit_order = order_clause(&page.order_by);
 
-        let rows = self
+        let (rows, row_keys) = self
             .with_conn(move |connection| {
+                let primary: Vec<String> = columns_for_order
+                    .iter()
+                    .filter(|column| column.primary_key)
+                    .map(|column| quote_identifier(&column.name))
+                    .collect();
+                // A table without a declared primary key is keyed by ROWID (when it has one), so
+                // UPDATE/DELETE match one row without comparing every column (LONG/CLOB columns
+                // cannot appear in a WHERE, and duplicate rows would all be updated). A table with
+                // its own column literally named ROWID keeps that column's meaning and is not
+                // treated as the pseudo-column.
+                let has_rowid_column = columns_for_order
+                    .iter()
+                    .any(|column| column.name.eq_ignore_ascii_case("ROWID"));
+                let use_rowid =
+                    primary.is_empty() && !has_rowid_column && has_rowid(connection, &qualified);
                 let order = if !explicit_order.is_empty() {
                     explicit_order.clone()
+                } else if !primary.is_empty() {
+                    format!(" ORDER BY {}", primary.join(", "))
+                } else if use_rowid {
+                    " ORDER BY ROWID".to_string()
                 } else {
-                    let primary: Vec<String> = columns_for_order
-                        .iter()
-                        .filter(|column| column.primary_key)
-                        .map(|column| quote_identifier(&column.name))
-                        .collect();
-                    if !primary.is_empty() {
-                        format!(" ORDER BY {}", primary.join(", "))
-                    } else if has_rowid(connection, &qualified) {
-                        " ORDER BY ROWID".to_string()
-                    } else {
-                        // Views and rowid-less objects: a positional order keeps `OFFSET/FETCH`
-                        // legal (the page is stable only within one query, which is documented).
-                        " ORDER BY 1".to_string()
-                    }
+                    // Views and rowid-less objects: a positional order keeps `OFFSET/FETCH`
+                    // legal (the page is stable only within one query, which is documented).
+                    " ORDER BY 1".to_string()
+                };
+                // An explicit select list (not `*`) keeps the returned columns and order in step
+                // with the catalog list above, even when the table has invisible columns.
+                let select_list = columns_for_order
+                    .iter()
+                    .map(|column| quote_identifier(&column.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let select_columns = if use_rowid {
+                    format!("{select_list}, ROWID")
+                } else {
+                    select_list
                 };
                 let sql = format!(
-                    "SELECT * FROM {qualified}{filter_sql}{order} \
+                    "SELECT {select_columns} FROM {qualified}{filter_sql}{order} \
                      OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
                 );
                 let refs = bind_refs(&page_binds);
                 let cursor = connection.query(&sql, &refs).map_err(map_query_error)?;
                 let mut rows = Vec::new();
+                let mut row_keys = Vec::new();
                 for row in cursor {
                     let row = row.map_err(map_query_error)?;
                     rows.push(
@@ -720,8 +754,14 @@ impl Connection for OracleConnection {
                             .map(|index| decode_cell(&row, index))
                             .collect(),
                     );
+                    if use_rowid {
+                        let rowid = decode_cell(&row, columns_for_order.len())
+                            .as_edit_value()
+                            .unwrap_or_default();
+                        row_keys.push(vec![("ROWID".to_string(), Some(rowid))]);
+                    }
                 }
-                Ok(rows)
+                Ok((rows, row_keys))
             })
             .await?;
 
@@ -731,6 +771,7 @@ impl Connection for OracleConnection {
             page: page.page,
             page_size,
             total_rows,
+            row_keys,
         })
     }
 
@@ -774,8 +815,8 @@ impl Connection for OracleConnection {
                         let name = quote_identifier(column);
                         match value {
                             Some(value) => {
-                                binds.push(value.clone());
                                 let data_type = column_type(&columns, column);
+                                binds.push(normalize_temporal_bind(value, data_type));
                                 format!("{name} = {}", bind_expression(binds.len(), data_type))
                             }
                             None => format!("{name} = NULL"),
@@ -784,6 +825,9 @@ impl Connection for OracleConnection {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let where_clause = key_clause(&update.keys, &columns, &mut binds);
+                if where_clause.is_empty() {
+                    return Err(Error::Query("update requires key columns".to_string()));
+                }
                 let sql = format!("UPDATE {qualified} SET {assignments} WHERE {where_clause}");
                 let refs = bind_refs(&binds);
                 connection.execute(&sql, &refs).map_err(map_query_error)?;
@@ -805,9 +849,24 @@ impl Connection for OracleConnection {
         self.with_conn(move |connection| {
             for row in &rows {
                 if row.values.is_empty() {
-                    connection
-                        .execute(&format!("INSERT INTO {qualified} DEFAULT VALUES"), &[])
-                        .map_err(map_query_error)?;
+                    // Oracle has no `DEFAULT VALUES`; `VALUES (DEFAULT, …)` covers every column
+                    // the table exposes (virtual columns are computed, so they are skipped).
+                    let writable: Vec<String> = columns
+                        .iter()
+                        .filter(|column| !column.generated)
+                        .map(|column| quote_identifier(&column.name))
+                        .collect();
+                    if writable.is_empty() {
+                        return Err(Error::Query(
+                            "insert requires at least one writable column".to_string(),
+                        ));
+                    }
+                    let placeholders = vec!["DEFAULT"; writable.len()].join(", ");
+                    let sql = format!(
+                        "INSERT INTO {qualified} ({}) VALUES ({placeholders})",
+                        writable.join(", ")
+                    );
+                    connection.execute(&sql, &[]).map_err(map_query_error)?;
                     continue;
                 }
                 let names = row
@@ -824,7 +883,7 @@ impl Connection for OracleConnection {
                         let data_type = column_type(&columns, column);
                         match value {
                             Some(value) => {
-                                binds.push(value.clone());
+                                binds.push(normalize_temporal_bind(value, data_type));
                                 bind_expression(binds.len(), data_type)
                             }
                             // An explicit NULL is emitted literally, so no value is bound for it.
@@ -863,6 +922,9 @@ impl Connection for OracleConnection {
                 }
                 let mut binds: Vec<String> = Vec::new();
                 let where_clause = key_clause(row_keys, &columns, &mut binds);
+                if where_clause.is_empty() {
+                    return Err(Error::Query("delete requires key columns".to_string()));
+                }
                 let sql = format!("DELETE FROM {qualified} WHERE {where_clause}");
                 let refs = bind_refs(&binds);
                 connection.execute(&sql, &refs).map_err(map_query_error)?;

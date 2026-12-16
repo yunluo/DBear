@@ -508,17 +508,130 @@ pub(crate) fn order_clause(order_by: &[dbear_core::SortColumn]) -> String {
 }
 
 /// A `:n` placeholder, wrapped in a conversion function when the target column is temporal so the
-/// text value does not depend on the session's `NLS_DATE_FORMAT`.
+/// text value does not depend on the session's `NLS_DATE_FORMAT`/`NLS_TIMESTAMP_FORMAT`.
+///
+/// The bound text is normalised by [`normalize_temporal_bind`] to exactly the shape these format
+/// models expect: DATE `YYYY-MM-DD HH24:MI:SS`, plain/LOCAL TIMESTAMP `YYYY-MM-DD
+/// HH24:MI:SS.FF9`, and `WITH TIME ZONE` `YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM`. Values the grid
+/// loaded unchanged (space-separated) and pasted ISO spellings (`T…Z`, `+08:00`) both round-trip
+/// through UPDATE/DELETE instead of failing with ORA-01861.
 pub(crate) fn bind_expression(index: usize, data_type: &str) -> String {
     let base = data_type.trim().to_ascii_uppercase();
     let placeholder = placeholder(index);
-    if base.starts_with("TIMESTAMP") {
-        format!("TO_TIMESTAMP({placeholder}, 'YYYY-MM-DD HH24:MI:SS.FF6')")
+    if base.starts_with("TIMESTAMP WITH TIME ZONE")
+        || base.starts_with("TIMESTAMP WITH LOCAL TIME ZONE")
+    {
+        format!("TO_TIMESTAMP_TZ({placeholder}, 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')")
+    } else if base.starts_with("TIMESTAMP") {
+        format!("TO_TIMESTAMP({placeholder}, 'YYYY-MM-DD HH24:MI:SS.FF9')")
     } else if base.starts_with("DATE") {
         format!("TO_DATE({placeholder}, 'YYYY-MM-DD HH24:MI:SS')")
     } else {
         placeholder
     }
+}
+
+/// Normalize a temporal edit/filter/key string into the exact shape [`bind_expression`]'s format
+/// model expects.
+///
+/// The driver displays values as `YYYY-MM-DD HH:MM:SS[.f…]` (time-zone columns carry a trailing
+/// ` +00:00`), while a user may also paste the ISO `YYYY-MM-DDTHH:MM:SSZ` spelling. Date-only and
+/// minute-precision input is completed (midnight / `:00`), the fraction is padded to nine digits
+/// for TIMESTAMP binds, and a time-zone offset is kept (defaulting to `+00:00`) for TZ columns.
+/// A string that is not a recognizable date/time is returned untouched so Oracle reports it.
+pub(crate) fn normalize_temporal_bind(value: &str, data_type: &str) -> String {
+    let base = data_type.trim().to_ascii_uppercase();
+    if !base.starts_with("DATE") && !base.starts_with("TIMESTAMP") {
+        return value.to_string();
+    }
+    let (body, offset) = split_temporal_offset(value);
+    let mut pieces = body.splitn(2, [' ', 'T', 't']);
+    let date = pieces.next().unwrap_or("");
+    if !is_iso_date(date) {
+        return value.to_string();
+    }
+    let time = pieces.next().unwrap_or("").trim();
+    let Some((hour, minute, second, fraction)) = parse_time_of_day(time) else {
+        return value.to_string();
+    };
+    let stamp = format!("{date} {hour:02}:{minute:02}:{second:02}");
+    if base.starts_with("DATE") {
+        return stamp;
+    }
+    let fraction = format!("{fraction:0<9}");
+    let mut stamp = format!("{stamp}.{fraction}");
+    if base.contains("WITH TIME ZONE") || base.contains("WITH LOCAL TIME ZONE") {
+        stamp.push(' ');
+        stamp.push_str(&offset.unwrap_or_else(|| "+00:00".to_string()));
+    }
+    stamp
+}
+
+/// Split a trailing zone designator (`Z`, or `±HH:MM` / `±HHMM` after a time) from a temporal
+/// text, returning the remaining body and the normalized `±HH:MM` offset when one was present.
+fn split_temporal_offset(text: &str) -> (&str, Option<String>) {
+    let text = text.trim();
+    if let Some(body) = text.strip_suffix(['Z', 'z']) {
+        return (body.trim_end(), Some("+00:00".to_string()));
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() > 16 {
+        let start = bytes.len() - 6;
+        if matches!(bytes[start], b'+' | b'-')
+            && bytes[start + 1].is_ascii_digit()
+            && bytes[start + 2].is_ascii_digit()
+            && bytes[start + 3] == b':'
+            && bytes[start + 4].is_ascii_digit()
+            && bytes[start + 5].is_ascii_digit()
+        {
+            return (text[..start].trim_end(), Some(text[start..].to_string()));
+        }
+        if bytes.len() > 17 {
+            let start = bytes.len() - 5;
+            if matches!(bytes[start], b'+' | b'-')
+                && bytes[start + 1..].iter().all(u8::is_ascii_digit)
+            {
+                let offset = format!("{}:{}", &text[start..start + 3], &text[start + 3..]);
+                return (text[..start].trim_end(), Some(offset));
+            }
+        }
+    }
+    (text, None)
+}
+
+fn is_iso_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..].iter().all(u8::is_ascii_digit)
+}
+
+/// Parse `HH:MM[:SS[.fraction]]`; an empty string means midnight.
+fn parse_time_of_day(text: &str) -> Option<(u8, u8, u8, String)> {
+    if text.is_empty() {
+        return Some((0, 0, 0, String::new()));
+    }
+    let (clock, fraction) = match text.split_once('.') {
+        Some((clock, fraction)) => (clock, fraction),
+        None => (text, ""),
+    };
+    if fraction.len() > 9 || !fraction.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let fields: Vec<&str> = clock.split(':').collect();
+    if fields.len() < 2 || fields.len() > 3 {
+        return None;
+    }
+    let hour: u8 = fields[0].parse().ok()?;
+    let minute: u8 = fields[1].parse().ok()?;
+    let second: u8 = fields.get(2).map(|v| v.parse().ok()).unwrap_or(Some(0))?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    Some((hour, minute, second, fraction.to_string()))
 }
 
 fn column_type<'a>(columns: &'a [ColumnInfo], name: &str) -> &'a str {
@@ -530,7 +643,7 @@ fn column_type<'a>(columns: &'a [ColumnInfo], name: &str) -> &'a str {
 }
 
 fn bind_placeholder(values: &mut Vec<String>, value: String, data_type: &str) -> String {
-    values.push(value);
+    values.push(normalize_temporal_bind(&value, data_type));
     bind_expression(values.len(), data_type)
 }
 
@@ -685,15 +798,50 @@ fn condition_piece(
 
 /// The display type for a column, dropping a `(p[,s])` qualifier and collapsing a `TIMESTAMP(...)`
 /// family to `TIMESTAMP` so the UI's temporal detection (`data_type == "timestamp"`) matches.
+/// The time-zone qualifier is kept: binding a `TIMESTAMP WITH TIME ZONE` value needs
+/// `TO_TIMESTAMP_TZ` and an explicit offset, unlike a plain `TIMESTAMP`.
 pub(crate) fn display_type(data_type: &str) -> String {
     let upper = data_type.trim().to_ascii_uppercase();
     if upper.starts_with("TIMESTAMP") {
+        if upper.contains("WITH TIME ZONE") {
+            return "TIMESTAMP WITH TIME ZONE".to_string();
+        }
+        if upper.contains("WITH LOCAL TIME ZONE") {
+            return "TIMESTAMP WITH LOCAL TIME ZONE".to_string();
+        }
         return "TIMESTAMP".to_string();
     }
     match data_type.split_once('(') {
         Some((head, _)) => head.trim().to_string(),
         None => data_type.trim().to_string(),
     }
+}
+
+/// Render a decoded date/timestamp as grid/SQL-friendly text: `YYYY-MM-DD HH:MM:SS` for DATE,
+/// a trimmed fractional part for TIMESTAMP, and ` +00:00` for a time-zone timestamp. This is the
+/// shape the grid edits and [`bind_expression`]'s format models parse, not the driver's ISO
+/// `T…Z` spelling (which made an unchanged DATE/TIMESTAMP key fail UPDATE/DELETE with ORA-01861).
+pub(crate) fn temporal_text(value: &OracleTimestamp, data_type: &str) -> String {
+    let base = data_type.trim().to_ascii_uppercase();
+    let mut text = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        value.year(),
+        value.month(),
+        value.day(),
+        value.hour(),
+        value.minute(),
+        value.second()
+    );
+    let is_timestamp = base.starts_with("TIMESTAMP");
+    if is_timestamp && value.nanoseconds() != 0 {
+        let fraction = format!("{:09}", value.nanoseconds());
+        text.push('.');
+        text.push_str(fraction.trim_end_matches('0'));
+    }
+    if is_timestamp && base.contains("TIME ZONE") {
+        text.push_str(" +00:00");
+    }
+    text
 }
 
 /// Map an `oracledb` column's metadata to a [`ColumnInfo`] (no primary-key/comment knowledge; the
@@ -741,8 +889,9 @@ pub(crate) fn decode_cell(row: &Row, index: usize) -> CellValue {
         } else if db_type.is_binary_type() {
             typed!(Vec<u8>, CellValue::Bytes);
         } else if db_type.is_date_type() {
+            let data_type = metadata.data_type();
             typed!(OracleTimestamp, |value: OracleTimestamp| CellValue::Text(
-                value.to_string()
+                temporal_text(&value, &data_type)
             ));
         } else if db_type == oracledb::DB_TYPE_INTERVAL_DS {
             typed!(OracleIntervalDS, |value: OracleIntervalDS| CellValue::Text(
@@ -773,7 +922,12 @@ pub(crate) fn decode_cell(row: &Row, index: usize) -> CellValue {
         return CellValue::Bytes(value);
     }
     if let Ok(Some(value)) = row.get::<Option<OracleTimestamp>>(index) {
-        return CellValue::Text(value.to_string());
+        let data_type = row
+            .columns()
+            .get(index)
+            .map(|metadata| metadata.data_type())
+            .unwrap_or_default();
+        return CellValue::Text(temporal_text(&value, &data_type));
     }
     if let Ok(Some(value)) = row.get::<Option<OracleNumber>>(index) {
         return CellValue::Text(value.to_string());
@@ -1047,7 +1201,7 @@ mod tests {
             clause,
             " WHERE \"HIRED\" = TO_DATE(:1, 'YYYY-MM-DD HH24:MI:SS')"
         );
-        assert_eq!(values, vec!["2025-01-02"]);
+        assert_eq!(values, vec!["2025-01-02 00:00:00"]);
     }
 
     #[test]
@@ -1128,8 +1282,66 @@ mod tests {
         assert_eq!(display_type("NUMBER"), "NUMBER");
         assert_eq!(display_type("VARCHAR2"), "VARCHAR2");
         assert_eq!(display_type("TIMESTAMP(6)"), "TIMESTAMP");
-        assert_eq!(display_type("TIMESTAMP(6) WITH TIME ZONE"), "TIMESTAMP");
+        assert_eq!(
+            display_type("TIMESTAMP(6) WITH TIME ZONE"),
+            "TIMESTAMP WITH TIME ZONE"
+        );
+        assert_eq!(
+            display_type("TIMESTAMP(6) WITH LOCAL TIME ZONE"),
+            "TIMESTAMP WITH LOCAL TIME ZONE"
+        );
         assert_eq!(display_type("INTERVAL DAY(3) TO SECOND(2)"), "INTERVAL DAY");
+    }
+
+    #[test]
+    fn normalizes_temporal_binds_for_every_spelling() {
+        assert_eq!(
+            normalize_temporal_bind("2025-01-02", "DATE"),
+            "2025-01-02 00:00:00"
+        );
+        assert_eq!(
+            normalize_temporal_bind("2025-01-02T03:04:05", "DATE"),
+            "2025-01-02 03:04:05"
+        );
+        assert_eq!(
+            normalize_temporal_bind("2025-01-02 03:04:05.123", "TIMESTAMP(6)"),
+            "2025-01-02 03:04:05.123000000"
+        );
+        assert_eq!(
+            normalize_temporal_bind("2025-01-02 03:04", "TIMESTAMP(6)"),
+            "2025-01-02 03:04:00.000000000"
+        );
+        assert_eq!(
+            normalize_temporal_bind("2025-01-02T03:04:05.123456789Z", "TIMESTAMP"),
+            "2025-01-02 03:04:05.123456789"
+        );
+        assert_eq!(
+            normalize_temporal_bind("2025-01-02T03:04:05+08:30", "TIMESTAMP WITH TIME ZONE"),
+            "2025-01-02 03:04:05.000000000 +08:30"
+        );
+        assert_eq!(
+            normalize_temporal_bind("2025-01-02 03:04:05 +00:00", "TIMESTAMP WITH TIME ZONE"),
+            "2025-01-02 03:04:05.000000000 +00:00"
+        );
+        // Not a date: left for Oracle to report rather than silently rewriting.
+        assert_eq!(normalize_temporal_bind("not a date", "DATE"), "not a date");
+        assert_eq!(normalize_temporal_bind("abc", "VARCHAR2"), "abc");
+    }
+
+    #[test]
+    fn temporal_text_matches_the_bind_format() {
+        let date = OracleTimestamp::new_timestamp(2025, 1, 2, 3, 4, 5, 0);
+        assert_eq!(temporal_text(&date, "DATE"), "2025-01-02 03:04:05");
+        let timestamp = OracleTimestamp::new_timestamp(2025, 1, 2, 3, 4, 5, 123_456_789);
+        assert_eq!(
+            temporal_text(&timestamp, "TIMESTAMP(6)"),
+            "2025-01-02 03:04:05.123456789"
+        );
+        let with_tz = OracleTimestamp::new_utc_timestamp(2025, 1, 2, 3, 4, 5, 0);
+        assert_eq!(
+            temporal_text(&with_tz, "TIMESTAMP(6) WITH TIME ZONE"),
+            "2025-01-02 03:04:05 +00:00"
+        );
     }
 
     #[test]
