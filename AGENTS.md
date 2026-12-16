@@ -94,7 +94,9 @@ not a later refactor.
   connection** through `raw_sql(...).fetch_many`, letting the server split dollar-quoted function
   bodies. See `docs/postgresql-driver.md`.
 - `crates/dbear-oracle` — the **Oracle** driver, built on Oracle's official pure-Rust thin driver
-  **`oracledb`** (26.0.0-beta.4, pinned exactly; **no OCI / Instant Client**). Oracle is a
+  **`oracledb`** (26.0.0-beta.6, pinned exactly; **no OCI / Instant Client**). The crate is patched
+  in `vendor/oracledb` to accept legacy 10G (`0x939`) password verifiers, see
+  `vendor/oracledb/DBEAR_PATCHES.md`. Oracle is a
   **schema-first** engine like SQL Server/PostgreSQL (one connection sees every schema of its
   service/PDB), so a single `Arc<oracledb::Pool>` serves every operation. `oracledb` is a
   **synchronous** API, so every trait method runs inside `tokio::task::spawn_blocking` and checks a

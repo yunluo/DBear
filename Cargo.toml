@@ -20,7 +20,7 @@ members = [
     "tools/dbbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
-exclude = ["vendor/sqlx-mysql", "vendor/mongodb"]
+exclude = ["vendor/sqlx-mysql", "vendor/mongodb", "vendor/oracledb"]
 
 [workspace.package]
 version = "0.1.23"
@@ -157,6 +157,9 @@ windows = { version = "0.101", features = [
 # older than 5.5 accept the login. Drop this once an upstream sqlx release carries them.
 [patch.crates-io]
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
+# oracledb 26.0.0-beta.6 with legacy 10G (0x939) password-verifier support for databases/users
+# that only carry the old DES verifier. See `vendor/oracledb/DBEAR_PATCHES.md`.
+oracledb = { path = "vendor/oracledb" }
 # mongodb 3.10.2 with MongoDB 4.2 support restored (3.9 dropped it) and the pre-4.4 SCRAM final
 # round. 3.10.2 is the newest 3.10 with its security patches. See
 # `vendor/mongodb/DBEAR_PATCHES.md`.
