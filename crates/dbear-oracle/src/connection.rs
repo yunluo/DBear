@@ -13,9 +13,9 @@ use dbear_core::{
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
 
 use crate::helpers::{
-    bind_expression, decode_cell, filter_clause, metadata_column, normalize_temporal_bind,
-    order_clause, prepare_statement, qualify, quote_identifier, resolve_object, returns_result_set,
-    split_statements,
+    OracleBind, bind_expression, decode_cell, filter_clause, metadata_column, order_clause,
+    prepare_statement, push_bind, qualify, quote_identifier, resolve_object, returns_result_set,
+    split_statements, value_refs,
 };
 
 /// An Oracle connection. Oracle is a schema-first engine: one pooled connection can see every
@@ -112,10 +112,10 @@ impl OracleConnection {
     }
 
     /// The scalar `i64` of a count-style query.
-    async fn scalar_i64(&self, sql: &str, binds: Vec<String>) -> Result<i64> {
+    async fn scalar_i64(&self, sql: &str, binds: Vec<OracleBind>) -> Result<i64> {
         let sql = sql.to_string();
         self.with_conn(move |connection| {
-            let refs = bind_refs(&binds);
+            let refs = value_refs(&binds);
             let mut cursor = connection.query(&sql, &refs).map_err(map_query_error)?;
             if let Some(row) = cursor.next() {
                 let row = row.map_err(map_query_error)?;
@@ -266,7 +266,7 @@ fn run_query(connection: &OracleRawConnection, sql: &str, statement: &str) -> Re
 fn key_clause(
     keys: &[(String, Option<String>)],
     columns: &[ColumnInfo],
-    binds: &mut Vec<String>,
+    binds: &mut Vec<OracleBind>,
 ) -> String {
     keys.iter()
         .map(|(column, value)| {
@@ -279,7 +279,7 @@ fn key_clause(
                     .any(|candidate| candidate.name.eq_ignore_ascii_case(column));
             match value {
                 Some(value) if is_rowid => {
-                    binds.push(value.clone());
+                    binds.push(OracleBind::Text(value.clone()));
                     format!("ROWID = :{}", binds.len())
                 }
                 Some(value) => {
@@ -289,7 +289,7 @@ fn key_clause(
                         .find(|candidate| candidate.name == *column)
                         .map(|candidate| candidate.data_type.as_str())
                         .unwrap_or("");
-                    binds.push(normalize_temporal_bind(value, data_type));
+                    push_bind(binds, value, data_type);
                     format!("{name} = {}", bind_expression(binds.len(), data_type))
                 }
                 None if is_rowid => "1 = 0".to_string(),
@@ -300,7 +300,7 @@ fn key_clause(
         .join(" AND ")
 }
 
-/// Borrow a list of text binds as trait objects for `oracledb`.
+/// Borrow a list of text binds as trait objects for `oracledb` (catalog/DDL helpers).
 pub(crate) fn bind_refs(binds: &[String]) -> Vec<&dyn ToDbValue> {
     binds.iter().map(|value| value as &dyn ToDbValue).collect()
 }
@@ -743,7 +743,7 @@ impl Connection for OracleConnection {
                     "SELECT {select_columns} FROM {qualified}{filter_sql}{order} \
                      OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
                 );
-                let refs = bind_refs(&page_binds);
+                let refs = value_refs(&page_binds);
                 let cursor = connection.query(&sql, &refs).map_err(map_query_error)?;
                 let mut rows = Vec::new();
                 let mut row_keys = Vec::new();
@@ -807,7 +807,7 @@ impl Connection for OracleConnection {
                 if update.set.is_empty() {
                     continue;
                 }
-                let mut binds: Vec<String> = Vec::new();
+                let mut binds: Vec<OracleBind> = Vec::new();
                 let assignments = update
                     .set
                     .iter()
@@ -816,7 +816,7 @@ impl Connection for OracleConnection {
                         match value {
                             Some(value) => {
                                 let data_type = column_type(&columns, column);
-                                binds.push(normalize_temporal_bind(value, data_type));
+                                push_bind(&mut binds, value, data_type);
                                 format!("{name} = {}", bind_expression(binds.len(), data_type))
                             }
                             None => format!("{name} = NULL"),
@@ -829,7 +829,7 @@ impl Connection for OracleConnection {
                     return Err(Error::Query("update requires key columns".to_string()));
                 }
                 let sql = format!("UPDATE {qualified} SET {assignments} WHERE {where_clause}");
-                let refs = bind_refs(&binds);
+                let refs = value_refs(&binds);
                 connection.execute(&sql, &refs).map_err(map_query_error)?;
             }
             connection.commit().map_err(map_query_error)?;
@@ -875,7 +875,7 @@ impl Connection for OracleConnection {
                     .map(|(column, _)| quote_identifier(column))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let mut binds: Vec<String> = Vec::new();
+                let mut binds: Vec<OracleBind> = Vec::new();
                 let placeholders = row
                     .values
                     .iter()
@@ -883,7 +883,7 @@ impl Connection for OracleConnection {
                         let data_type = column_type(&columns, column);
                         match value {
                             Some(value) => {
-                                binds.push(normalize_temporal_bind(value, data_type));
+                                push_bind(&mut binds, value, data_type);
                                 bind_expression(binds.len(), data_type)
                             }
                             // An explicit NULL is emitted literally, so no value is bound for it.
@@ -893,7 +893,7 @@ impl Connection for OracleConnection {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let sql = format!("INSERT INTO {qualified} ({names}) VALUES ({placeholders})");
-                let refs = bind_refs(&binds);
+                let refs = value_refs(&binds);
                 connection.execute(&sql, &refs).map_err(map_query_error)?;
             }
             connection.commit().map_err(map_query_error)?;
@@ -920,13 +920,13 @@ impl Connection for OracleConnection {
                 if row_keys.is_empty() {
                     return Err(Error::Query("delete requires key columns".to_string()));
                 }
-                let mut binds: Vec<String> = Vec::new();
+                let mut binds: Vec<OracleBind> = Vec::new();
                 let where_clause = key_clause(row_keys, &columns, &mut binds);
                 if where_clause.is_empty() {
                     return Err(Error::Query("delete requires key columns".to_string()));
                 }
                 let sql = format!("DELETE FROM {qualified} WHERE {where_clause}");
-                let refs = bind_refs(&binds);
+                let refs = value_refs(&binds);
                 connection.execute(&sql, &refs).map_err(map_query_error)?;
             }
             connection.commit().map_err(map_query_error)?;

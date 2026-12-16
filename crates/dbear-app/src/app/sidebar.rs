@@ -213,7 +213,9 @@ pub(super) fn column_type_icon(data_type: &str) -> &'static str {
         "smallint" | "int2" | "integer" | "int" | "int4" | "bigint" | "int8" | "decimal"
         | "numeric" | "real" | "float" | "float4" | "float8" | "double precision" | "money"
         | "tinyint" | "mediumint" | "serial" | "serial4" | "serial8" | "smallserial"
-        | "bigserial" | "number" => "icons/dbeaver/types/number.svg",
+        | "bigserial" | "number" | "binary_float" | "binary_double" => {
+            "icons/dbeaver/types/number.svg"
+        }
         "timestamp"
         | "timestamptz"
         | "timestamp without time zone"

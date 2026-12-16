@@ -7,8 +7,37 @@ use dbear_core::{
 };
 use oracledb::{
     JsonValue, Metadata, OracleIntervalDS, OracleIntervalYM, OracleNumber, OracleTimestamp, Row,
-    Vector,
+    ToDbValue, Vector,
 };
+
+/// One bind parameter supplied to `oracledb`. Text binds cover VARCHAR2/CHAR/RAW/ROWID (and
+/// temporal text wrapped by `bind_expression`); numeric columns bind as native Oracle NUMBER /
+/// BINARY_FLOAT / BINARY_DOUBLE values so the server never parses the text under the session's
+/// `NLS_NUMERIC_CHARACTERS` (a comma decimal separator previously made every numeric-grid edit
+/// fail with ORA-01722).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum OracleBind {
+    Text(String),
+    Number(OracleNumber),
+    Float32(f32),
+    Float64(f64),
+}
+
+impl OracleBind {
+    fn as_db_value(&self) -> &dyn ToDbValue {
+        match self {
+            Self::Text(value) => value,
+            Self::Number(value) => value,
+            Self::Float32(value) => value,
+            Self::Float64(value) => value,
+        }
+    }
+}
+
+/// Borrow a list of typed binds as trait objects for `oracledb`.
+pub(crate) fn value_refs(binds: &[OracleBind]) -> Vec<&dyn ToDbValue> {
+    binds.iter().map(OracleBind::as_db_value).collect()
+}
 
 /// Quote an identifier with double quotes, escaping an embedded `"` as `""`.
 ///
@@ -642,9 +671,39 @@ fn column_type<'a>(columns: &'a [ColumnInfo], name: &str) -> &'a str {
         .unwrap_or("")
 }
 
-fn bind_placeholder(values: &mut Vec<String>, value: String, data_type: &str) -> String {
-    values.push(normalize_temporal_bind(&value, data_type));
+fn bind_placeholder(values: &mut Vec<OracleBind>, value: String, data_type: &str) -> String {
+    push_bind(values, &value, data_type);
     bind_expression(values.len(), data_type)
+}
+
+/// Parse a numeric edit/filter/key string into a native bind when the column is numeric. An
+/// unparseable string stays a text bind so Oracle reports its own conversion error instead of the
+/// client silently dropping the value.
+fn numeric_bind(value: &str, data_type: &str) -> Option<OracleBind> {
+    let base = data_type
+        .trim()
+        .split(['(', ' '])
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let text = value.trim();
+    match base.as_str() {
+        "BINARY_FLOAT" => text.parse::<f32>().ok().map(OracleBind::Float32),
+        "BINARY_DOUBLE" => text.parse::<f64>().ok().map(OracleBind::Float64),
+        "NUMBER" | "INTEGER" | "INT" | "SMALLINT" | "DECIMAL" | "NUMERIC" | "DEC" | "FIXED"
+        | "FLOAT" | "REAL" | "DOUBLE" | "BINARY_INTEGER" => {
+            text.parse::<OracleNumber>().ok().map(OracleBind::Number)
+        }
+        _ => None,
+    }
+}
+
+/// Append one bind for `value` against a column of `data_type`: native numeric bind for numeric
+/// columns, temporal-normalized text for DATE/TIMESTAMP, raw text otherwise.
+pub(crate) fn push_bind(binds: &mut Vec<OracleBind>, value: &str, data_type: &str) {
+    let bind = numeric_bind(value, data_type)
+        .unwrap_or_else(|| OracleBind::Text(normalize_temporal_bind(value, data_type)));
+    binds.push(bind);
 }
 
 /// Translate the filter tree into a `WHERE` fragment plus its ordered bind values, in the same
@@ -652,8 +711,8 @@ fn bind_placeholder(values: &mut Vec<String>, value: String, data_type: &str) ->
 pub(crate) fn filter_clause(
     filter: &[FilterNode],
     columns: &[ColumnInfo],
-) -> (String, Vec<String>) {
-    let mut values: Vec<String> = Vec::new();
+) -> (String, Vec<OracleBind>) {
+    let mut values: Vec<OracleBind> = Vec::new();
     match filter_fragment(filter, columns, &mut values) {
         Some(expression) => (format!(" WHERE {expression}"), values),
         None => (String::new(), Vec::new()),
@@ -663,7 +722,7 @@ pub(crate) fn filter_clause(
 fn filter_fragment(
     filter: &[FilterNode],
     columns: &[ColumnInfo],
-    values: &mut Vec<String>,
+    values: &mut Vec<OracleBind>,
 ) -> Option<String> {
     let mut clauses: Vec<String> = Vec::new();
     for node in filter {
@@ -697,7 +756,7 @@ fn filter_fragment(
 fn condition_piece(
     condition: &FilterCondition,
     columns: &[ColumnInfo],
-    values: &mut Vec<String>,
+    values: &mut Vec<OracleBind>,
 ) -> Option<String> {
     if !condition.enabled || condition.column.is_empty() {
         return None;
@@ -881,7 +940,12 @@ pub(crate) fn decode_cell(row: &Row, index: usize) -> CellValue {
                 metadata.scale()
             ));
         } else if db_type == oracledb::DB_TYPE_BINARY_FLOAT {
-            typed!(f32, |value: f32| CellValue::Float(f64::from(value)));
+            // Round-trip through the shortest f32 text (`0.1` rather than the widened
+            // `0.10000000149011612`) so the grid shows what DBeaver shows and editing another
+            // column does not succeed by sending the long binary-expansion key.
+            typed!(f32, |value: f32| CellValue::Float(
+                value.to_string().parse::<f64>().unwrap_or(f64::from(value))
+            ));
         } else if db_type == oracledb::DB_TYPE_BINARY_DOUBLE {
             typed!(f64, CellValue::Float);
         } else if db_type == oracledb::DB_TYPE_BOOLEAN {
@@ -1188,7 +1252,14 @@ mod tests {
             &columns,
         );
         assert_eq!(clause, " WHERE \"NAME\" = :1 AND \"AGE\" BETWEEN :2 AND :3");
-        assert_eq!(values, vec!["ann", "18", "30"]);
+        assert_eq!(
+            values,
+            vec![
+                OracleBind::Text("ann".into()),
+                OracleBind::Number("18".parse().unwrap()),
+                OracleBind::Number("30".parse().unwrap()),
+            ]
+        );
     }
 
     #[test]
@@ -1201,7 +1272,45 @@ mod tests {
             clause,
             " WHERE \"HIRED\" = TO_DATE(:1, 'YYYY-MM-DD HH24:MI:SS')"
         );
-        assert_eq!(values, vec!["2025-01-02 00:00:00"]);
+        assert_eq!(values, vec![OracleBind::Text("2025-01-02 00:00:00".into())]);
+    }
+
+    #[test]
+    fn numeric_columns_bind_as_native_oracle_numbers() {
+        // A numeric edit or filter must never reach the server as text: under a session with a
+        // comma decimal separator (`NLS_NUMERIC_CHARACTERS = ',.'`) Oracle would reject `'1.5'`
+        // with ORA-01722, and integers lose precision above float64.
+        let big = "12345678901234567890123456789012345678";
+        let mut binds = Vec::new();
+        push_bind(&mut binds, big, "NUMBER(38)");
+        push_bind(&mut binds, "-0.25", "NUMBER");
+        push_bind(&mut binds, "1.5", "BINARY_DOUBLE");
+        push_bind(&mut binds, "2.5", "BINARY_FLOAT");
+        push_bind(&mut binds, "abc", "NUMBER");
+        assert_eq!(binds[0], OracleBind::Number(big.parse().unwrap()));
+        assert_eq!(binds[0].as_db_value().db_type().name(), "DB_TYPE_NUMBER");
+        assert_eq!(binds[1], OracleBind::Number("-0.25".parse().unwrap()));
+        assert_eq!(binds[2], OracleBind::Float64(1.5));
+        assert_eq!(binds[3], OracleBind::Float32(2.5));
+        // Unparseable text stays text so Oracle reports the conversion error itself.
+        assert_eq!(binds[4], OracleBind::Text("abc".into()));
+        // Non-numeric columns keep their text (and temporal normalization) behavior.
+        let mut text_binds = Vec::new();
+        push_bind(&mut text_binds, "2025-01-02", "DATE");
+        assert_eq!(
+            text_binds[0],
+            OracleBind::Text("2025-01-02 00:00:00".into())
+        );
+    }
+
+    #[test]
+    fn binary_float_shortest_round_trip() {
+        // 0.1f32 widened directly to f64 renders as 0.10000000149011612; the shortest f32 text
+        // keeps 0.1 so the grid shows what DBeaver shows and the key round-trips.
+        let widened = f64::from(0.1f32);
+        assert_eq!(widened.to_string(), "0.10000000149011612");
+        let shortest: f64 = 0.1f32.to_string().parse().unwrap();
+        assert_eq!(shortest.to_string(), "0.1");
     }
 
     #[test]

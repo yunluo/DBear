@@ -7139,6 +7139,8 @@ pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
             | "real"
             | "double"
             | "float"
+            | "binary_float"
+            | "binary_double"
             | "float4"
             | "float8"
             | "serial"

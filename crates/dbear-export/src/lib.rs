@@ -634,7 +634,7 @@ fn temporal_kind(column_type: &str) -> Option<TemporalKind> {
 /// MySQL's `decimal`, Oracle's `NUMBER`) writes into Excel as a number instead of a string.
 fn numeric_type(column_type: &str) -> bool {
     let base = column_type.trim().to_ascii_lowercase();
-    const NUMERIC: [&str; 20] = [
+    const NUMERIC: [&str; 22] = [
         "int",
         "integer",
         "smallint",
@@ -652,6 +652,8 @@ fn numeric_type(column_type: &str) -> bool {
         "real",
         "double",
         "float",
+        "binary_float",
+        "binary_double",
         "money",
         "currency",
         "year",
