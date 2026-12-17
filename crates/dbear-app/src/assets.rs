@@ -267,9 +267,6 @@ impl AssetSource for Assets {
             "icons/drivers/sqlite.png" => {
                 Some(include_bytes!("../assets/icons/drivers/sqlite.png"))
             }
-            "icons/drivers/duckdb.png" => {
-                Some(include_bytes!("../assets/icons/drivers/duckdb.png"))
-            }
             "icons/drivers/sqlserver.png" => {
                 Some(include_bytes!("../assets/icons/drivers/sqlserver.png"))
             }

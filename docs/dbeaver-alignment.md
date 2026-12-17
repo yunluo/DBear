@@ -12,7 +12,7 @@
 ## 定位差异(不计入"未对齐")
 
 DBear 定位是 **Windows 64 位自用工具**:单 exe、驱动静态链接、支持 PostgreSQL / Oracle /
-MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver 是插件化 Java 全家桶
+MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件化 Java 全家桶
 (40+ 数据库、任务调度、Mock 数据、云集成、团队协作),超出该定位的部分在文末「明确不做」
 一节集中列出,不再逐条标注 ➖。
 
@@ -20,8 +20,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
-| 多数据库驱动 | 八库 + ODBC 通用网关 | ✅ | 驱动全部静态链接进单 exe(DuckDB 引擎 v2.0.1 及 JSON/Parquet 扩展由 cc 静态编译) |
-| DuckDB 文件型驱动 | 嵌入式 `.duckdb` 文件连接(缺失路径自动建库、只读/初始化 SQL),模式树(隐藏系统模式),完整网格编辑/排序/筛选/分页,表设计器,视图,事务提交/回滚,EXPLAIN,SQL 安全预检,导出/导入,元数据搜索,SQL 脚本拆分 (`deaad5e`) | ✅ | 复用 SQLite 文件型连接路径(拖放/文件选择器/命令行);带显式索引表的改列/重命名由驱动自动 drop/重建索引,`save_table_schema` 以事务执行 DDL |
+| 多数据库驱动 | 七库 + ODBC 通用网关 | ✅ | 驱动全部静态链接进单 exe |
 | 连接向导 + 高级参数 | 连接表单(查询超时/连接超时/keepalive/只读安全模式) | ✅ | `form.advanced.*` |
 | 测试连接 | 测试连接 | ✅ | `form.test_connection` |
 | 密码加密存储 | 加密存储 | ✅ | dbear-config |
@@ -38,7 +37,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
-| 连接 ▸ 库 ▸ 模式 ▸ 表三段式树 | PG 按此结构:「数据库」文件夹 ▸ 库 ▸「模式」文件夹(2026-12-14 设计稿);DuckDB 连接 ▸ 库(文件) ▸ 模式(`main` + 用户模式,隐藏 `information_schema`/`pg_catalog`) | ✅ | |
+| 连接 ▸ 库 ▸ 模式 ▸ 表三段式树 | PG 按此结构:「数据库」文件夹 ▸ 库 ▸「模式」文件夹(2026-12-14 设计稿) | ✅ | |
 | Oracle 导航树 | 连接直挂 DBeaver 结构:「模式 / 全局元数据 / 存储 / 安全」文件夹;模式内 表/视图/物化视图/索引/序列/队列/类型/包/存储过程/函数/同义词/模式触发器/表触发器/数据库链接/Java/作业/调度器/回收站,目录项懒加载为只读列表 (`e59056a`) | ✅ | 目录按当前账号可见的数据字典视图查询 |
 | 管理 / 系统信息节点 | 连接级「管理(会话管理器/锁管理器)」+「系统信息」两个文件夹 | ✅ | PG 专属 |
 | 数据库级目录节点 | 事件触发器/扩展/存储/角色 + 访问方法/编码/排序规则/语言/可用扩展 | ✅ | 真实目录查询,全部 psycopg2 实测过 |
@@ -49,7 +48,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 | 拖拽整理(组/连接) | 连接拖入组、组排序 | ✅ | |
 | 展开/收起状态记忆 | 会话恢复(`expanded_connections`/`expanded_databases` + `restore_session`) | ✅ | |
 | 表/视图/函数对象列表 | 表/视图/函数主页签(带列布局、字段筛选) | ✅ | DBeaver 无此栏,DBear 保留 Navicat 风格 |
-| 元数据全局搜索 | 工具栏「数据库搜索」:连接+库范围、类型勾选、点击结果打开表/例程 (`bfeada3`) | ✅ | PG/MySQL/SQLServer/Oracle/SQLite/DuckDB;Redis/Access/ODBC 提示不支持 |
+| 元数据全局搜索 | 工具栏「数据库搜索」:连接+库范围、类型勾选、点击结果打开表/例程 (`bfeada3`) | ✅ | PG/MySQL/SQLServer/Oracle/SQLite;Redis/Access/ODBC 提示不支持 |
 | 作业(调度任务)节点 | — | ➖ | 无调度后端 |
 
 ## 3. 数据网格
@@ -97,7 +96,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 | 受影响行数提示 | `受影响行数:{count}` | ✅ | |
 | 多语句上限/出错停止 | `max_statements_per_run` / `stop_on_error` | ✅ | |
 | SQL 安全检查(危险 SQL 拦截) | Options → 安全页 11 条规则(关闭/确认/禁止,默认开启)+ 连接高级 继承/启用/关闭;SQL 编辑器、组查询、解释执行计划、运行 SQL 文件执行前全量预检,命中汇总弹窗,禁止级不发送 (`0287df4`, 复核 `a737293`) | ✅ | DBA 视角规则:无条件 UPDATE/DELETE、WHERE 恒真、删库/对象、TRUNCATE、ALTER TABLE、账号权限、实例管理(含 SET @@GLOBAL/PERSIST)、服务器文件访问(含 COPY 文件、LOAD_FILE、pg_read_file、UTL_FILE)与可选无界 SELECT;sqlparser 解析 + 词法兜底,无法解析按确认;确认按页签稳定 id 恢复;不拦截设计器/Sync/导入等 UI 生成 SQL,Redis 不纳入 |
-| 执行计划 | 各库方言 EXPLAIN:PG/MySQL 原生、DuckDB `EXPLAIN` 原始结果网格、SQLite `EXPLAIN QUERY PLAN`、Oracle `EXPLAIN PLAN FOR`+DBMS_XPLAN、SQLServer `SHOWPLAN_ALL`;PG/Oracle/SQLServer 解析成节点树表 (`8cdacd4`) | ✅ | Redis/Access/ODBC 提示不支持 |
+| 执行计划 | 各库方言 EXPLAIN:PG/MySQL 原生、SQLite `EXPLAIN QUERY PLAN`、Oracle `EXPLAIN PLAN FOR`+DBMS_XPLAN、SQLServer `SHOWPLAN_ALL`;PG/Oracle/SQLServer 解析成节点树表 (`8cdacd4`) | ✅ | Redis/Access/ODBC 提示不支持 |
 | 格式化 SQL | 菜单「格式化 SQL」 | ✅ | |
 | 生成 SQL(SELECT/UPDATE) | 对象级「生成 SQL → 新查询」+ 网格选中行生成四种语句 | ✅ | `db51df0` |
 | 多光标 | 编辑器多光标 + 「选中所有出现」(快捷键可配) | ✅ | `query.select_all_occurrences` |
@@ -108,7 +107,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 | 查询历史(Query Manager) | History 主页签(执行过的语句) | ✅ | |
 | 保存的查询(书签) | Queries 主页签(本地查询文件) + 查询资源书签 | ✅ | |
 | 编辑器内查找/替换 | Ctrl+F 查找 / Ctrl+H 替换 / Esc 关闭(gpui-kit 内置) | ✅ | 无头回归测试验证(`1e5d527`) |
-| 事务模式(自动/手动提交) | 查询页签工具栏 自动提交/手动提交 开关;手动模式语句跑在同一钉住会话的事务里(方言 `BEGIN`,Oracle 隐式),工具栏 提交/回滚 + 「事务进行中」指示;关页签/断开连接自动回滚,事务中禁切连接/库/模式 (`661eb6b`) | ✅ | PG/MySQL/SQLite/DuckDB/Oracle;SQLServer/Redis/Access/ODBC 不提供;网格编辑仍走暂存-保存(不进事务) |
+| 事务模式(自动/手动提交) | 查询页签工具栏 自动提交/手动提交 开关;手动模式语句跑在同一钉住会话的事务里(方言 `BEGIN`,Oracle 隐式),工具栏 提交/回滚 + 「事务进行中」指示;关页签/断开连接自动回滚,事务中禁切连接/库/模式 (`661eb6b`) | ✅ | PG/MySQL/SQLite/Oracle;SQLServer/Redis/Access/ODBC 不提供;网格编辑仍走暂存-保存(不进事务) |
 | SQL 模板/自动替换 | — | ⏳ | — |
 | 参数绑定(:var) | 执行前「绑定参数」对话框:`:name` 按方言绑定为字符串字面量(MySQL 转义反斜杠,PostgreSQL 用 `E'...'`),`${name}` 原样替换;值按页签记忆预填,参数在编辑器/信息日志着色;仅 SQL 页签生效(Redis/文档命令不扫描);字符串/注释/dollar 引文/`::` 转换/数字时钟/数组切片 `arr[:2]`/PG `E'...'` 转义串内不误识别;组查询按目标方言分别绑定,参数扫描取全部实时目标方言并集 (`eb480ab`, `d95b379`, `742bc59`) | ✅ | |
 
@@ -137,7 +136,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 | --- | --- | --- | --- |
 | 视图编辑器(定义/预览) | 新建/编辑/保存/预览/删除视图 + 只读 SQL 预览 | ✅ | `view.rs` |
 | 视图执行计划 | `explain_view` 页签 | ✅ | |
-| 存储过程/函数编辑器 | 例程编辑器:定义页 = 完整可编辑 SQL 编辑器(高亮/补全/查找),保存 = drop 原例程 + 执行 `CREATE`,Ctrl+S 同效;信息页含属性/时间戳/definer/安全模式 | ✅ | 基线自带 (`5aabc80`);MySQL/PG/Oracle/SQLServer 全生命周期测试 `live_routine.rs`;SQLite/DuckDB/Redis/Access 无存储过程;DBeaver 的参数表格可视化编辑未做(定义编辑是主路径) |
+| 存储过程/函数编辑器 | 例程编辑器:定义页 = 完整可编辑 SQL 编辑器(高亮/补全/查找),保存 = drop 原例程 + 执行 `CREATE`,Ctrl+S 同效;信息页含属性/时间戳/definer/安全模式 | ✅ | 基线自带 (`5aabc80`);MySQL/PG/Oracle/SQLServer 全生命周期测试 `live_routine.rs`;SQLite/Redis/Access 无存储过程;DBeaver 的参数表格可视化编辑未做(定义编辑是主路径) |
 | 触发器编辑 | 设计器 Triggers 页签 | ✅ | |
 
 ## 8. 会话 / 锁 / 系统信息(PostgreSQL)
@@ -206,7 +205,7 @@ MySQL / SQLServer / SQLite / DuckDB / Redis / Access 八种数据库。DBeaver �
 | 主窗口状态栏 | ✅ 面板开关/对象面包屑(连接 ▸ 库 ▸ 表)/各页签计数 | |
 | 信息面板开关/宽度 | ✅ 右侧属性面板可开合 | |
 | 内存占用 | ✅ mimalloc 全局分配器(`e6139fe`)+ tokio 4 线程;查询行数上限防大结果撑爆 | |
-| 产物体积 | ✅ 单 exe 77.65 MB(74.06 MiB);体积大头 = gpui UI 渲染栈 ≈12 MiB + sqlparser + DuckDB 内置引擎/JSON/Parquet 扩展 ≈33 MiB + 其余驱动 | |
+| 产物体积 | ✅ 单 exe 43.47 MB(41.45 MiB);体积大头 = gpui UI 渲染栈 ≈12 MiB + sqlparser + 其余驱动 | |
 | 构建速度 | ✅ harness profile(无 LTO)供日常工具链快速重建 | |
 
 ## 15. ⏳ 待办汇总(按建议优先级)

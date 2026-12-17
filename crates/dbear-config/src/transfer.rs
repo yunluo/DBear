@@ -1498,7 +1498,7 @@ mod tests {
             "a":{"provider":"timescaledb","name":"ts","configuration":{"host":"h","port":"5433"}},
             "b":{"provider":"babelfish","name":"bf","configuration":{"host":"h","port":"1433"}},
             "c":{"provider":"libsql","name":"li","configuration":{"database":"/data/app.db"}},
-            "d":{"provider":"duckdb","name":"skip-me"}
+            "d":{"provider":"clickhouse","name":"skip-me"}
         }}"#;
         let parsed = parse(text, SourceFormat::DBeaver).unwrap();
         assert_eq!(parsed.connections.len(), 3);

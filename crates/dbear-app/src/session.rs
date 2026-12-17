@@ -1361,10 +1361,9 @@ pub(crate) fn display_table_path(dialect: DriverDialect, database: &str, table: 
                 format!("{database}.{table}")
             }
         }
-        DriverDialect::DuckDb
-        | DriverDialect::Sqlite
-        | DriverDialect::Postgres
-        | DriverDialect::Oracle => table.to_string(),
+        DriverDialect::Sqlite | DriverDialect::Postgres | DriverDialect::Oracle => {
+            table.to_string()
+        }
     }
 }
 
@@ -1398,9 +1397,7 @@ fn display_table_reference(dialect: DriverDialect, database: &str, table: &str) 
         }
         // These engines already carry the schema in `table` (`public.users`), and the database is
         // the connection's context, so it is never a prefix.
-        DriverDialect::DuckDb | DriverDialect::Postgres | DriverDialect::Oracle => {
-            dialect.quote_table_name(table)
-        }
+        DriverDialect::Postgres | DriverDialect::Oracle => dialect.quote_table_name(table),
         DriverDialect::Generic => {
             if database.is_empty() {
                 dialect.quote_identifier(table)

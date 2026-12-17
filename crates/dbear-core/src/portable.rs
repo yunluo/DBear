@@ -214,9 +214,8 @@ fn map_column(column: &ColumnDef, source: DriverDialect, target: DriverDialect) 
                 mapped.auto_increment =
                     column.primary_key && mapped.data_type.eq_ignore_ascii_case("integer");
             }
-            // DuckDB has identity columns only through sequences / explicit DDL this mapper does
-            // not emit; the generic dialect has no identity columns of its own.
-            DriverDialect::DuckDb | DriverDialect::Generic => {}
+            // The generic dialect has no identity columns of its own.
+            DriverDialect::Generic => {}
         }
     }
 
@@ -290,7 +289,7 @@ fn map_default(column: &ColumnDef, target: DriverDialect) -> String {
                     "SYSTIMESTAMP".to_string()
                 }
             }
-            DriverDialect::DuckDb | DriverDialect::Sqlite => "CURRENT_TIMESTAMP".to_string(),
+            DriverDialect::Sqlite => "CURRENT_TIMESTAMP".to_string(),
             DriverDialect::Generic => value.to_string(),
         };
     }
@@ -314,19 +313,7 @@ fn render(logical: &LogicalType, target: DriverDialect, column: &mut ColumnDef) 
         DriverDialect::SqlServer => render_sqlserver(logical, column),
         DriverDialect::Oracle => render_oracle(logical, column),
         DriverDialect::Sqlite => render_sqlite(logical, column),
-        DriverDialect::DuckDb => render_duckdb(logical, column),
         DriverDialect::Generic => render_postgres(logical, column),
-    }
-}
-
-/// DuckDB's type names: PostgreSQL-like, but with `blob`/`json` and `double`/`real`.
-fn render_duckdb(logical: &LogicalType, column: &mut ColumnDef) {
-    render_postgres(logical, column);
-    match logical {
-        LogicalType::Binary(_) => column.data_type = "blob".to_string(),
-        LogicalType::Json => column.data_type = "json".to_string(),
-        LogicalType::Xml => column.data_type = "varchar".to_string(),
-        _ => {}
     }
 }
 

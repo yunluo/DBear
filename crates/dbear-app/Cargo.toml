@@ -18,7 +18,6 @@ dbear-export.workspace = true
 dbear-import.workspace = true
 dbear-mysql.workspace = true
 dbear-sqlite.workspace = true
-dbear-duckdb.workspace = true
 dbear-sqlserver.workspace = true
 dbear-postgresql.workspace = true
 dbear-oracle.workspace = true

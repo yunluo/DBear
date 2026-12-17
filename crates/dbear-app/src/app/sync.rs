@@ -1405,7 +1405,6 @@ impl AppView {
         }
         match self.driver_dialect(connection) {
             DriverDialect::Postgres => "public".to_string(),
-            DriverDialect::DuckDb => "main".to_string(),
             DriverDialect::SqlServer => "dbo".to_string(),
             DriverDialect::Oracle => self
                 .connections

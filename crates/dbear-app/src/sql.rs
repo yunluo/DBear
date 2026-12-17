@@ -1,9 +1,7 @@
 //! SQL language helpers built on mature third-party crates: `sqlparser` for tokenizing /
 //! keyword metadata and `sqlformat` for beautifying, so the app does not hand-roll a SQL lexer.
 
-use sqlparser::dialect::{
-    Dialect, DuckDbDialect, GenericDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
-};
+use sqlparser::dialect::{Dialect, GenericDialect, MySqlDialect, OracleDialect, PostgreSqlDialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer, Whitespace};
 
@@ -15,7 +13,6 @@ pub fn sqlparser_dialect(dialect: DriverDialect) -> Box<dyn Dialect> {
     match dialect {
         DriverDialect::Mysql => Box::new(MySqlDialect {}),
         DriverDialect::Postgres => Box::new(PostgreSqlDialect {}),
-        DriverDialect::DuckDb => Box::new(DuckDbDialect {}),
         DriverDialect::Oracle => Box::new(OracleDialect {}),
         DriverDialect::SqlServer | DriverDialect::Sqlite | DriverDialect::Generic => {
             Box::new(GenericDialect {})
@@ -27,10 +24,7 @@ pub fn sqlparser_dialect(dialect: DriverDialect) -> Box<dyn Dialect> {
 /// SQL Server, PostgreSQL and Oracle all nest the tree as database → schema → objects, and their
 /// `CREATE ... VIEW`/routine names parse as schema-qualified.
 pub fn is_schema_qualified(dialect: DriverDialect) -> bool {
-    matches!(
-        dialect,
-        DriverDialect::DuckDb | DriverDialect::Postgres | DriverDialect::Oracle
-    )
+    matches!(dialect, DriverDialect::Postgres | DriverDialect::Oracle)
 }
 
 /// A coarse token category used only for syntax coloring.

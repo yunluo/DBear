@@ -2,7 +2,7 @@
 //!
 //! The drop frame itself is deliberately generic: it says only that the file will be opened, so a
 //! future format plugs into [`classify_dropped_file`] instead of needing its own overlay. SQLite
-//! and DuckDB files are opened today: a dropped database file becomes an ordinary connection named
+//! files are opened today: a dropped database file becomes an ordinary connection named
 //! after the file, added to the tree and opened. A file that already has a connection is not added
 //! twice: its connection is selected and opened again. While a file is dragged over the window, a
 //! scrim shows where it will land; the overlay is one element with a short opacity animation, so
@@ -20,9 +20,6 @@ use super::*;
 /// check below is authoritative.
 pub(super) const SQLITE_EXTENSIONS: &[&str] = &["db", "db3", "s3db", "sl3", "sqlite", "sqlite3"];
 
-/// Conventional DuckDB database file extensions.
-pub(super) const DUCKDB_EXTENSIONS: &[&str] = &["duckdb", "ddb"];
-
 /// The 16-byte header every SQLite database file starts with.
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
@@ -30,7 +27,6 @@ const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// formats: add a variant, classify it below, and handle it in [`AppView::open_dropped_file`].
 enum DroppedFile {
     SqliteDatabase(PathBuf),
-    DuckDbDatabase(PathBuf),
 }
 
 /// Whether `path` carries one of SQLite's conventional extensions. The header is authoritative for
@@ -50,25 +46,10 @@ fn has_sqlite_extension(path: &Path) -> bool {
 /// Decide what a dropped file is. Unrecognised formats return `None`; the drop handler then shows
 /// the generic "unsupported file type" message.
 fn classify_dropped_file(path: &Path) -> Option<DroppedFile> {
-    if has_duckdb_extension(path) {
-        return Some(DroppedFile::DuckDbDatabase(path.to_path_buf()));
-    }
     if is_sqlite_file(path) || has_sqlite_extension(path) {
         return Some(DroppedFile::SqliteDatabase(path.to_path_buf()));
     }
     None
-}
-
-/// Whether `path` carries a DuckDB file extension. DuckDB has no simple fixed header check here;
-/// the extension is the hint and the connection attempt reports a real error for a wrong file.
-fn has_duckdb_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            DUCKDB_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(extension))
-        })
 }
 
 /// Whether `path` is a SQLite database file: either its header proves it, or it is an empty file
@@ -170,9 +151,6 @@ impl AppView {
             DroppedFile::SqliteDatabase(path) => {
                 self.open_file_connection(path, "sqlite", "SQLite", cx)
             }
-            DroppedFile::DuckDbDatabase(path) => {
-                self.open_file_connection(path, "duckdb", "DuckDB", cx)
-            }
         }
     }
 
@@ -181,10 +159,6 @@ impl AppView {
     /// paths have not been classified, so they are checked here; a dropped file already passed
     /// [`classify_dropped_file`] and must not be rejected again by the header check.
     pub(crate) fn open_sqlite_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
-        if has_duckdb_extension(&path) {
-            self.open_file_connection(path, "duckdb", "DuckDB", cx);
-            return;
-        }
         if !is_sqlite_file(&path) {
             self.toast(
                 ToastKind::Error,
@@ -515,29 +489,6 @@ mod tests {
         assert!(matches!(
             classify_dropped_file(&file),
             Some(DroppedFile::SqliteDatabase(path)) if path == file
-        ));
-        let other = dir.join("notes.txt");
-        std::fs::write(&other, b"not a database").unwrap();
-        assert!(classify_dropped_file(&other).is_none());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn duckdb_files_are_classified_by_extension() {
-        let dir =
-            std::env::temp_dir().join(format!("dbear-duckdb-drop-{}", crate::form::now_nanos()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("warehouse.duckdb");
-        std::fs::write(&file, b"not parsed at drop time").unwrap();
-        assert!(matches!(
-            classify_dropped_file(&file),
-            Some(DroppedFile::DuckDbDatabase(path)) if path == file
-        ));
-        let short = dir.join("WAREHOUSE.DDB");
-        std::fs::write(&short, b"").unwrap();
-        assert!(matches!(
-            classify_dropped_file(&short),
-            Some(DroppedFile::DuckDbDatabase(_))
         ));
         let other = dir.join("notes.txt");
         std::fs::write(&other, b"not a database").unwrap();

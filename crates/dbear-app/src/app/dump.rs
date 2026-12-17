@@ -1075,7 +1075,6 @@ fn quote_object_name(
                 dbear_core::DriverDialect::SqlServer
                     | dbear_core::DriverDialect::Postgres
                     | dbear_core::DriverDialect::Oracle
-                    | dbear_core::DriverDialect::DuckDb
             ));
     if split {
         name.split('.')
@@ -1150,8 +1149,8 @@ mod tests {
             "`users`"
         );
         assert_eq!(
-            quote_object_name(dbear_core::DriverDialect::DuckDb, false, "main.users"),
-            "\"main\".\"users\""
+            quote_object_name(dbear_core::DriverDialect::Postgres, false, "public.users"),
+            "\"public\".\"users\""
         );
     }
 

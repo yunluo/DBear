@@ -5,7 +5,7 @@ English | [简体中文](README_zh.md)
 > A DBeaver-aligned database manager for Windows, built in Rust — native, lightweight, zero learning curve.
 
 DBear is a Windows (64-bit, MSVC) database management tool for PostgreSQL / Oracle / MySQL /
-SQL Server / SQLite / DuckDB / Redis / Access, built with **Rust + GPUI**. Its layout and interactions follow
+SQL Server / SQLite / Redis / Access, built with **Rust + GPUI**. Its layout and interactions follow
 DBeaver, so switching costs nothing: the connection tree, object lists, toolbars and dialogs all
 behave the way you already expect.
 
@@ -60,7 +60,6 @@ Click a screenshot to view it full size.
 | MySQL                  | 5.1+                             | Supported                                   |
 | MariaDB                | 10.0+                            | Supported                                   |
 | SQLite                 | SQLite 3.x                       | Supported                                   |
-| DuckDB                 | 2.x                              | Supported (embedded file, bundled v2.0.1)   |
 | SQL Server             | 2016+                            | Supported                                   |
 | PostgreSQL             | 9.3+                             | Supported                                   |
 | Oracle                 | 19c+                             | Supported (19c / 21c / 26ai tested)         |
@@ -76,7 +75,7 @@ Click a screenshot to view it full size.
   HTTP tunnels, plus Import Connections (DBear, Navicat, DBX) and Export Connections. Passwords
   are encrypted on disk (XChaCha20-Poly1305) and never stored in a profile.
 - **Databases & schemas** — enumerate databases and create, edit or delete them where the engine
-  allows; SQL Server, PostgreSQL, Oracle and DuckDB show their schemas as a tree level.
+  allows; SQL Server, PostgreSQL and Oracle show their schemas as a tree level.
 - **Tables & views** — searchable object lists with sortable, resizable columns; a paginated data
   grid with in-place editing, Excel-like multi-range selection, copy / paste, sorting, a tree-shaped
   filter builder, field layout (hide / reorder), a selected-cell sum, and dropping / emptying /
@@ -144,7 +143,6 @@ cargo run -p dbear-app
 - `crates/dbear-core` — engine-agnostic domain: driver/connection traits and models.
 - `crates/dbear-mysql` — MySQL and MariaDB drivers.
 - `crates/dbear-sqlite` — SQLite driver.
-- `crates/dbear-duckdb` — DuckDB driver (embedded file database, bundled engine with JSON/Parquet).
 - `crates/dbear-sqlserver` — SQL Server driver.
 - `crates/dbear-postgresql` — PostgreSQL driver.
 - `crates/dbear-oracle` — Oracle driver (Oracle's pure-Rust `oracledb` thin driver, no Instant

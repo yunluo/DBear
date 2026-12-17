@@ -7084,7 +7084,7 @@ fn temporal_has_time(data_type: &str) -> bool {
 }
 
 /// Like [`temporal_has_time`], but Oracle's `DATE` is a datetime (always carries a time of day),
-/// unlike the date-only `date` types of MySQL/PostgreSQL/SQLite/SQL Server/DuckDB. Without this
+/// unlike the date-only `date` types of MySQL/PostgreSQL/SQLite/SQL Server. Without this
 /// the picker dropped the time part when editing or filtering an Oracle DATE cell.
 fn temporal_has_time_for_dialect(data_type: &str, dialect: DriverDialect) -> bool {
     temporal_has_time(data_type)

@@ -106,8 +106,6 @@ impl AppView {
         match self.driver_dialect(connection_index) {
             dbear_core::DriverDialect::Mysql => TargetEngine::MySql,
             dbear_core::DriverDialect::Postgres => TargetEngine::Postgres,
-            // DuckDB accepts PostgreSQL's DDL type names; the import type mapping targets them.
-            dbear_core::DriverDialect::DuckDb => TargetEngine::Postgres,
             dbear_core::DriverDialect::Sqlite => TargetEngine::Sqlite,
             dbear_core::DriverDialect::SqlServer => TargetEngine::SqlServer,
             dbear_core::DriverDialect::Oracle => TargetEngine::Oracle,
