@@ -736,6 +736,7 @@ fn filter_fragment(
                         .map(|inner| format!("({inner})"))
                 }
             }
+            FilterNode::Expression(expression) => expression.sql_fragment(),
         };
         let Some(piece) = piece else {
             continue;

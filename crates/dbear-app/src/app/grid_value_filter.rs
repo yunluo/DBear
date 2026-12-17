@@ -510,7 +510,7 @@ pub(super) fn remove_column_list_conditions(nodes: &[FilterNode], column: &str) 
                         condition.operator,
                         FilterOperator::InList | FilterOperator::NotInList
                     ) => {}
-            FilterNode::Condition(_) => out.push(node.clone()),
+            FilterNode::Condition(_) | FilterNode::Expression(_) => out.push(node.clone()),
             FilterNode::Group(group) => {
                 let children = remove_column_list_conditions(&group.children, column);
                 if children.is_empty() {

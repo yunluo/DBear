@@ -1949,6 +1949,7 @@ fn filter_fragment(
                     filter_fragment(&group.children, quote, binds).map(|inner| format!("({inner})"))
                 }
             }
+            FilterNode::Expression(expression) => expression.sql_fragment(),
         };
         let Some(piece) = piece else {
             continue;

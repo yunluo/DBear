@@ -51,7 +51,7 @@ pub(super) fn filter_node<'a>(nodes: &'a [FilterNode], path: &[usize]) -> Option
     }
     match filter_node(nodes, parents)? {
         FilterNode::Group(group) => group.children.get(*index),
-        FilterNode::Condition(_) => None,
+        FilterNode::Condition(_) | FilterNode::Expression(_) => None,
     }
 }
 
@@ -65,7 +65,7 @@ pub(super) fn filter_node_mut<'a>(
     }
     match filter_node_mut(nodes, parents)? {
         FilterNode::Group(group) => group.children.get_mut(*index),
-        FilterNode::Condition(_) => None,
+        FilterNode::Condition(_) | FilterNode::Expression(_) => None,
     }
 }
 
@@ -79,7 +79,7 @@ fn filter_children_mut<'a>(
     }
     match filter_node_mut(nodes, path)? {
         FilterNode::Group(group) => Some(&mut group.children),
-        FilterNode::Condition(_) => None,
+        FilterNode::Condition(_) | FilterNode::Expression(_) => None,
     }
 }
 
@@ -88,6 +88,7 @@ fn collect_condition_columns<'a>(nodes: &'a [FilterNode], out: &mut Vec<&'a str>
         match node {
             FilterNode::Condition(condition) => out.push(condition.column.as_str()),
             FilterNode::Group(group) => collect_condition_columns(&group.children, out),
+            FilterNode::Expression(_) => {}
         }
     }
 }
@@ -1676,7 +1677,7 @@ impl GridView {
         }
         let current = filter_node(&self.state.filter_draft, &path).and_then(|node| match node {
             FilterNode::Condition(condition) => Some(condition.column.clone()),
-            FilterNode::Group(_) => None,
+            FilterNode::Group(_) | FilterNode::Expression(_) => None,
         });
         self.filter_date_picker = None;
         self.filter_field_search.clear();
@@ -2109,10 +2110,80 @@ impl GridView {
         self.filter_date_picker = None;
         self.filter_field_dropdown = None;
         self.filter_field_focus_pending = false;
+        // The visual builder and the top-bar SQL expression are two views of the same WHERE:
+        // applying the builder replaces whatever raw expression was active.
+        self.state.filter_expression.clear();
+        self.sync_filter_expression_input(cx);
         self.state.filters = self.state.filter_draft.clone();
         self.state.page_index = 0;
         self.sync_page_input(cx);
         self.load_page(cx);
+    }
+
+    /// Apply the top filter bar's SQL expression (Enter or the run button): like DBeaver's
+    /// result filter, the expression becomes the table's `WHERE` and clears the visual builder
+    /// conditions. An empty expression clears every filter.
+    pub(super) fn apply_filter_expression(&mut self, cx: &mut Context<'_, Self>) {
+        if self.state.sql.is_some() || self.state.key_status.is_some() {
+            return;
+        }
+        let expression = self
+            .filter_expression_input
+            .read(cx)
+            .current_text(cx)
+            .unwrap_or_else(|| self.filter_expression_text.clone())
+            .trim()
+            .to_string();
+        self.filter_expression_text = expression.clone();
+        if self.guard_pending(GridNav::FilterExpression(expression.clone()), cx) {
+            return;
+        }
+        self.apply_filter_expression_now(expression, cx);
+    }
+
+    /// The top filter bar's clear button: drop both the SQL expression and the visual builder's
+    /// conditions and reload the first page.
+    pub(super) fn clear_grid_filter_expression(&mut self, cx: &mut Context<'_, Self>) {
+        if self.state.sql.is_some() || self.state.key_status.is_some() {
+            return;
+        }
+        if self.guard_pending(GridNav::FilterExpression(String::new()), cx) {
+            return;
+        }
+        self.apply_filter_expression_now(String::new(), cx);
+    }
+
+    /// Install a raw SQL `WHERE` expression (empty clears every condition) and reload page 0.
+    pub(super) fn apply_filter_expression_now(
+        &mut self,
+        expression: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let expression = expression.trim().to_string();
+        self.state.filter_expression = expression;
+        self.state.filters.clear();
+        self.state.filter_draft.clear();
+        self.state.filter_open = false;
+        // Replaced filter tree: drop cached row controls so reopening the builder starts clean.
+        self.filter_value_inputs.clear();
+        self.filter_operator_combos.clear();
+        self.filter_date_picker = None;
+        self.filter_field_dropdown = None;
+        self.filter_field_search.clear();
+        self.filter_field_focus_pending = false;
+        self.sync_filter_expression_input(cx);
+        self.state.page_index = 0;
+        self.sync_page_input(cx);
+        self.load_page(cx);
+    }
+
+    /// Push the applied expression into the top filter bar's field without echoing it back as an
+    /// edit.
+    fn sync_filter_expression_input(&mut self, cx: &mut Context<'_, Self>) {
+        let text = self.state.filter_expression.clone();
+        self.filter_expression_text = text.clone();
+        self.filter_expression_input
+            .update(cx, |input, cx| input.set_text(text, cx));
     }
 
     /// Fold every control of the filter panel into the draft before it is applied: a typed value
@@ -2500,6 +2571,8 @@ impl GridView {
         self.state.filters = filters.clone();
         self.state.filter_draft = filters;
         self.state.filter_open = false;
+        self.state.filter_expression.clear();
+        self.sync_filter_expression_input(cx);
         self.state.page_index = 0;
         // The replaced filter tree may reuse the old node paths: drop the cached filter controls
         // so reopening the panel builds them from the new conditions instead of showing stale
@@ -2545,6 +2618,9 @@ impl GridView {
             }
             GridNav::SetFilters(filters) => self.apply_reference_filter_now(filters, cx),
             GridNav::Filter => self.filter_apply_now(cx),
+            GridNav::FilterExpression(expression) => {
+                self.apply_filter_expression_now(expression, cx)
+            }
             GridNav::Refresh => self.refresh_now(cx),
             GridNav::PageSize(size) => self.page_size_apply_now(size, cx),
         }

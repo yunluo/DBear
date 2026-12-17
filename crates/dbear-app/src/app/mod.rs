@@ -2174,6 +2174,10 @@ struct GridView {
     filter_operator_combos: BTreeMap<Vec<usize>, Entity<ComboBox>>,
     /// The condition row whose field dropdown is open, keyed by its node path.
     filter_field_dropdown: Option<Vec<usize>>,
+    /// The top filter bar's SQL expression input (DBeaver's result filter expression) and the
+    /// text mirrored from it for the clear button and disabled state.
+    filter_expression_input: Entity<TextInput>,
+    filter_expression_text: String,
     /// The open field dropdown's search text; filters the field list as the user types.
     filter_field_search: String,
     /// The field dropdown's search box.
@@ -2617,6 +2621,9 @@ enum GridNav {
     /// discarded.
     ValueFilter(Vec<FilterNode>),
     Filter,
+    /// The raw SQL `WHERE` expression from the top filter bar, applied once pending edits are
+    /// discarded.
+    FilterExpression(String),
     Refresh,
     /// The page size to apply once the user confirms discarding pending edits.
     PageSize(u64),

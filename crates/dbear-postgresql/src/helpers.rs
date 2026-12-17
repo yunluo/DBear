@@ -453,6 +453,7 @@ fn filter_fragment(
                         .map(|inner| format!("({inner})"))
                 }
             }
+            FilterNode::Expression(expression) => expression.sql_fragment(),
         };
         let Some(piece) = piece else {
             continue;
@@ -845,6 +846,30 @@ mod tests {
              AND \"age\" BETWEEN CAST($2 AS integer) AND CAST($3 AS integer)"
         );
         assert_eq!(values, vec!["ann", "18", "30"]);
+    }
+
+    #[test]
+    fn raw_sql_expression_is_embedded_and_joined_with_conditions() {
+        let columns = vec![column("id", "integer")];
+        let mut equals = FilterCondition::new("id");
+        equals.value = "7".to_string();
+        let expression =
+            FilterNode::Expression(dbear_core::FilterExpression::new("name ILIKE 'a%'"));
+        let (clause, values) =
+            filter_clause(&[FilterNode::Condition(equals), expression], &columns);
+        assert_eq!(
+            clause,
+            " WHERE \"id\" = CAST($1 AS integer) AND (name ILIKE 'a%')"
+        );
+        assert_eq!(values, vec!["7"]);
+        let (clause, values) = filter_clause(
+            &[FilterNode::Expression(dbear_core::FilterExpression::new(
+                "  ",
+            ))],
+            &columns,
+        );
+        assert_eq!(clause, "");
+        assert!(values.is_empty());
     }
 
     #[test]

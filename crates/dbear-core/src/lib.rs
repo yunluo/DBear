@@ -33,8 +33,8 @@ pub use error::{Error, Result};
 pub use model::{
     BackupObjectKind, CatalogKind, CatalogList, CellValue, CheckDef, CollectionDefinition,
     ColumnDef, ColumnInfo, ConnectionConfig, ConnectionProfile, DatabaseInfo, DatabaseOptions,
-    DriverId, ExcludeDef, FilterCondition, FilterConjunction, FilterGroup, FilterNode,
-    FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, LockInfo, MetadataHit,
+    DriverId, ExcludeDef, FilterCondition, FilterConjunction, FilterExpression, FilterGroup,
+    FilterNode, FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, LockInfo, MetadataHit,
     MetadataHitKind, MetadataSearch, ObjectCreate, ObjectDump, ObjectKind, ObjectNamespace,
     OptimizationForeignKeyStats, OptimizationIndexColumn, OptimizationIndexStats,
     OptimizationSnapshot, OptimizationTableStats, OracleCatalog, PageRequest, QueryResult,

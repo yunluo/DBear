@@ -1,7 +1,9 @@
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
+use super::grid_toolbar::make_filter_expression_input;
 use super::grid_toolbar::make_filter_field_search_input;
 use super::grid_value_filter::make_value_filter_search_input;
+use super::sidebar::column_type_icon;
 use super::*;
 use gpui::HitboxBehavior;
 use gpui_kit::component::empty::{
@@ -79,6 +81,7 @@ impl GridView {
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
         let value_filter_search_input = make_value_filter_search_input(theme, weak.clone(), cx);
         let filter_field_search_input = make_filter_field_search_input(theme, weak.clone(), cx);
+        let filter_expression_input = make_filter_expression_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
         Self {
             state,
@@ -142,6 +145,8 @@ impl GridView {
             filter_field_dropdown: None,
             filter_field_search: String::new(),
             filter_field_search_input,
+            filter_expression_input,
+            filter_expression_text: String::new(),
             filter_field_highlight: 0,
             filter_field_focus_pending: false,
             filter_field_anchors: Rc::new(RefCell::new(BTreeMap::new())),
@@ -494,6 +499,17 @@ impl Render for GridView {
                 })
                 .border_r_1()
                 .border_color(rgb(theme.grid_line))
+                .when(!key_page && !column.data_type.is_empty(), |head| {
+                    // DBeaver-style inline column type icon (123 for numbers, A-Z for text, ...)
+                    // before the field name; it costs no header height.
+                    head.child(
+                        img(column_type_icon(&column.data_type))
+                            .w(px(13.0))
+                            .h(px(13.0))
+                            .flex_none()
+                            .mr_1(),
+                    )
+                })
                 .child(if key_page {
                     div()
                         .text_size(px(11.5))

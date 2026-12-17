@@ -211,6 +211,7 @@ impl Palette {
             icon_view: pick(ICON_VIEWS, dark),
 
             warning: tokens.warning,
+            success: tokens.success,
             danger: tokens.error,
             neutral: mix(ink, card, if dark { 28 } else { 35 }),
 

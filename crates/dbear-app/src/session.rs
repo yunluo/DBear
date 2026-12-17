@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use dbear_core::{
     CellValue, ColumnInfo, Connection, ConnectionProfile, DriverDialect, FilterCondition,
-    FilterConjunction, FilterNode, FilterOperator, QueryResult, RoutineDetails, RoutineInfo,
-    RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails,
+    FilterConjunction, FilterExpression, FilterNode, FilterOperator, QueryResult, RoutineDetails,
+    RoutineInfo, RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails,
 };
 use gpui::ScrollHandle;
 
@@ -1263,6 +1263,10 @@ pub struct GridState {
     pub sort_draft: Vec<SortRule>,
     /// The `WHERE` tree applied to the table when pages are fetched.
     pub filters: Vec<FilterNode>,
+    /// A raw SQL `WHERE` expression typed into the top filter bar (DBeaver's "Enter a SQL
+    /// expression to filter results"). Applied together with [`Self::filters`]; the visual
+    /// builder and the expression bar each clear the other when applied.
+    pub filter_expression: String,
     /// Whether the filter builder panel is expanded below the toolbar.
     pub filter_open: bool,
     /// The panel's working copy of the tree while it is open; applied on `Apply`.
@@ -1291,7 +1295,7 @@ pub fn compute_column_widths(columns: &[ColumnInfo], rows: &[Vec<CellValue>]) ->
 
     widths
         .into_iter()
-        .map(|width| (width as f32 * 7.2 + 22.0 + SORT_BADGE_ALLOWANCE).clamp(56.0, 260.0))
+        .map(|width| (width as f32 * 7.2 + 34.0 + SORT_BADGE_ALLOWANCE).clamp(56.0, 260.0))
         .collect()
 }
 
@@ -1495,6 +1499,7 @@ fn filter_display_fragment(filter: &[FilterNode], dialect: DriverDialect) -> Opt
                         .map(|inner| format!("({inner})"))
                 }
             }
+            FilterNode::Expression(expression) => expression.sql_fragment(),
         };
         let Some(piece) = piece else {
             continue;
@@ -1629,7 +1634,7 @@ impl GridState {
             self.dialect,
             &self.database,
             &self.table,
-            &self.filters,
+            &self.filter_conditions(),
             &self.sort_columns(),
             &self.all_columns,
             offset,
@@ -1638,9 +1643,15 @@ impl GridState {
     }
 
     /// The filter tree as an engine-agnostic `WHERE`. Disabled/incomplete nodes are pruned here;
-    /// the driver also skips them and drops any group left empty.
+    /// the driver also skips them and drops any group left empty. A non-empty top-bar SQL
+    /// expression is appended as a single [`FilterNode::Expression`] node.
     pub fn filter_conditions(&self) -> Vec<FilterNode> {
-        self.filters.clone()
+        let mut nodes = self.filters.clone();
+        let expression = self.filter_expression.trim();
+        if !expression.is_empty() {
+            nodes.push(FilterNode::Expression(FilterExpression::new(expression)));
+        }
+        nodes
     }
 
     /// The enabled sort rules, in panel order, as an engine-agnostic `ORDER BY`.
@@ -2047,6 +2058,20 @@ mod tests {
         last.order = last.resolved_order(&table);
         last.invert_visibility_in(&set(&["b"]));
         assert_eq!(last.hidden, hidden(&["a", "c", "d"]));
+    }
+
+    #[test]
+    fn the_display_statement_includes_the_raw_filter_expression() {
+        let clause = filter_display_clause(
+            &[FilterNode::Expression(FilterExpression::new("id > 10"))],
+            DriverDialect::Postgres,
+        );
+        assert_eq!(clause, " WHERE (id > 10)");
+        let clause = filter_display_clause(
+            &[FilterNode::Expression(FilterExpression::new("  "))],
+            DriverDialect::Postgres,
+        );
+        assert_eq!(clause, "");
     }
 
     /// Each engine's paging statement is shown with its own quoting and paging syntax, so a

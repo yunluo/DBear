@@ -1641,6 +1641,7 @@ fn filter_fragment(filter: &[FilterNode], binds: &mut Vec<String>) -> Option<Str
                     filter_fragment(&group.children, binds).map(|inner| format!("({inner})"))
                 }
             }
+            FilterNode::Expression(expression) => expression.sql_fragment(),
         };
         let Some(piece) = piece else {
             continue;

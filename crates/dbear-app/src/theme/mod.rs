@@ -121,6 +121,7 @@ pub struct Theme {
 
     // 状态色
     pub warning: u32,
+    pub success: u32,
     pub danger: u32,
     pub neutral: u32,
 

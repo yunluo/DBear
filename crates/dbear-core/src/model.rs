@@ -579,13 +579,42 @@ impl Default for FilterCondition {
     }
 }
 
-/// A node of the filter tree: a single comparison or a parenthesized sub-group. Siblings are
-/// combined by each node's own conjunction (so a group may mix `AND` and `OR`), and a group
-/// renders as `( ... )` in the `WHERE` clause.
+/// A raw SQL `WHERE` expression typed into the result filter bar (DBeaver's "Enter a SQL
+/// expression to filter results"). Unlike [`FilterCondition`] it is engine-specific text: each
+/// driver embeds the expression verbatim, parenthesized, with no bound parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterExpression {
+    pub expression: String,
+    pub conjunction: FilterConjunction,
+    pub enabled: bool,
+}
+
+impl FilterExpression {
+    pub fn new(expression: impl Into<String>) -> Self {
+        Self {
+            expression: expression.into(),
+            conjunction: FilterConjunction::And,
+            enabled: true,
+        }
+    }
+
+    /// The parenthesized SQL fragment this expression contributes, or `None` when disabled or
+    /// blank. Drivers embed it verbatim (no bound parameters).
+    pub fn sql_fragment(&self) -> Option<String> {
+        (self.enabled && !self.expression.trim().is_empty())
+            .then(|| format!("({})", self.expression.trim()))
+    }
+}
+
+/// A node of the filter tree: a single comparison, a parenthesized sub-group, or a raw SQL
+/// expression typed into the result filter bar. Siblings are combined by each node's own
+/// conjunction (so a group may mix `AND` and `OR`), and a group renders as `( ... )` in the
+/// `WHERE` clause.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterNode {
     Condition(FilterCondition),
     Group(FilterGroup),
+    Expression(FilterExpression),
 }
 
 impl FilterNode {
@@ -594,6 +623,7 @@ impl FilterNode {
         match self {
             FilterNode::Condition(condition) => condition.conjunction,
             FilterNode::Group(group) => group.conjunction,
+            FilterNode::Expression(expression) => expression.conjunction,
         }
     }
 
@@ -601,6 +631,7 @@ impl FilterNode {
         match self {
             FilterNode::Condition(condition) => condition.conjunction = conjunction,
             FilterNode::Group(group) => group.conjunction = conjunction,
+            FilterNode::Expression(expression) => expression.conjunction = conjunction,
         }
     }
 
@@ -609,6 +640,7 @@ impl FilterNode {
         match self {
             FilterNode::Condition(condition) => condition.enabled,
             FilterNode::Group(group) => group.enabled,
+            FilterNode::Expression(expression) => expression.enabled,
         }
     }
 
@@ -616,6 +648,7 @@ impl FilterNode {
         match self {
             FilterNode::Condition(condition) => condition.enabled = enabled,
             FilterNode::Group(group) => group.enabled = enabled,
+            FilterNode::Expression(expression) => expression.enabled = enabled,
         }
     }
 
@@ -636,6 +669,9 @@ impl FilterNode {
             }
             FilterNode::Group(group) => {
                 group.enabled && group.children.iter().any(FilterNode::effective)
+            }
+            FilterNode::Expression(expression) => {
+                expression.enabled && !expression.expression.trim().is_empty()
             }
         }
     }
@@ -1516,6 +1552,21 @@ mod filter_effective_tests {
             .children
             .push(condition("id", FilterOperator::Equal, ""));
         assert!(!filter_is_effective(&[FilterNode::Group(empty_group)]));
+    }
+
+    #[test]
+    fn a_raw_sql_expression_filters_and_renders_parenthesized() {
+        let mut raw = FilterExpression::new("  id > 10  ");
+        let expression = FilterNode::Expression(raw.clone());
+        assert!(expression.effective());
+        assert_eq!(raw.sql_fragment().as_deref(), Some("(id > 10)"));
+        assert!(filter_is_effective(&[expression.clone()]));
+        raw.enabled = false;
+        assert_eq!(raw.sql_fragment(), None);
+        let disabled = FilterNode::Expression(raw);
+        assert!(!disabled.effective());
+        assert!(!filter_is_effective(&[disabled]));
+        assert!(!FilterNode::Expression(FilterExpression::new("   ")).effective());
     }
 }
 

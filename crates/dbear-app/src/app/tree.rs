@@ -2640,6 +2640,7 @@ impl AppView {
             sort_open: false,
             sort_draft: Vec::new(),
             filters: filters.clone(),
+            filter_expression: String::new(),
             filter_open: false,
             filter_draft: filters,
             elapsed: None,

@@ -1,6 +1,7 @@
 use super::grid::filter_node;
 use super::sidebar::column_type_icon;
 use super::*;
+use dbear_core::filter_is_effective;
 use gpui_kit::base::Placement;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -72,6 +73,35 @@ pub(super) fn make_filter_field_search_input(
     })
 }
 
+/// The top filter bar's SQL expression input (DBeaver's result filter): Enter or the run button
+/// applies the expression as the table's `WHERE`.
+pub(super) fn make_filter_expression_input(
+    theme: Theme,
+    weak: WeakEntity<GridView>,
+    cx: &mut Context<'_, GridView>,
+) -> Entity<TextInput> {
+    let options = TextInputOptions {
+        placeholder: t!("grid.filter_expression_placeholder").to_string().into(),
+        text_size: Some(12.0),
+        size: Some(gpui_kit::component::Size::XSmall),
+        ..Default::default()
+    };
+    let change = weak.clone();
+    let submit = weak;
+    cx.new(move |cx| {
+        TextInput::new(theme, "", options, cx)
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = change.update(cx, |grid, cx| {
+                    grid.filter_expression_text = text.to_string();
+                    cx.notify();
+                });
+            }))
+            .on_submit(Rc::new(move |_window, cx| {
+                let _ = submit.update(cx, |grid, cx| grid.apply_filter_expression(cx));
+            }))
+    })
+}
+
 impl GridView {
     /// A compact running-fetch indicator for grids without a table body to overlay — the SQL
     /// result status bar and the designer preview. Table grids use the centered
@@ -92,7 +122,20 @@ impl GridView {
         // A key's detail grid is a content editor (hash fields, list items, ...), not a table:
         // WHERE/sort/field layout do not apply.
         let key_value = self.state.key_status.is_some();
-        div()
+        let filter_available = !key_value && self.state.sql.is_none();
+        let show_sql_available =
+            !self.state.documents && (!self.state.sql().is_empty() || self.state.editable);
+        let expression_active = !self.state.filter_expression.trim().is_empty();
+        let filter_active = expression_active || filter_is_effective(&self.state.filters);
+        let divider = || {
+            div()
+                .w(px(1.0))
+                .h(px(14.0))
+                .mx_0p5()
+                .flex_none()
+                .bg(rgb(theme.border))
+        };
+        let mut bar = div()
             .flex()
             .flex_row()
             .items_center()
@@ -102,77 +145,215 @@ impl GridView {
             .flex_none()
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(self.grid_tool_button(
-                "grid-filter",
-                "icons/filter.svg",
-                t!("grid.filter").to_string(),
-                theme.text,
-                !key_value && self.state.sql.is_none(),
-                self.state.filter_open,
-                false,
-                cx.listener(|this, _event, _window, cx| this.toggle_filter_panel(cx)),
-            ))
-            .child(self.grid_tool_button(
-                "grid-sort",
-                "icons/sort.svg",
-                t!("grid.sort").to_string(),
-                theme.text,
-                !key_value && self.state.sql.is_none(),
-                self.state.sort_open,
-                false,
-                cx.listener(|this, _event, _window, cx| this.toggle_sort_panel(cx)),
-            ))
-            .child(self.grid_tool_button(
-                "grid-import",
-                "icons/import.svg",
-                t!("grid.import").to_string(),
-                theme.icon_views,
-                !key_value && self.state.sql.is_none(),
-                false,
-                false,
-                cx.listener(|this, _event, _window, cx| this.open_grid_import(cx)),
-            ))
-            .child(self.grid_tool_button(
-                "grid-export",
-                "icons/export.svg",
-                t!("grid.export").to_string(),
-                theme.icon_views,
-                self.state.sql.is_none() && !self.state.all_columns.is_empty(),
-                false,
-                false,
-                cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
-            ))
-            .child({
-                // The 字段筛选 item toggles the popup; while the popup is open its click-away
-                // backdrop covers this button too, so a second press dismisses rather than
-                // re-opening. The wrapper only reports the button's position, which anchors the
-                // popup directly under it. One icon serves both states: it is colourless while the
-                // grid shows the table's natural field set and gains the brand colour once a field
-                // is hidden or re-ordered (i.e. once 确定 applied a layout).
-                let anchor = self.field_filter_anchor.clone();
-                let configured = self.state.field_layout_configured();
+            .border_color(rgb(theme.border));
+
+        // DBeaver's active-object label / Show SQL: the leftmost control of the result filter
+        // bar, green text with an object icon; clicking opens the Show SQL popup.
+        if show_sql_available {
+            let tint = if self.show_sql_open {
+                theme.brand
+            } else {
+                theme.success
+            };
+            bar = bar.child(
                 div()
+                    .id("grid-show-sql")
                     .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .h(px(20.0))
                     .flex_none()
-                    .on_children_prepainted(move |bounds, _window, _cx| {
-                        if let Some(first) = bounds.first() {
-                            *anchor.borrow_mut() = Point::new(first.left(), first.top());
-                        }
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(rgb(tint))
+                    .when(self.show_sql_open, move |style| {
+                        style.bg(rgb(theme.brand_muted))
                     })
-                    .child(self.grid_tool_button(
-                        "grid-field-filter",
-                        "icons/field_filter.svg",
-                        t!("grid.fields").to_string(),
-                        self.field_filter_color(),
-                        !key_value
-                            && self.state.sql.is_none()
-                            && !self.state.all_columns.is_empty(),
-                        configured && self.field_filter_open,
-                        false,
-                        cx.listener(|this, _event, _window, cx| this.toggle_field_filter(cx)),
-                    ))
-            })
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .tooltip(ui::text_tooltip(t!("grid.show_sql").to_string()))
+                    .on_click(cx.listener(|this, _event, _window, cx| this.toggle_show_sql(cx)))
+                    .child(
+                        svg()
+                            .path("icons/table.svg")
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .flex_none()
+                            .text_color(rgb(tint)),
+                    )
+                    .child(t!("grid.show_sql").to_string()),
+            );
+            bar = bar.child(divider());
+        }
+
+        // DBeaver's result filter expression: a SQL condition over the table's rows, applied on
+        // Enter or the run button (and cleared with the eraser next to them).
+        let expression_box = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .min_w(px(140.0))
+            .h(px(20.0))
+            .rounded_sm()
+            .bg(rgb(theme.input_bg))
+            .border_1()
+            .border_color(rgb(if expression_active {
+                theme.brand
+            } else {
+                theme.border
+            }))
+            .overflow_hidden();
+        if filter_available {
+            bar = bar.child(
+                expression_box.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .child(self.filter_expression_input.clone()),
+                ),
+            );
+            bar = bar.child(
+                div()
+                    .id("grid-filter-expression-apply")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .flex_none()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .tooltip(ui::text_tooltip(t!("grid.apply").to_string()))
+                    .on_click(
+                        cx.listener(|this, _event, _window, cx| this.apply_filter_expression(cx)),
+                    )
+                    .child(
+                        svg()
+                            .path("icons/run.svg")
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .flex_none()
+                            .text_color(rgb(theme.success)),
+                    ),
+            );
+            if filter_active {
+                bar = bar.child(
+                    div()
+                        .id("grid-filter-expression-clear")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .flex_none()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                        .tooltip(ui::text_tooltip(t!("grid.filter_clear").to_string()))
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.clear_grid_filter_expression(cx)
+                        }))
+                        .child(
+                            svg()
+                                .path("icons/cross.svg")
+                                .w(px(11.0))
+                                .h(px(11.0))
+                                .flex_none()
+                                .text_color(rgb(theme.text_muted)),
+                        ),
+                );
+            }
+        } else {
+            bar = bar.child(
+                expression_box.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_1()
+                        .h_full()
+                        .px_2()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("grid.filter_expression_not_supported").to_string()),
+                ),
+            );
+        }
+        bar = bar.child(divider());
+
+        bar.child(self.grid_tool_button(
+            "grid-filter",
+            "icons/filter.svg",
+            t!("grid.filter").to_string(),
+            theme.text,
+            !key_value && self.state.sql.is_none(),
+            self.state.filter_open,
+            false,
+            cx.listener(|this, _event, _window, cx| this.toggle_filter_panel(cx)),
+        ))
+        .child(self.grid_tool_button(
+            "grid-sort",
+            "icons/sort.svg",
+            t!("grid.sort").to_string(),
+            theme.text,
+            !key_value && self.state.sql.is_none(),
+            self.state.sort_open,
+            false,
+            cx.listener(|this, _event, _window, cx| this.toggle_sort_panel(cx)),
+        ))
+        .child(self.grid_tool_button(
+            "grid-import",
+            "icons/import.svg",
+            t!("grid.import").to_string(),
+            theme.icon_views,
+            !key_value && self.state.sql.is_none(),
+            false,
+            false,
+            cx.listener(|this, _event, _window, cx| this.open_grid_import(cx)),
+        ))
+        .child(self.grid_tool_button(
+            "grid-export",
+            "icons/export.svg",
+            t!("grid.export").to_string(),
+            theme.icon_views,
+            self.state.sql.is_none() && !self.state.all_columns.is_empty(),
+            false,
+            false,
+            cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
+        ))
+        .child({
+            // The 字段筛选 item toggles the popup; while the popup is open its click-away
+            // backdrop covers this button too, so a second press dismisses rather than
+            // re-opening. The wrapper only reports the button's position, which anchors the
+            // popup directly under it. One icon serves both states: it is colourless while the
+            // grid shows the table's natural field set and gains the brand colour once a field
+            // is hidden or re-ordered (i.e. once 确定 applied a layout).
+            let anchor = self.field_filter_anchor.clone();
+            let configured = self.state.field_layout_configured();
+            div()
+                .flex()
+                .flex_none()
+                .on_children_prepainted(move |bounds, _window, _cx| {
+                    if let Some(first) = bounds.first() {
+                        *anchor.borrow_mut() = Point::new(first.left(), first.top());
+                    }
+                })
+                .child(self.grid_tool_button(
+                    "grid-field-filter",
+                    "icons/field_filter.svg",
+                    t!("grid.fields").to_string(),
+                    self.field_filter_color(),
+                    !key_value && self.state.sql.is_none() && !self.state.all_columns.is_empty(),
+                    configured && self.field_filter_open,
+                    false,
+                    cx.listener(|this, _event, _window, cx| this.toggle_field_filter(cx)),
+                ))
+        })
     }
 
     /// Open the Import Wizard scoped to this grid's database, defaulting a single source table to
@@ -804,6 +985,7 @@ impl GridView {
                     });
                     column = column.child(self.render_filter_boundary_row(prefix, next, cx));
                 }
+                FilterNode::Expression(_) => {}
             }
             prefix.pop();
         }
@@ -1056,7 +1238,7 @@ impl GridView {
         let list_max_height = (f32::from(pane.size.height) - top - 48.0).clamp(100.0, 320.0);
         let current = filter_node(&self.state.filter_draft, &path).and_then(|node| match node {
             FilterNode::Condition(condition) => Some(condition.column.clone()),
-            FilterNode::Group(_) => None,
+            FilterNode::Group(_) | FilterNode::Expression(_) => None,
         });
         let visible = self.filter_field_visible_indices();
         let highlight = self
@@ -1425,7 +1607,7 @@ impl GridView {
         let operator = condition
             .map(|node| match node {
                 FilterNode::Condition(condition) => condition.operator,
-                FilterNode::Group(_) => FilterOperator::Equal,
+                FilterNode::Group(_) | FilterNode::Expression(_) => FilterOperator::Equal,
             })
             .unwrap_or(FilterOperator::Equal);
         let enabled = if slot == 0 {
@@ -2129,9 +2311,12 @@ impl GridView {
         if (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar {
             bar = bar.child(self.render_loading_spinner());
         }
-        // DBeaver's Show SQL: the generated statement in a popup instead of a permanent strip,
-        // leaving the grid body to take the full height.
-        if !self.state.documents && (!self.state.sql().is_empty() || self.state.editable) {
+        // Query-result grids hide the top filter bar (`show_toolbar == false`), so their Show SQL
+        // entry stays in the footer; table grids carry it at the toolbar's left, like DBeaver.
+        if !self.state.show_toolbar
+            && !self.state.documents
+            && (!self.state.sql().is_empty() || self.state.editable)
+        {
             bar = bar.child(self.grid_action_button(
                 "grid-show-sql",
                 "icons/code.svg",
