@@ -306,6 +306,7 @@ impl GridView {
             false,
             cx.listener(|this, _event, _window, cx| this.toggle_sort_panel(cx)),
         ))
+        .child(divider())
         .child(self.grid_tool_button(
             "grid-import",
             "icons/import.svg",
@@ -326,6 +327,7 @@ impl GridView {
             false,
             cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
         ))
+        .child(divider())
         .child({
             // The 字段筛选 item toggles the popup; while the popup is open its click-away
             // backdrop covers this button too, so a second press dismisses rather than
@@ -432,11 +434,11 @@ impl GridView {
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(20.0))
+            .justify_center()
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex_none()
             .rounded_sm()
-            .text_size(px(12.0))
             .text_color(rgb(color))
             .when(selected, move |style| style.bg(rgb(theme.tree_selected_bg)))
             .when(enabled, move |style| {
@@ -448,12 +450,11 @@ impl GridView {
             .child(
                 svg()
                     .path(icon)
-                    .w(px(16.0))
-                    .h(px(16.0))
+                    .w(px(14.0))
+                    .h(px(14.0))
                     .flex_none()
                     .text_color(rgb(color)),
-            )
-            .child(label);
+            );
         if has_arrow {
             item = item.child(
                 svg()
@@ -464,7 +465,7 @@ impl GridView {
                     .text_color(rgb(theme.text_muted)),
             );
         }
-        item
+        item.tooltip(ui::text_tooltip(label))
     }
 
     pub(super) fn render_sort_panel(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {

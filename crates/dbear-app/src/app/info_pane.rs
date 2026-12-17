@@ -536,7 +536,7 @@ impl Render for SidebarHost {
             }
         });
 
-        // The search box's two tree actions: locate the active tab and collapse everything.
+        // The navigator toolbar actions: locate the active tab and collapse everything.
         let locate_app = self.app.clone();
         let collapse_app = self.app.clone();
 
@@ -549,16 +549,11 @@ impl Render for SidebarHost {
             .border_r_1()
             .border_color(rgb(theme.border))
             .on_mouse_down(MouseButton::Right, menu)
-            // The connection tree's search box sits at the top of the sidebar (Navicat's
-            // layout): it filters 连接 → 数据库 → 模式 → 表 (see `sidebar`), and belongs
-            // here rather than inside the scroll area so it stays put while the tree
-            // scrolls.
+            // Keep the navigator heading and its actions fixed above the scrollable object tree.
             .child(
                 div()
                     .flex_none()
                     .w_full()
-                    .px_1()
-                    .pt_1()
                     // The tree's blank-area right-click menu belongs to the tree below, not
                     // to the search field above it.
                     .on_mouse_down(
@@ -572,8 +567,20 @@ impl Render for SidebarHost {
                             .items_center()
                             .gap_1()
                             .w_full()
-                            .h(px(24.0))
-                            .child(div().flex_1().min_w(px(0.0)).h_full().child(search))
+                            .h(px(28.0))
+                            .px_2()
+                            .bg(rgb(theme.toolbar_bg))
+                            .border_b_1()
+                            .border_color(rgb(theme.border))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.text))
+                                    .child(t!("sidebar.title").to_string()),
+                            )
                             .child(
                                 ui::icon_button(
                                     "sidebar-locate-active",
@@ -608,6 +615,28 @@ impl Render for SidebarHost {
                                 )
                                 .tooltip(ui::text_tooltip(t!("sidebar.collapse_all").to_string())),
                             ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px_1()
+                    .py_1()
+                    // This search filters the loaded navigator tree and stays visible while its
+                    // rows scroll.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w_full()
+                            .h(px(24.0))
+                            .child(div().flex_1().min_w(px(0.0)).h_full().child(search)),
                     ),
             )
             .child(self.render_split(cx))
