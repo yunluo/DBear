@@ -35,6 +35,16 @@ fn filter_path_key(path: &[usize]) -> String {
         .join("-")
 }
 
+/// Blend `over` onto `base` by `percent` (0–100), matching the theme's derived-color rule.
+fn blend_color(over: u32, base: u32, percent: u32) -> u32 {
+    let channel = |shift: u32| -> u32 {
+        let over = ((over >> shift) & 0xff) as i64;
+        let base = ((base >> shift) & 0xff) as i64;
+        (base + (over - base) * percent as i64 / 100).clamp(0, 255) as u32
+    };
+    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
 /// The filter builder field dropdown's search box (built with the grid, like the other popups).
 pub(super) fn make_filter_field_search_input(
     theme: Theme,
@@ -2049,6 +2059,21 @@ impl GridView {
         };
         let active = theme.text;
         let muted = theme.text_muted;
+        // Hover shades keep each action's own color family: the filled Save button must stay
+        // readable and the outline Cancel button must keep its red tint.
+        let primary_hover = blend_color(theme.window_bg, theme.primary, 14);
+        let danger_fg = if theme.is_dark() {
+            theme.danger
+        } else {
+            blend_color(0x000000, theme.danger, 25)
+        };
+        let danger_hover = blend_color(theme.danger, theme.dialog_face, 10);
+        let brand_fg = if theme.is_dark() {
+            theme.brand
+        } else {
+            blend_color(0x000000, theme.brand, 15)
+        };
+        let brand_hover = blend_color(theme.brand, theme.brand_muted, 10);
         // The selection summary sits at the left end of this record toolbar, right after the
         // actions, clear of the pager on the right. The Excel-style numeric sum follows it.
         let selection_info = self.selection_info_text();
@@ -2104,8 +2129,7 @@ impl GridView {
                 ))
                 .when(self.has_pending_edits(), |row| {
                     // How much Save would write: changed cells, new rows and staged deletes.
-                    // Shown next to the buttons so a multi-cell edit waiting for Save is never
-                    // invisible.
+                    // A tinted pill keeps pending edits visible even per glance.
                     let count =
                         self.state.edits.len() + self.inserts.len() + self.state.deletes.len();
                     row.child(
@@ -2113,8 +2137,12 @@ impl GridView {
                             .id("grid-unsaved-count")
                             .flex_none()
                             .mx_1()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(theme.brand_muted))
                             .text_size(px(11.0))
-                            .text_color(rgb(muted))
+                            .text_color(rgb(brand_fg))
                             .whitespace_nowrap()
                             .child(t!("grid.unsaved_count", count = count).to_string()),
                     )
@@ -2153,6 +2181,7 @@ impl GridView {
                 active,
                 theme.button_bg,
                 theme.button_border,
+                theme.button_hover_bg,
                 !busy,
                 t!("grid.refresh").to_string(),
                 cx.listener(|this, _event, _window, cx| this.refresh(cx)),
@@ -2188,6 +2217,7 @@ impl GridView {
                     } else {
                         theme.border
                     },
+                    primary_hover,
                     can_save,
                     t!("grid.save_changes").to_string(),
                     cx.listener(|this, _event, _window, cx| this.save_grid(cx)),
@@ -2196,9 +2226,10 @@ impl GridView {
                     "grid-rollback",
                     "icons/cross.svg",
                     t!("grid.cancel_changes").to_string(),
-                    theme.danger,
+                    danger_fg,
                     theme.dialog_face,
                     theme.danger,
+                    danger_hover,
                     can_save,
                     t!("grid.cancel_changes").to_string(),
                     cx.listener(|this, _event, _window, cx| this.discard_edits(cx)),
@@ -2361,20 +2392,21 @@ impl GridView {
                 "grid-show-sql",
                 "icons/code.svg",
                 t!("grid.show_sql").to_string(),
-                if self.show_sql_open {
-                    theme.brand
-                } else {
-                    muted
-                },
+                if self.show_sql_open { brand_fg } else { muted },
                 if self.show_sql_open {
                     theme.brand_muted
                 } else {
                     theme.button_bg
                 },
                 if self.show_sql_open {
-                    theme.brand
+                    brand_fg
                 } else {
                     theme.button_border
+                },
+                if self.show_sql_open {
+                    brand_hover
+                } else {
+                    theme.button_hover_bg
                 },
                 true,
                 t!("grid.show_sql").to_string(),
@@ -2424,8 +2456,8 @@ impl GridView {
             )
     }
 
-    /// A prominent labeled footer action (刷新 / 保存修改 / 取消修改): a bordered pill with an
-    /// icon and text so the grid's primary actions stand apart from the plain icon buttons.
+    /// A prominent labeled footer action (刷新 / 保存 / 取消): a bordered pill with an icon and
+    /// text so the grid's primary actions stand apart from the plain icon buttons.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn grid_action_button(
         &self,
@@ -2435,6 +2467,7 @@ impl GridView {
         color: u32,
         bg: u32,
         border: u32,
+        hover_bg: u32,
         enabled: bool,
         tooltip: String,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -2461,7 +2494,7 @@ impl GridView {
             .when(enabled, move |style| {
                 style
                     .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .hover(move |style| style.bg(rgb(hover_bg)))
             })
             .when(!enabled, |this| this.opacity(0.5))
             .child(
@@ -3064,6 +3097,7 @@ pub(super) fn format_numeric_sum(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::catalog;
 
     #[test]
     fn numeric_text_accepts_numbers_only() {
@@ -3117,6 +3151,84 @@ mod tests {
     fn numeric_sum_of_nothing_is_none() {
         let sum = NumericSum::default();
         assert!(sum.render().is_none());
+    }
+
+    fn relative_luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let c = ((color >> shift) & 0xff) as f64 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    fn contrast_ratio(a: u32, b: u32) -> f64 {
+        let (la, lb) = (relative_luminance(a), relative_luminance(b));
+        let (high, low) = if la >= lb { (la, lb) } else { (lb, la) };
+        (high + 0.05) / (low + 0.05)
+    }
+
+    #[test]
+    fn footer_action_colors_stay_readable_in_every_builtin_theme() {
+        for entry in catalog::BUILT_IN_THEMES {
+            let theme = Theme::from_tokens(entry.tokens);
+            let save_fg = if theme.is_dark() {
+                theme.window_bg
+            } else {
+                0xffffff
+            };
+            let save_hover = blend_color(theme.window_bg, theme.primary, 14);
+            assert!(
+                contrast_ratio(save_fg, theme.primary) >= 4.5,
+                "{} save",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(save_fg, save_hover) >= 4.5,
+                "{} save hover",
+                entry.id
+            );
+            let danger_fg = if theme.is_dark() {
+                theme.danger
+            } else {
+                blend_color(0x000000, theme.danger, 25)
+            };
+            let danger_hover = blend_color(theme.danger, theme.dialog_face, 10);
+            assert!(
+                contrast_ratio(danger_fg, theme.dialog_face) >= 4.5,
+                "{} cancel",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(danger_fg, danger_hover) >= 4.5,
+                "{} cancel hover",
+                entry.id
+            );
+            let brand_fg = if theme.is_dark() {
+                theme.brand
+            } else {
+                blend_color(0x000000, theme.brand, 15)
+            };
+            let brand_hover = blend_color(theme.brand, theme.brand_muted, 10);
+            assert!(
+                contrast_ratio(brand_fg, theme.brand_muted) >= 4.5,
+                "{} unsaved badge",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(brand_fg, brand_hover) >= 4.5,
+                "{} show sql hover",
+                entry.id
+            );
+            assert_ne!(
+                theme.button_hover_bg, theme.button_bg,
+                "{} refresh hover must differ from its resting color",
+                entry.id
+            );
+        }
     }
 }
 
