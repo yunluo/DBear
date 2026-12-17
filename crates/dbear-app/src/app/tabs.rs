@@ -152,6 +152,7 @@ impl Render for TabDragPreview {
             .child(tree_icon(visual.icon, visual.icon_color))
             .child(
                 div()
+                    .flex_grow_1()
                     .min_w(px(0.0))
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -3019,6 +3020,7 @@ impl TabBar {
             .child(tree_icon(icon, icon_color))
             .child(
                 div()
+                    .flex_grow_1()
                     .min_w(px(0.0))
                     .truncate()
                     .when(active, |style| style.font_weight(FontWeight::SEMIBOLD))
@@ -3174,6 +3176,7 @@ impl TabBar {
             .child(tree_icon(icon, icon_color))
             .child(
                 div()
+                    .flex_grow_1()
                     .min_w(px(0.0))
                     .truncate()
                     .when(active, |style| style.font_weight(FontWeight::SEMIBOLD))
@@ -3326,6 +3329,7 @@ impl TabBar {
             .child(tree_icon("icons/design_table.svg", icon_color))
             .child(
                 div()
+                    .flex_grow_1()
                     .min_w(px(0.0))
                     .truncate()
                     .when(active, |style| style.font_weight(FontWeight::SEMIBOLD))
@@ -3968,7 +3972,16 @@ mod tests {
                     .min_w(px(TAB_MIN_WIDTH))
                     .max_w(px(TAB_MAX_WIDTH))
                     .overflow_hidden()
-                    .child(div().min_w(px(0.0)).truncate().child(title))
+                    .child(div().flex_none().w(px(14.0)).h(px(14.0)))
+                    .child(div().flex_grow_1().min_w(px(0.0)).truncate().child(title))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("test-tab-close-{index}")))
+                            .test_support()
+                            .flex_none()
+                            .w(px(16.0))
+                            .h(px(16.0)),
+                    )
                     .into_any_element()
             });
             div().w(px(self.width)).h(px(30.0)).child(
@@ -4088,6 +4101,61 @@ mod tests {
         }
         window_pump(handle, cx);
         assert_eq!(scroll.max_offset().x, px(0.0), "ten tabs fit 1600px");
+    }
+
+    #[gpui_kit::test]
+    fn tab_close_buttons_sit_at_the_right_edge(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let scroll = ScrollHandle::new();
+        let harness = cx.update(|cx| {
+            cx.new(|_| StripHarness {
+                scroll: scroll.clone(),
+                count: 3,
+                width: 800.0,
+                title: "q",
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(1000.0), px(200.0)), harness);
+
+        let close_insets = |cx: &mut TestAppContext| -> Vec<f32> {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (0..3)
+                    .map(|index| {
+                        let tab = window.find(tab_id(index)).bounds();
+                        let close = window
+                            .find(SharedString::from(format!("test-tab-close-{index}")))
+                            .bounds();
+                        f32::from(
+                            (tab.origin.x + tab.size.width) - (close.origin.x + close.size.width),
+                        )
+                    })
+                    .collect()
+            })
+            .expect("window is alive")
+        };
+
+        // Short titles keep the minimum tab width; the close button still hugs the right padding.
+        for inset in close_insets(cx) {
+            assert!(
+                (inset - 8.0).abs() < 1.5,
+                "close should sit at the right padding, inset {inset}"
+            );
+        }
+
+        // Long titles stretch to the cap (and share the strip when squeezed); the close button
+        // stays pinned to the right edge.
+        harness.update(cx, |harness, cx| {
+            harness.title = LONG_TITLE;
+            cx.notify();
+        });
+        for inset in close_insets(cx) {
+            assert!(
+                (inset - 8.0).abs() < 1.5,
+                "close should stay at the right padding with a long title, inset {inset}"
+            );
+        }
     }
 
     #[test]
