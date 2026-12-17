@@ -1902,8 +1902,9 @@ fn header_cell_text(
     let data_type = column.data_type.clone();
     let comment = column.comment.clone();
     // The type and comment lines are only painted when the 数据 options are on, but a field name
-    // that does not fit is always worth a tooltip.
-    let text_width = (width - 12.0).max(16.0);
+    // that does not fit is always worth a tooltip. The header's type icon, sort badge and filter
+    // funnel sit beside the name, so subtract the same chrome the width fitting reserves.
+    let text_width = (width - crate::session::header_chrome_width(column)).max(16.0);
     let name_cut = ui::approx_text_width(&name) > text_width;
     let type_shown = show_types && !data_type.is_empty();
     let comment_shown = show_comments && !comment.is_empty();

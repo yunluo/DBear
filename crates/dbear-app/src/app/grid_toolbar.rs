@@ -151,7 +151,7 @@ impl GridView {
         // above the grid, so the Data page gives that 22px band back to the rows.
         if self.state.sql.is_none() && !self.state.table.is_empty() {
             bar = bar
-                .child(self.render_data_sub_tab_toggle(cx))
+                .child(self.render_data_sub_tab_toggle())
                 .child(divider());
         }
 
@@ -424,31 +424,19 @@ impl GridView {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    /// The compact 属性 | 数据 switch at the start of a table grid's toolbar. Data is always the
-    /// active segment here because the toolbar only renders while the Data page is showing; the
-    /// 属性 segment hands the tab back to the table editor's property page.
-    fn render_data_sub_tab_toggle(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.theme;
+    /// The compact 属性 | 数据 switch at the start of a table grid's toolbar. Data is the active
+    /// segment here because the toolbar only renders while the Data page is showing; the 属性
+    /// segment hands the tab back to the table editor's property page.
+    fn render_data_sub_tab_toggle(&self) -> impl IntoElement {
+        let app_properties = self.app.clone();
+        let app_data = self.app.clone();
         let grid_id = self.state.id;
-        let properties = div()
-            .id("grid-sub-tab-properties")
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(18.0))
-            .px(px(7.0))
-            .rounded(px(4.0))
-            .cursor_pointer()
-            .text_size(px(11.5))
-            .text_color(rgb(theme.text_muted))
-            .hover(move |style| {
-                style
-                    .bg(rgb(theme.tree_hover_bg))
-                    .text_color(rgb(theme.text))
-            })
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                if let Some(app) = this.app.upgrade() {
+        table_sub_tab_switch(
+            self.theme,
+            grid_id,
+            GridSubTab::Data,
+            move |_event, _window, cx| {
+                if let Some(app) = app_properties.upgrade() {
                     // Deferred: opening 属性 reads this GridView to load its table properties,
                     // and the click listener still holds the GridView update borrow.
                     cx.defer(move |cx| {
@@ -457,34 +445,15 @@ impl GridView {
                         });
                     });
                 }
-            }))
-            .child(t!("tabs.sub_properties").to_string());
-        let data = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(18.0))
-            .px(px(7.0))
-            .rounded(px(4.0))
-            .bg(rgb(theme.tree_selected_bg))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(theme.primary))
-            .child(t!("tabs.sub_data").to_string());
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_0p5()
-            .p_0p5()
-            .h(px(20.0))
-            .flex_none()
-            .rounded(px(5.0))
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.input_bg))
-            .child(properties)
-            .child(data)
+            },
+            move |_event, _window, cx| {
+                if let Some(app) = app_data.upgrade() {
+                    app.update(cx, |app, cx| {
+                        app.set_grid_sub_tab(grid_id, GridSubTab::Data, cx);
+                    });
+                }
+            },
+        )
     }
 
     pub(super) fn grid_tool_button(

@@ -194,6 +194,90 @@ pub(super) enum GridSubTab {
     Data,
 }
 
+/// The compact 属性/数据 switch shared by the table editor's 属性 page and the data grid's
+/// toolbar, so both pages keep the same control size and position when switching between them.
+pub(super) fn table_sub_tab_switch(
+    theme: Theme,
+    grid_id: u64,
+    active: GridSubTab,
+    on_properties: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_data: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let properties_active = active == GridSubTab::Properties;
+    let data_active = active == GridSubTab::Data;
+    let properties = div()
+        .id(SharedString::from(format!(
+            "table-sub-tab-properties-{grid_id}"
+        )))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(18.0))
+        .px(px(7.0))
+        .rounded(px(4.0))
+        .text_size(px(11.5))
+        .when(properties_active, move |style| {
+            style
+                .bg(rgb(theme.tree_selected_bg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.primary))
+        })
+        .when(!properties_active, move |style| {
+            style
+                .cursor_pointer()
+                .text_color(rgb(theme.text_muted))
+                .hover(move |style| {
+                    style
+                        .bg(rgb(theme.tree_hover_bg))
+                        .text_color(rgb(theme.text))
+                })
+        })
+        .on_click(on_properties)
+        .child(t!("tabs.sub_properties").to_string());
+    let data = div()
+        .id(SharedString::from(format!("table-sub-tab-data-{grid_id}")))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(18.0))
+        .px(px(7.0))
+        .rounded(px(4.0))
+        .text_size(px(11.5))
+        .when(data_active, move |style| {
+            style
+                .bg(rgb(theme.tree_selected_bg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.primary))
+        })
+        .when(!data_active, move |style| {
+            style
+                .cursor_pointer()
+                .text_color(rgb(theme.text_muted))
+                .hover(move |style| {
+                    style
+                        .bg(rgb(theme.tree_hover_bg))
+                        .text_color(rgb(theme.text))
+                })
+        })
+        .on_click(on_data)
+        .child(t!("tabs.sub_data").to_string());
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .p_0p5()
+        .h(px(20.0))
+        .flex_none()
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.input_bg))
+        .child(properties)
+        .child(data)
+        .into_any_element()
+}
+
 /// A page inside the 属性 editor, in DBeaver's order: 列/约束/外键/索引/依赖关系/参考/分区/触发器/
 /// 规则/Policies/Statistics/权限/DDL/虚拟.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -357,49 +357,34 @@ impl AppView {
             .get(&grid_id)
             .copied()
             .unwrap_or(GridSubTab::Properties);
-
-        let mut strip = div()
+        let props_app = cx.weak_entity();
+        let data_app = cx.weak_entity();
+        let sub_tab_bar = div()
             .flex()
             .flex_row()
-            .items_stretch()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .h(px(GRID_TOOLBAR_HEIGHT))
             .flex_none()
-            .h(px(22.0))
-            .bg(rgb(theme.header_bg))
+            .bg(rgb(theme.toolbar_bg))
             .border_b_1()
-            .border_color(rgb(theme.border));
-        for (tab, label_key) in [
-            (GridSubTab::Properties, "tabs.sub_properties"),
-            (GridSubTab::Data, "tabs.sub_data"),
-        ] {
-            let selected = active == tab;
-            let click_app = cx.weak_entity();
-            let tab_id = format!("grid-sub-{grid_id}-{}", tab as usize);
-            strip = strip.child(
-                div()
-                    .id(SharedString::from(tab_id))
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .cursor_pointer()
-                    .when(selected, move |style| {
-                        style
-                            .text_color(rgb(theme.primary))
-                            .border_b_2()
-                            .border_color(rgb(theme.primary))
-                    })
-                    .when(!selected, move |style| {
-                        style
-                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                            .text_color(rgb(theme.text_muted))
-                    })
-                    .child(t!(label_key).to_string())
-                    .on_click(move |_event, _window, cx| {
-                        let _ = click_app.update(cx, |app, cx| {
-                            app.set_grid_sub_tab(grid_id, tab, cx);
-                        });
-                    }),
-            );
-        }
+            .border_color(rgb(theme.border))
+            .child(table_sub_tab_switch(
+                theme,
+                grid_id,
+                active,
+                move |_event, _window, cx| {
+                    let _ = props_app.update(cx, |app, cx| {
+                        app.set_grid_sub_tab(grid_id, GridSubTab::Properties, cx);
+                    });
+                },
+                move |_event, _window, cx| {
+                    let _ = data_app.update(cx, |app, cx| {
+                        app.set_grid_sub_tab(grid_id, GridSubTab::Data, cx);
+                    });
+                },
+            ));
 
         let page: AnyElement = match active {
             GridSubTab::Data => grid
@@ -419,7 +404,9 @@ impl AppView {
             .min_h(px(0.0))
             .overflow_hidden();
         if active == GridSubTab::Properties {
-            editor = editor.child(strip).child(page);
+            // The 属性 page carries the same compact 属性/数据 bar (same height and position as the
+            // data grid's toolbar switch), so switching pages does not resize or jump the control.
+            editor = editor.child(sub_tab_bar).child(page);
         } else {
             // The 数据 page gives the sub-tab band back to the grid: its 属性/数据 switch lives at
             // the left of the grid's own toolbar (see GridView::render_grid_toolbar).

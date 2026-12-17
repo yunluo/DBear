@@ -1299,13 +1299,39 @@ pub fn compute_column_widths(columns: &[ColumnInfo], rows: &[Vec<CellValue>]) ->
 
     widths
         .into_iter()
-        .map(|width| (width as f32 * 7.2 + 34.0 + SORT_BADGE_ALLOWANCE).clamp(56.0, 260.0))
+        .zip(columns.iter())
+        .map(|(width, column)| {
+            let chrome = header_chrome_width(column);
+            let name_width = display_width(&column.name) as f32 * 7.5 + chrome + 4.0;
+            (width as f32 * 7.5 + chrome + 4.0)
+                .clamp(56.0, 320.0)
+                .max(name_width)
+                .min(480.0)
+        })
         .collect()
 }
 
-/// Horizontal room the header reserves for its sort badge (icon + gap), so column names are
-/// not truncated when the badge is revealed.
-const SORT_BADGE_ALLOWANCE: f32 = 20.0;
+/// Horizontal room one column header reserves besides the field name: cell padding, the inline
+/// type icon (when the column carries a type), the sort badge and the value-filter funnel. Both
+/// the width fitting above and the header's own truncation check use this so a field name is
+/// displayed in full instead of being ellipsized by the header's icons.
+pub(crate) fn header_chrome_width(column: &ColumnInfo) -> f32 {
+    let type_icon = if column.data_type.is_empty() {
+        0.0
+    } else {
+        TYPE_ICON_ALLOWANCE
+    };
+    CELL_PADDING_ALLOWANCE + type_icon + SORT_BADGE_ALLOWANCE + FILTER_FUNNEL_ALLOWANCE
+}
+
+/// Cell left/right padding (6px each side).
+const CELL_PADDING_ALLOWANCE: f32 = 12.0;
+/// The header's inline column-type icon (13px + 4px gap).
+const TYPE_ICON_ALLOWANCE: f32 = 17.0;
+/// Horizontal room the header reserves for its sort badge (13px icon + 4px gap).
+const SORT_BADGE_ALLOWANCE: f32 = 17.0;
+/// Horizontal room the header reserves for its value-filter funnel (13px icon + 2px gap).
+const FILTER_FUNNEL_ALLOWANCE: f32 = 15.0;
 
 /// The natural-order widths for a freshly fetched page: content-fitted, unless the user has dragged
 /// column edges — then each column keeps the width it had, matched by name so paging/sorting does

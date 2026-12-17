@@ -536,9 +536,11 @@ impl Render for SidebarHost {
             }
         });
 
-        // The navigator toolbar actions: locate the active tab and collapse everything.
+        // The navigator toolbar actions: locate the active tab, collapse everything, collapse the
+        // whole sidebar.
         let locate_app = self.app.clone();
         let collapse_app = self.app.clone();
+        let collapse_sidebar_app = self.app.clone();
 
         div()
             .id("sidebar-column")
@@ -614,6 +616,26 @@ impl Render for SidebarHost {
                                     },
                                 )
                                 .tooltip(ui::text_tooltip(t!("sidebar.collapse_all").to_string())),
+                            )
+                            .child(
+                                ui::icon_button(
+                                    "sidebar-collapse",
+                                    "icons/panel-left.svg",
+                                    theme.text_muted,
+                                    20.0,
+                                    20.0,
+                                    false,
+                                    theme,
+                                    move |_event, _window, cx| {
+                                        if let Some(app) = collapse_sidebar_app.upgrade() {
+                                            app.update(cx, |app, cx| {
+                                                app.sidebar_open = false;
+                                                cx.notify();
+                                            });
+                                        }
+                                    },
+                                )
+                                .tooltip(ui::text_tooltip(t!("sidebar.collapse").to_string())),
                             ),
                     ),
             )
