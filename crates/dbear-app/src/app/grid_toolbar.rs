@@ -442,6 +442,8 @@ impl GridView {
             Some(last) => self.state.page_index >= last,
             None => !self.state.has_next(),
         };
+        // The last page needs a known total: without one there is nowhere specific to jump.
+        let can_last = last.is_some_and(|last| self.state.page_index < last);
         let active = theme.text;
         let muted = theme.text_muted;
         // Hover shades keep each action's own color family: the filled Save button must stay
@@ -660,7 +662,7 @@ impl GridView {
                     "grid-last",
                     "icons/last.svg",
                     active,
-                    !at_last && !busy,
+                    can_last && !busy,
                     t!("grid.last_page").to_string(),
                     None,
                     cx.listener(|this, _event, _window, cx| this.last_page(cx)),
@@ -686,31 +688,51 @@ impl GridView {
         }
 
         // DBeaver's row-count slot: thousands-grouped, `+` while the fetch was cut short or the
-        // total is unknown, 没有数据 before rows arrive.
+        // total is unknown, 没有数据 before rows arrive. Clicking it calculates the total on
+        // demand (DBeaver's row-count action); opening a table never runs `COUNT(*)` by itself.
+        let count_unknown = self.state.total_rows.is_none();
+        let can_count = self.state.sql.is_none()
+            && count_unknown
+            && !self.state.rows.is_empty()
+            && !self.state.loading
+            && !self.count_loading;
         let row_count = if self.state.rows.is_empty() {
             t!("grid.row_count_no_data").to_string()
+        } else if self.count_loading {
+            t!("grid.row_count_calculating").to_string()
         } else {
             let count = self
                 .state
                 .total_rows
                 .unwrap_or(self.state.rows.len() as u64);
-            let plus = self.state.truncated || self.state.total_rows.is_none();
+            let plus = self.state.truncated || count_unknown;
             if plus {
                 format!("{}+", format_row_count(count))
             } else {
                 format_row_count(count)
             }
         };
-        bar = bar.child(
-            div()
-                .id("grid-row-count")
-                .flex_none()
-                .text_size(px(12.0))
-                .text_color(rgb(active))
-                .whitespace_nowrap()
-                .tooltip(ui::text_tooltip(t!("grid.row_count_tooltip").to_string()))
-                .child(row_count),
-        );
+        let row_count_tooltip = if can_count {
+            t!("grid.row_count_click").to_string()
+        } else {
+            t!("grid.row_count_tooltip").to_string()
+        };
+        let mut row_count_label = div()
+            .id("grid-row-count")
+            .flex_none()
+            .text_size(px(12.0))
+            .text_color(rgb(active))
+            .whitespace_nowrap()
+            .rounded_sm()
+            .tooltip(ui::text_tooltip(row_count_tooltip))
+            .child(row_count);
+        if can_count {
+            row_count_label = row_count_label
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                .on_click(cx.listener(|this, _event, _window, cx| this.calculate_row_count(cx)));
+        }
+        bar = bar.child(row_count_label);
         // DBeaver's selection stats and the Excel-style sum follow the count.
         if let Some(text) = selection_info {
             bar = bar.child(

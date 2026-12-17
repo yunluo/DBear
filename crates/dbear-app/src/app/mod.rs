@@ -2225,16 +2225,19 @@ struct GridView {
     /// Set by an explicit 刷新 (toolbar / context menu / F5) so the fetch that follows confirms
     /// itself with a toast; page turns and post-write reloads leave it off.
     refresh_feedback: bool,
-    /// The filter the status line's row total belongs to. A grid loads its rows without waiting
-    /// for `COUNT(*)`; page turns under the same filter reuse the total instead of counting a
-    /// huge table again.
-    counted_filter: Option<Vec<FilterNode>>,
-    /// The filter a background count is running for, so paging while it is in flight does not
-    /// start a duplicate.
-    counting_filter: Option<Vec<FilterNode>>,
+    /// The filter the status line's exact row total belongs to. A grid loads its rows without
+    /// waiting for `COUNT(*)`; page turns under the same filter reuse a total that a short page
+    /// or an on-demand count already established.
+    total_filter: Option<Vec<FilterNode>>,
     /// Bumped whenever the row count is invalidated (a filter change, a refresh, a write), so a
-    /// late count from a previous state is dropped.
+    /// late on-demand count from a previous state is dropped.
     count_epoch: u64,
+    /// Whether the row-count label's on-demand `COUNT(*)` is running.
+    count_loading: bool,
+    /// The last page index whose rows were installed. When a request past the end comes back
+    /// empty while the total is unknown, this tells a sequential Next from a page jump so the
+    /// grid can recover onto the last real page.
+    loaded_page: Option<u64>,
     /// Bumped for every table fetch; a page that lands after a newer fetch (page turn, filter,
     /// refresh) is dropped instead of repainting stale rows.
     load_epoch: u64,

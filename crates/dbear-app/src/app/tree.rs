@@ -2672,6 +2672,12 @@ impl AppView {
             let grid = entity.clone();
             let runtime = self.runtime.clone();
             cx.spawn(async move |_this, cx| {
+                // Give the key's first page priority over the header's overview query.
+                while grid.update(cx, |grid, _| grid.state.loading) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
                 let status = runtime
                     .spawn(async move {
                         connection

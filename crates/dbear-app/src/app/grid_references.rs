@@ -276,6 +276,13 @@ pub(super) fn load_foreign_keys(
         cx.notify();
     });
     cx.spawn(async move |_this, cx| {
+        // Opening a table gives its first page priority: wait for the grid's fetch to finish
+        // before the schema query shares the connection with it.
+        while grid.update(cx, |grid, _| grid.state.loading) {
+            cx.background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+        }
         let result = runtime
             .spawn(async move { connection.table_schema(&database, &table).await })
             .await;

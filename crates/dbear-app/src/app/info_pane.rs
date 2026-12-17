@@ -1933,6 +1933,11 @@ impl AppView {
     /// Kick off the async introspection the newly-selected object needs. Called every render but
     /// only does work when the selection changed.
     pub(super) fn sync_info(&mut self, cx: &mut Context<'_, Self>) {
+        // A hidden info pane runs no introspection: its queries would only compete with the
+        // table's first-page fetch when a table opens.
+        if !self.info_open {
+            return;
+        }
         let target = self.info_target(cx);
         let key = target.key();
         if self.info_loaded_for.as_deref() == Some(key.as_str()) {
@@ -1946,6 +1951,16 @@ impl AppView {
         self.info_table_ddl_view = false;
         self.info_routine = Loadable::Idle;
         self.info_user = Loadable::Idle;
+        // A freshly opened table is still fetching its first page: let those rows arrive before
+        // the pane's status/DDL queries take the connection.
+        let wait_grid = matches!(&target, InfoTarget::Table(..))
+            .then(|| {
+                self.active_grid
+                    .and_then(|index| self.grids.get(index))
+                    .filter(|grid| grid.read(cx).state.loading)
+                    .cloned()
+            })
+            .flatten();
 
         match target {
             InfoTarget::Connection(connection_index) => {
@@ -2012,6 +2027,13 @@ impl AppView {
                 let is_view = self.table_is_view(connection_index, database_index, &name);
                 let runtime = self.runtime.clone();
                 cx.spawn(async move |this, cx| {
+                    if let Some(grid) = wait_grid {
+                        while grid.update(cx, |grid, _| grid.state.loading) {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(20))
+                                .await;
+                        }
+                    }
                     let status_connection = connection.clone();
                     let ddl_connection = connection.clone();
                     let status_database = database.clone();

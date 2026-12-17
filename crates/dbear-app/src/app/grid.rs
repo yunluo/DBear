@@ -490,9 +490,9 @@ impl GridView {
     /// Forget the row total: a filter change, a refresh or a write means the count on screen may
     /// no longer describe the rows the next page comes from.
     fn invalidate_row_count(&mut self) {
-        self.counted_filter = None;
-        self.counting_filter = None;
+        self.total_filter = None;
         self.count_epoch = self.count_epoch.wrapping_add(1);
+        self.count_loading = false;
     }
 
     fn load_page_inner(&mut self, reset_scroll: bool, cx: &mut Context<'_, Self>) {
@@ -529,21 +529,18 @@ impl GridView {
         let filter = self.state.filter_conditions();
 
         // `COUNT(*)` can take tens of seconds on a large table (especially with a filter that has
-        // no index), so the rows are requested without it and the total is counted separately.
-        // The page therefore paints as soon as its own query returns; the status line fills in
-        // the total when the count lands, and a page turn under the same filter reuses it.
-        if self.counted_filter.as_ref() != Some(&filter) {
+        // no index), and DBeaver does not calculate the total automatically either. Every page is
+        // requested with `skip_total`, so a table's first page paints as soon as that one query
+        // returns; a short page (or an engine's inline count) still yields an exact total, and
+        // clicking the row-count label runs `COUNT(*)` on demand.
+        if self.total_filter.as_ref() != Some(&filter) {
             // The old total belongs to another filter; drop it rather than let the status line
             // claim a count that no longer describes these rows.
             self.state.total_rows = None;
-            // Abandon a count for another filter immediately. Its result is dropped by
-            // `count_epoch`, and it must not scan the table while this page is querying it:
-            // two full scans at once make the rows noticeably slower, and the count is only
-            // cosmetic.
-            if self.counting_filter.as_ref() != Some(&filter) {
-                self.count_epoch = self.count_epoch.wrapping_add(1);
-                self.counting_filter = None;
-            }
+            self.total_filter = None;
+            // Abandon an on-demand count for the previous filter.
+            self.count_epoch = self.count_epoch.wrapping_add(1);
+            self.count_loading = false;
         }
 
         self.load_epoch = self.load_epoch.wrapping_add(1);
@@ -556,10 +553,7 @@ impl GridView {
         cx.notify();
 
         let runtime = self.runtime.clone();
-        let count_connection = connection.clone();
-        let count_database = database.clone();
-        let count_table = table.clone();
-        let count_filter = filter.clone();
+        let fetch_filter = filter.clone();
         let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
@@ -570,7 +564,7 @@ impl GridView {
                             &table,
                             PageRequest::new(page_index, page_size)
                                 .with_order_by(order_by)
-                                .with_filter(filter)
+                                .with_filter(fetch_filter)
                                 .with_skip_total(true),
                         )
                         .await
@@ -582,21 +576,38 @@ impl GridView {
             };
             let elapsed = started.elapsed();
 
-            let count_request = this.update(cx, |grid, cx| {
+            let _ = this.update(cx, |grid, cx| {
                 // A newer fetch (page turn, filter, refresh) owns the rows and the spinner now.
                 if grid.load_epoch != load_epoch {
-                    return None;
+                    return;
                 }
                 grid.state.loading = false;
                 grid.state.elapsed = Some(elapsed);
                 // Consume the explicit-refresh marker now, so a fetch that replaces this one does
                 // not leave a stale "refreshed" confirmation behind.
                 let refreshed = std::mem::take(&mut grid.refresh_feedback);
-                let mut count_request = None;
                 match result {
                     Ok(page) => {
                         let row_count = page.rows.len();
                         let inline_total = page.total_rows;
+                        // An empty page past the first means the requested offset is at or beyond
+                        // the end. With no automatic total to clamp against, step back to the
+                        // last real page instead of painting an empty grid: a sequential Next
+                        // from the previous full page proves that page is the last one, and its
+                        // offset is the exact total.
+                        if row_count == 0 && page_index > 0 && grid.state.total_rows.is_none() {
+                            let (target, total) =
+                                recover_past_end_page(page_index, grid.loaded_page, page_size);
+                            grid.state.page_index = target;
+                            if let Some(total) = total {
+                                grid.state.total_rows = Some(total);
+                                grid.total_filter = Some(filter.clone());
+                            }
+                            grid.sync_page_input(cx);
+                            grid.load_page(cx);
+                            cx.notify();
+                            return;
+                        }
                         // The widths carry over by column name when the user has dragged column
                         // edges, so paging/sorting does not snap them back.
                         let previous_columns = grid.state.columns.clone();
@@ -612,29 +623,25 @@ impl GridView {
                         grid.state
                             .install_page(page.columns, page.rows, widths, page.row_keys);
                         grid.open_requested_new_row(cx);
-                        // The page is fetched with `skip_total`; a total that did arrive (an
-                        // engine that counts inline) still wins over the background count.
-                        if let Some(total) = inline_total {
+                        if row_count > 0 {
+                            grid.loaded_page = Some(page_index);
+                        }
+                        // The page is fetched with `skip_total`; a short page still reveals the
+                        // exact total without an extra scan (the common shape of a narrow filter),
+                        // and an engine that counts inline wins too.
+                        let total = inline_total.or_else(|| {
+                            (row_count > 0 || page_index == 0)
+                                .then(|| known_total_from_page(page_index, page_size, row_count))
+                                .flatten()
+                        });
+                        if let Some(total) = total {
                             grid.state.total_rows = Some(total);
-                            grid.counted_filter = Some(count_filter.clone());
-                        } else if let Some(total) =
-                            known_total_from_page(page_index, page_size, row_count)
-                        {
-                            // A short page is the last one, so its exact total is known without
-                            // a second scan. This is the common shape of a narrow filter (one
-                            // or two matching records), where `COUNT(*)` would scan the whole
-                            // table a second time.
-                            grid.state.total_rows = Some(total);
-                            grid.counted_filter = Some(count_filter.clone());
-                            grid.counting_filter = None;
-                        } else if grid.counted_filter.as_ref() != Some(&count_filter)
-                            && grid.counting_filter.as_ref() != Some(&count_filter)
-                        {
-                            // A full page cannot tell whether it is also the last one, so count
-                            // in the background — after the rows are painted, never beside them.
-                            grid.count_epoch = grid.count_epoch.wrapping_add(1);
-                            grid.counting_filter = Some(count_filter.clone());
-                            count_request = Some((grid.count_epoch, count_filter.clone()));
+                            grid.total_filter = Some(filter.clone());
+                            if grid.count_loading {
+                                // A short page answered the total; drop the pending count.
+                                grid.count_epoch = grid.count_epoch.wrapping_add(1);
+                                grid.count_loading = false;
+                            }
                         }
                         // Drop a kept selection that no longer fits the reloaded page.
                         let (rows, cols) = (grid.display_row_count(), grid.state.visible_columns);
@@ -689,54 +696,60 @@ impl GridView {
                     let _ = this.update(cx, |_, cx| cx.notify());
                 })
                 .detach();
-                count_request
             });
-            let Ok(Some((count_epoch, count_filter))) = count_request else {
-                return;
-            };
-            // Let the page paint and the user's next gesture arrive before starting another full
-            // scan. A filter/refresh bumps `count_epoch` meanwhile, so the count never competes
-            // with the query the user is actually waiting for.
-            cx.background_executor()
-                .timer(Duration::from_millis(250))
-                .await;
-            let still_wanted = this
-                .update(cx, |grid, _cx| {
-                    grid.count_epoch == count_epoch
-                        && grid.counting_filter.as_ref() == Some(&count_filter)
-                })
-                .unwrap_or(false);
-            if !still_wanted {
-                return;
-            }
+        })
+        .detach();
+    }
 
-            let request_filter = count_filter.clone();
+    /// DBeaver's row-count action: calculate the table's exact total row count on demand when the
+    /// status line only has the fetched page count (`1,000+`).
+    pub(super) fn calculate_row_count(&mut self, cx: &mut Context<'_, Self>) {
+        if self.state.sql.is_some()
+            || self.state.loading
+            || self.count_loading
+            || self.state.total_rows.is_some()
+            || self.state.rows.is_empty()
+        {
+            return;
+        }
+        let connection = self.state.connection.clone();
+        let database = self.state.database.clone();
+        let table = self.state.table.clone();
+        let filter = self.state.filter_conditions();
+        let counted_filter = filter.clone();
+        let runtime = self.runtime.clone();
+        self.count_loading = true;
+        self.count_epoch = self.count_epoch.wrapping_add(1);
+        let count_epoch = self.count_epoch;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
             let result = match runtime
-                .spawn(async move {
-                    count_connection
-                        .count_rows(&count_database, &count_table, &request_filter)
-                        .await
-                })
+                .spawn(async move { connection.count_rows(&database, &table, &filter).await })
                 .await
             {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |grid, cx| {
-                // A newer filter or refresh owns the status line now.
-                if grid.count_epoch != count_epoch
-                    || grid.counting_filter.as_ref() != Some(&count_filter)
-                {
+                if grid.count_epoch != count_epoch {
                     return;
                 }
-                grid.counting_filter = None;
-                // Remember the filter even when the count failed, so paging does not retry a
-                // count the server could not answer; an explicit refresh clears it.
-                grid.counted_filter = Some(count_filter);
-                if let Ok(Some(total)) = result {
-                    grid.state.total_rows = Some(total);
-                    cx.notify();
+                grid.count_loading = false;
+                match result {
+                    Ok(Some(total)) => {
+                        grid.state.total_rows = Some(total);
+                        grid.total_filter = Some(counted_filter);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        grid.show_refresh_toast(
+                            ToastKind::Error,
+                            format!("{}: {error}", t!("grid.row_count_failed")),
+                            cx,
+                        );
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -938,9 +951,12 @@ impl GridView {
     }
 
     pub(super) fn last_page_now(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(last) = self.state.last_page() {
-            self.state.page_index = last;
-        }
+        let Some(last) = self.state.last_page() else {
+            // Without a total there is no known last page; clicking the row count or paging to a
+            // short page establishes it first.
+            return;
+        };
+        self.state.page_index = last;
         self.sync_page_input(cx);
         self.load_page(cx);
     }
@@ -988,7 +1004,8 @@ impl GridView {
     /// toolbar / context-menu / F5 refresh never looks like a dropped click.
     fn refresh_now(&mut self, cx: &mut Context<'_, Self>) {
         self.refresh_feedback = true;
-        // A plain refresh can land on a changed row set, so the total is counted again.
+        // A plain refresh can land on a changed row set, so the old total is dropped; the fresh
+        // page establishes it again if it is short, or the user can click the row count to count.
         self.invalidate_row_count();
         // A plain refresh discards staged edits instead of assuming they were written, so it goes
         // through the load path directly rather than the post-write reload that folds them in.
@@ -1504,6 +1521,22 @@ fn known_total_from_page(page_index: u64, page_size: u64, row_count: usize) -> O
         .then(|| page_index.saturating_mul(page_size) + row_count as u64)
 }
 
+/// Recover a page request that came back empty past the first page while the total is unknown.
+/// A sequential Next from the previous full page proves that page is the last one, so its offset
+/// is the exact total and the grid returns to it. Any other jump (a typed page past the end, or a
+/// refresh after rows shrank) falls back to the last page actually loaded, else the first page.
+fn recover_past_end_page(
+    page_index: u64,
+    loaded_page: Option<u64>,
+    page_size: u64,
+) -> (u64, Option<u64>) {
+    if page_index > 0 && loaded_page == Some(page_index - 1) {
+        return (page_index - 1, Some(page_index.saturating_mul(page_size)));
+    }
+    let target = loaded_page.filter(|page| *page < page_index).unwrap_or(0);
+    (target, None)
+}
+
 /// Map a displayed row position to its owner. Data rows and their cloned rows interleave; the
 /// "+" rows (`after: None`) follow the whole page.
 pub(super) fn row_origin(
@@ -1749,6 +1782,18 @@ mod tests {
     fn a_full_page_leaves_the_total_to_the_count() {
         assert_eq!(known_total_from_page(0, 1000, 1000), None);
         assert_eq!(known_total_from_page(3, 500, 500), None);
+    }
+
+    #[test]
+    fn an_empty_page_past_the_end_steps_back_to_real_rows() {
+        // Sequential Next from the previous full page: that page is the last one, so its
+        // offset is the exact total and the grid returns to it.
+        assert_eq!(recover_past_end_page(2, Some(1), 1000), (1, Some(2000)));
+        // A jump past the end returns to the last loaded page without inventing a total.
+        assert_eq!(recover_past_end_page(99, Some(2), 1000), (2, None));
+        // A refresh on a page whose rows all shrank away goes back to the first page.
+        assert_eq!(recover_past_end_page(3, Some(3), 1000), (0, None));
+        assert_eq!(recover_past_end_page(1, None, 1000), (0, None));
     }
 
     #[test]
