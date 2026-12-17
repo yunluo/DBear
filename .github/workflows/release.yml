@@ -1,14 +1,13 @@
 # Build and publish the portable DBear release archives when a `v*` tag is pushed.
 #
-# Produces two assets, one per Windows architecture:
+# Produces the Windows x86-64 portable archive:
 #
 #   DBear-<version>-windows-x64.zip
-#   DBear-<version>-windows-arm64.zip
 #
-# Each archive holds the app at its root: `DBear.exe`. DBear targets Windows; Linux and macOS
-# builds are not part of the release pipeline.
+# The archive holds the app at its root: `DBear.exe`. DBear targets Windows x86-64; other
+# architectures and platforms are not part of the release pipeline.
 #
-# Windows executables are packaged as built: DBear does not use UPX (no packed executables). The
+# The Windows executable is packaged as built: DBear does not use UPX (no packed executables). The
 # tag's version must equal the workspace `Cargo.toml` version, otherwise the release job fails.
 #
 # Every third-party action is pinned to a commit SHA (with its release in a comment), so a moved
@@ -74,9 +73,6 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             platform: windows-x64
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            platform: windows-arm64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -212,6 +208,12 @@ jobs:
             done
           } > release-notes.md
           cat release-notes.md
+
+      # Re-tagging replaces the release so assets from a previous build matrix do not linger.
+      - name: Remove existing release for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete "$GITHUB_REF_NAME" --yes || true
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
