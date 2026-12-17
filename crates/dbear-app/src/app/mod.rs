@@ -2213,8 +2213,17 @@ struct GridView {
     column_resize: Option<ColumnResize>,
 
     sort_hover: Option<usize>,
-    /// The shared column dropdowns of the sort panel, keyed by draft rule index.
-    sort_field_combos: BTreeMap<usize, Entity<ComboBox>>,
+    /// The sort panel's field dropdown: the draft rule index whose field list is open, its search
+    /// text and shared search box, the highlighted row, and the next-frame focus flag. Each row's
+    /// trigger rectangle is recorded so the popup anchors directly under the dropdown it belongs
+    /// to. The list shows each field's type mark, name and data type like DBeaver's column
+    /// selector.
+    sort_field_dropdown: Option<usize>,
+    sort_field_search: String,
+    sort_field_search_input: Entity<TextInput>,
+    sort_field_highlight: usize,
+    sort_field_focus_pending: bool,
+    sort_field_anchors: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
     /// The shared 升序/降序 dropdowns of the sort panel, keyed by draft rule index. They are the
     /// same control as the filter builder's operator dropdown, so the rows read the same.
     sort_direction_combos: BTreeMap<usize, Entity<ComboBox>>,
@@ -2742,6 +2751,16 @@ const SORT_RULE_ROW_PITCH: f32 = 24.0;
 const SORT_FIELD_MAX_WIDTH: f32 = 320.0;
 /// The sort panel's rule card stops widening here so a wide window does not stretch the rows.
 const SORT_CONTENT_WIDTH_MAX: f32 = 700.0;
+/// The deferred paint priority of the sort panel's field dropdown and its click-away backdrop.
+/// Sits below the toolbar popups (字段筛选 / 值清单) but above the grid body.
+const SORT_FIELD_BACKDROP_PRIORITY: usize = 94;
+const SORT_FIELD_POPUP_PRIORITY: usize = 95;
+/// The popup's width floor/ceiling and row metrics: wide enough for the type mark, name and data
+/// type, capped so a long column name never spans the pane.
+const SORT_FIELD_POPUP_MIN_WIDTH: f32 = 220.0;
+const SORT_FIELD_POPUP_MAX_WIDTH: f32 = 440.0;
+const SORT_FIELD_ROW_HEIGHT: f32 = 22.0;
+const SORT_FIELD_LIST_MAX_HEIGHT: f32 = 320.0;
 /// Clamp for a column dragged to its narrowest/widest.
 const MIN_COLUMN_WIDTH: f32 = 32.0;
 const MAX_COLUMN_WIDTH: f32 = 1200.0;

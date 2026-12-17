@@ -1,3 +1,4 @@
+use super::sidebar::column_type_icon;
 use super::*;
 use dbear_core::filter_is_effective;
 use gpui_kit::base::Placement;
@@ -13,6 +14,68 @@ fn blend_color(over: u32, base: u32, percent: u32) -> u32 {
         (base + (over - base) * percent as i64 / 100).clamp(0, 255) as u32
     };
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+/// Whether a column name matches the sort field dropdown's search text.
+pub(super) fn sort_field_matches(name: &str, needle: &str) -> bool {
+    needle.is_empty() || name.to_lowercase().contains(needle)
+}
+
+/// The sort field popup's width: fits the type mark, the longest field name and its data type,
+/// clamped so a long name never makes the popup span the pane.
+fn sort_field_menu_width(columns: &[ColumnInfo]) -> f32 {
+    let mut width = SORT_FIELD_POPUP_MIN_WIDTH;
+    for column in columns {
+        let data_type = if column.data_type.is_empty() {
+            0.0
+        } else {
+            ui::approx_text_width(&column.data_type).min(110.0) + 8.0
+        };
+        let row = 14.0 + 8.0 + ui::approx_text_width(&column.name) + 8.0 + data_type + 16.0;
+        width = width.max(row);
+    }
+    width.clamp(SORT_FIELD_POPUP_MIN_WIDTH, SORT_FIELD_POPUP_MAX_WIDTH)
+}
+
+/// The sort panel's field dropdown search box (built with the grid, not on the first render,
+/// because the grid's `Context` is what the change callback updates).
+pub(super) fn make_sort_field_search_input(
+    theme: Theme,
+    weak: WeakEntity<GridView>,
+    cx: &mut Context<'_, GridView>,
+) -> Entity<TextInput> {
+    let options = TextInputOptions {
+        placeholder: t!("grid.field_filter_search").to_string().into(),
+        icon: Some("icons/search.svg"),
+        clearable: true,
+        text_size: Some(12.0),
+        size: Some(gpui_kit::component::Size::XSmall),
+        ..Default::default()
+    };
+    let change = weak.clone();
+    let arrow = weak.clone();
+    let submit = weak.clone();
+    let cancel = weak;
+    cx.new(move |cx| {
+        TextInput::new(theme, "", options, cx)
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = change.update(cx, |grid, cx| grid.sort_field_search_changed(text, cx));
+            }))
+            .on_arrow(Rc::new(move |down, _window, cx| {
+                let _ = arrow.update(cx, |grid, cx| grid.sort_field_move_highlight(down, cx));
+            }))
+            .on_submit(Rc::new(move |window, cx| {
+                let _ = submit.update(cx, |grid, cx| grid.sort_field_submit(window, cx));
+            }))
+            .on_cancel(Rc::new(move |window, cx| {
+                // Escape leaves the search field and closes the dropdown, handing the keyboard
+                // back to the grid.
+                let _ = cancel.update(cx, |grid, cx| {
+                    grid.close_sort_field_dropdown(cx);
+                    window.focus(&grid.focus, cx);
+                });
+            }))
+    })
 }
 
 /// The top filter bar's SQL expression input (DBeaver's result filter): Enter or the run button
@@ -539,8 +602,7 @@ impl GridView {
         let theme = self.theme;
         let rule = rule.clone();
         let dragging = self.sort_drag.is_some_and(|drag| drag.current == index);
-        let combo = self.sort_field_combo(index, cx);
-        combo.update(cx, |combo, cx| combo.set_selected(rule.column.clone(), cx));
+        let field_trigger = self.sort_field_trigger(index, &rule.column, cx);
         let direction = self.sort_direction_combo(index, cx);
         direction.update(cx, |combo, cx| {
             combo.set_selected(if rule.descending { "desc" } else { "asc" }, cx);
@@ -623,7 +685,7 @@ impl GridView {
                     .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                         cx.stop_propagation();
                     })
-                    .child(combo),
+                    .child(field_trigger),
             )
             .child(
                 div()
@@ -655,6 +717,227 @@ impl GridView {
                         move |grid, cx| grid.sort_add_rule(Some(index), cx),
                     )),
             )
+            .into_any_element()
+    }
+
+    /// A sort rule's field trigger: a bordered field showing the column's type mark and name,
+    /// with the dropdown opening directly underneath it. Its rectangle is recorded each frame so
+    /// the popup can anchor to the exact row's field (DBeaver's column selector shape).
+    fn sort_field_trigger(
+        &self,
+        index: usize,
+        column_name: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let open = self.sort_field_dropdown == Some(index);
+        let column = self
+            .state
+            .columns
+            .iter()
+            .find(|column| column.name == column_name);
+        let label = if column_name.is_empty() {
+            column.map(|column| column.name.clone()).unwrap_or_default()
+        } else {
+            column_name.to_string()
+        };
+        let mut trigger = ui::text_field(theme)
+            .id(SharedString::from(format!("sort-field-{index}")))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h_full()
+            .px_2()
+            .rounded(px(FILTER_CONTROL_RADIUS))
+            .text_size(px(FILTER_CONTROL_TEXT_SIZE))
+            .cursor_pointer()
+            .when(open, move |el| el.border_color(rgb(theme.primary)))
+            .when(!open, move |el| {
+                el.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.toggle_sort_field_dropdown(index, cx);
+            }));
+        if let Some(column) = column {
+            trigger = trigger.child(
+                img(column_type_icon(&column.data_type))
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex_none(),
+            );
+        }
+        trigger = trigger
+            .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
+            );
+        let anchors = self.sort_field_anchors.clone();
+        div()
+            .w_full()
+            .h(px(FILTER_CONTROL_HEIGHT))
+            .child(trigger)
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(rect) = bounds.first() {
+                    anchors.borrow_mut().insert(index, *rect);
+                }
+            })
+            .into_any_element()
+    }
+
+    /// The click-away backdrop under the sort panel's field dropdown.
+    pub(super) fn render_sort_field_backdrop(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        deferred(
+            div()
+                .id("sort-field-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.close_sort_field_dropdown(cx);
+                    }),
+                ),
+        )
+        .with_priority(SORT_FIELD_BACKDROP_PRIORITY)
+        .into_any_element()
+    }
+
+    /// The sort panel's field dropdown: a searchable field list anchored directly under the row's
+    /// field trigger. Each row shows the column's type mark, name and data type, like DBeaver's
+    /// column selector.
+    pub(super) fn render_sort_field_popup(&self) -> AnyElement {
+        let theme = self.theme;
+        let Some(index) = self.sort_field_dropdown else {
+            return div().into_any_element();
+        };
+        let pane = *self.grid_pane_bounds.borrow();
+        let anchor = self.sort_field_anchors.borrow().get(&index).copied();
+        let menu_width = sort_field_menu_width(&self.state.columns);
+        let width = anchor
+            .map(|rect| menu_width.max(f32::from(rect.size.width)))
+            .unwrap_or(menu_width)
+            .clamp(SORT_FIELD_POPUP_MIN_WIDTH, SORT_FIELD_POPUP_MAX_WIDTH);
+        let (left, top) = match anchor {
+            Some(rect) => {
+                let max_left = (f32::from(pane.size.width) - width - 8.0).max(0.0);
+                let left = (f32::from(rect.left()) - f32::from(pane.left())).clamp(0.0, max_left);
+                let top = f32::from(rect.bottom()) - f32::from(pane.top()) + 2.0;
+                (left, top)
+            }
+            None => (8.0, GRID_TOOLBAR_HEIGHT + 30.0),
+        };
+        let list_max_height =
+            (f32::from(pane.size.height) - top - 48.0).clamp(100.0, SORT_FIELD_LIST_MAX_HEIGHT);
+        let current = self
+            .state
+            .sort_draft
+            .get(index)
+            .map(|rule| rule.column.clone());
+        let visible = self.sort_field_visible_indices();
+        let highlight = self
+            .sort_field_highlight
+            .min(visible.len().saturating_sub(1));
+        let weak = self.self_weak.clone();
+        let mut rows = 0usize;
+        let mut list = div()
+            .id("sort-field-list")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .max_h(px(list_max_height))
+            .overflow_y_scroll();
+        for (position, &column_index) in visible.iter().enumerate() {
+            let Some(column) = self.state.columns.get(column_index) else {
+                continue;
+            };
+            rows += 1;
+            let name = column.name.clone();
+            let data_type = column.data_type.clone();
+            let icon = column_type_icon(&data_type);
+            let selected = current.as_deref() == Some(name.as_str());
+            let highlighted = position == highlight;
+            let choose_name = name.clone();
+            let choose_weak = weak.clone();
+            let mut row = div()
+                .id(SharedString::from(format!(
+                    "sort-field-option-{index}-{position}"
+                )))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(SORT_FIELD_ROW_HEIGHT))
+                .px_2()
+                .flex_none()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(highlighted, move |style| style.bg(rgb(theme.tree_hover_bg)))
+                .when(selected, move |style| style.bg(rgb(theme.tree_selected_bg)))
+                .on_click(move |_event, window, cx| {
+                    let _ = choose_weak.update(cx, |grid, cx| {
+                        grid.sort_field_select(index, choose_name.clone(), window, cx);
+                    });
+                })
+                .child(img(icon).w(px(14.0)).h(px(14.0)).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.text))
+                        .child(name),
+                );
+            if !data_type.is_empty() {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(110.0))
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(data_type),
+                );
+            }
+            list = list.child(row);
+        }
+        if rows == 0 {
+            list = list.child(
+                div()
+                    .h(px(SORT_FIELD_ROW_HEIGHT))
+                    .px_2()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.field_filter_empty").to_string()),
+            );
+        }
+        let panel = ui::popup_panel(theme)
+            .id("sort-field-popup")
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .max_h(px(list_max_height + 40.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .flex_none()
+                    .child(self.sort_field_search_input.clone()),
+            )
+            .child(list);
+        deferred(panel)
+            .with_priority(SORT_FIELD_POPUP_PRIORITY)
             .into_any_element()
     }
 
@@ -1807,6 +2090,35 @@ pub(super) fn format_numeric_sum(value: f64) -> String {
 mod tests {
     use super::*;
     use crate::theme::catalog;
+
+    #[test]
+    fn sort_field_dropdown_search_and_width_follow_the_columns() {
+        assert!(sort_field_matches("user_id", ""));
+        assert!(sort_field_matches("user_id", "user"));
+        assert!(sort_field_matches("User_ID", "id"));
+        assert!(!sort_field_matches("amount", "user"));
+        let column = |name: &str, data_type: &str| ColumnInfo {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            generated: false,
+            comment: String::new(),
+        };
+        let narrow = vec![column("id", "int")];
+        let wider = vec![
+            column("id", "int"),
+            column("customer_account_identifier", "character varying(64)"),
+        ];
+        assert!(sort_field_menu_width(&narrow) >= SORT_FIELD_POPUP_MIN_WIDTH);
+        assert!(sort_field_menu_width(&wider) > sort_field_menu_width(&narrow));
+        let long_name = vec![column(&"very_long_column_name_".repeat(20), "text")];
+        assert_eq!(
+            sort_field_menu_width(&long_name),
+            SORT_FIELD_POPUP_MAX_WIDTH
+        );
+    }
 
     #[test]
     fn numeric_text_accepts_numbers_only() {

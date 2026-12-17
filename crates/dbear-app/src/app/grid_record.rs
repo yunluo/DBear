@@ -1752,6 +1752,10 @@ impl GridView {
                 root = root.child(self.render_sort_panel(cx));
             }
         }
+        if self.state.show_toolbar && self.state.sort_open && self.sort_field_dropdown.is_some() {
+            root = root.child(self.render_sort_field_backdrop(cx));
+            root = root.child(self.render_sort_field_popup());
+        }
         if self.state.show_toolbar && self.field_filter_open {
             root = root.child(self.render_field_filter_backdrop(cx));
             root = root.child(self.render_field_filter_popup(cx));

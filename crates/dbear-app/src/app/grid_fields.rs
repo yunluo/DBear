@@ -95,6 +95,10 @@ impl GridView {
         input.update(cx, |input, cx| {
             input.set_placeholder(t!("grid.field_filter_search").to_string(), cx);
         });
+        let input = self.sort_field_search_input.clone();
+        input.update(cx, |input, cx| {
+            input.set_placeholder(t!("grid.field_filter_search").to_string(), cx);
+        });
     }
 
     /// Dismiss the popup, discarding its draft (the applied layout keeps whatever 确定 last set).

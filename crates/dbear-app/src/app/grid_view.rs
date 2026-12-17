@@ -1,6 +1,7 @@
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
 use super::grid_toolbar::make_filter_expression_input;
+use super::grid_toolbar::make_sort_field_search_input;
 use super::grid_value_filter::make_value_filter_search_input;
 use super::sidebar::column_type_icon;
 use super::*;
@@ -78,6 +79,7 @@ impl GridView {
         let page_input = (state.page_index + 1).to_string();
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
+        let sort_field_search_input = make_sort_field_search_input(theme, weak.clone(), cx);
         let value_filter_search_input = make_value_filter_search_input(theme, weak.clone(), cx);
         let filter_expression_input = make_filter_expression_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
@@ -127,7 +129,12 @@ impl GridView {
             inserts: Vec::new(),
             column_resize: None,
             sort_hover: None,
-            sort_field_combos: BTreeMap::new(),
+            sort_field_dropdown: None,
+            sort_field_search: String::new(),
+            sort_field_search_input,
+            sort_field_highlight: 0,
+            sort_field_focus_pending: false,
+            sort_field_anchors: Rc::new(RefCell::new(BTreeMap::new())),
             sort_direction_combos: BTreeMap::new(),
             sort_drag: None,
             cell_click_serial: 0,
@@ -179,12 +186,8 @@ impl GridView {
                 if let Some(input) = self.cell_editor.as_ref().map(|editor| editor.input.clone()) {
                     input.update(cx, |input, cx| input.set_theme(theme, cx));
                 }
-                let combos: Vec<Entity<ComboBox>> = self
-                    .sort_field_combos
-                    .values()
-                    .chain(self.sort_direction_combos.values())
-                    .cloned()
-                    .collect();
+                let combos: Vec<Entity<ComboBox>> =
+                    self.sort_direction_combos.values().cloned().collect();
                 for combo in combos {
                     combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
                 }
@@ -206,6 +209,11 @@ impl GridView {
             self.field_filter_search_input
                 .update(cx, |input, cx| input.focus_state(window, cx));
             self.field_filter_focus_pending = false;
+        }
+        if self.sort_field_focus_pending {
+            self.sort_field_search_input
+                .update(cx, |input, cx| input.focus_state(window, cx));
+            self.sort_field_focus_pending = false;
         }
         if self.value_filter_focus_pending {
             self.value_filter_search_input
@@ -1433,6 +1441,18 @@ impl Render for GridView {
                 root = root.child(self.render_sort_panel(cx));
             }
         }
+        // The sort panel's field dropdown floats over the sort panel and grid, anchored under the
+        // row's field trigger; its backdrop dismisses on a click anywhere outside the list.
+        if !key_page
+            && self.state.show_toolbar
+            && self.state.sort_open
+            && self.sort_field_dropdown.is_some()
+        {
+            root = root.child(self.render_sort_field_backdrop(cx));
+            root = root.child(self.render_sort_field_popup());
+        }
+        // The 字段筛选 popup floats over the body (a panel, not a child window), anchored under its
+        // toolbar item; the backdrop behind it dismisses the popup on a click anywhere else.
         // The 字段筛选 popup floats over the body (a panel, not a child window), anchored under its
         // toolbar item; the backdrop behind it dismisses the popup on a click anywhere else.
         if !key_page && self.state.show_toolbar && self.field_filter_open {

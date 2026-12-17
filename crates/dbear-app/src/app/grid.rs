@@ -1009,6 +1009,8 @@ impl GridView {
             self.state.sort_draft = self.state.sort_rules.clone();
             self.sort_drag = None;
             self.clear_sort_combos();
+            self.sort_field_search_input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
         }
         cx.notify();
     }
@@ -1068,66 +1070,118 @@ impl GridView {
         cx.notify();
     }
 
-    /// Drop every cached sort dropdown (field and direction). A structural change — add, remove,
-    /// move, or closing the panel — re-keys them by row, so a stale combo must not survive.
+    /// Drop the cached sort direction dropdowns and dismiss the field dropdown. A structural
+    /// change — add, remove, move, or closing the panel — re-keys them by row, so a stale combo
+    /// must not survive.
     fn clear_sort_combos(&mut self) {
-        self.sort_field_combos.clear();
+        self.sort_field_dropdown = None;
+        self.sort_field_search.clear();
+        self.sort_field_focus_pending = false;
         self.sort_direction_combos.clear();
     }
 
-    /// The shared drop-down for a sort rule's column, created lazily per rule index.
-    /// The sort field dropdown's menu width: the longest column name plus its check mark and
-    /// padding, clamped so a long name does not make the popup span the whole pane.
-    pub(super) fn field_menu_width(&self) -> f32 {
-        let longest = self
-            .state
+    /// The column indices (into `state.columns`) shown by the sort field dropdown after its
+    /// search filter: case-insensitive substring match on the column name.
+    pub(super) fn sort_field_visible_indices(&self) -> Vec<usize> {
+        let needle = self.sort_field_search.trim().to_lowercase();
+        self.state
             .columns
             .iter()
-            .map(|column| ui::approx_text_width(&column.name))
-            .fold(FILTER_FIELD_WIDTH, f32::max);
-        (longest + 56.0).clamp(FILTER_FIELD_WIDTH, 420.0)
+            .enumerate()
+            .filter(|(_, column)| super::grid_toolbar::sort_field_matches(&column.name, &needle))
+            .map(|(index, _)| index)
+            .collect()
     }
 
-    pub(super) fn sort_field_combo(
-        &mut self,
-        index: usize,
-        cx: &mut Context<'_, Self>,
-    ) -> Entity<ComboBox> {
-        if let Some(entity) = self.sort_field_combos.get(&index) {
-            return entity.clone();
+    /// Open the field dropdown for sort rule `index`, or close it when that row's dropdown is
+    /// already open. The list starts unfiltered with the current column highlighted.
+    pub(super) fn toggle_sort_field_dropdown(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if self.sort_field_dropdown == Some(index) {
+            self.close_sort_field_dropdown(cx);
+            return;
         }
-        let theme = self.theme;
-        let weak = self.self_weak.clone();
-        let options: Vec<ComboOption> = self
-            .state
-            .columns
-            .iter()
-            .map(|column| ComboOption::plain(column.name.clone()))
-            .collect();
-        let selected = self
+        if index >= self.state.sort_draft.len() {
+            return;
+        }
+        let current = self
             .state
             .sort_draft
             .get(index)
             .map(|rule| rule.column.clone())
             .unwrap_or_default();
-        // The popup menu is widened to fit the longest column name; the trigger stretches over the
-        // row's free width (like the filter's value field), so the row does not end in a large
-        // blank stretch.
-        let menu_width = self.field_menu_width();
-        let entity = cx.new(move |cx| {
-            ComboBox::new(theme, options, selected, menu_width, cx)
-                .full_width()
-                .height(FILTER_CONTROL_HEIGHT)
-                .text_size(FILTER_CONTROL_TEXT_SIZE)
-                .radius(FILTER_CONTROL_RADIUS)
-                .on_select(Rc::new(move |value, _window, cx| {
-                    let _ = weak.update(cx, |grid, cx| {
-                        grid.sort_choose_column(index, value.to_string(), cx);
-                    });
-                }))
-        });
-        self.sort_field_combos.insert(index, entity.clone());
-        entity
+        self.sort_drag = None;
+        self.sort_field_search.clear();
+        self.sort_field_search_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.sort_field_dropdown = Some(index);
+        let visible = self.sort_field_visible_indices();
+        self.sort_field_highlight = visible
+            .iter()
+            .position(|&column_index| self.state.columns[column_index].name == current)
+            .unwrap_or(0);
+        self.sort_field_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(super) fn close_sort_field_dropdown(&mut self, cx: &mut Context<'_, Self>) {
+        if self.sort_field_dropdown.take().is_none() {
+            return;
+        }
+        self.sort_field_search.clear();
+        self.sort_field_focus_pending = false;
+        cx.notify();
+    }
+
+    pub(super) fn sort_field_search_changed(&mut self, text: &str, cx: &mut Context<'_, Self>) {
+        if self.sort_field_search == text {
+            return;
+        }
+        self.sort_field_search = text.to_string();
+        self.sort_field_highlight = 0;
+        cx.notify();
+    }
+
+    pub(super) fn sort_field_move_highlight(&mut self, down: bool, cx: &mut Context<'_, Self>) {
+        let count = self.sort_field_visible_indices().len();
+        if count == 0 {
+            self.sort_field_highlight = 0;
+        } else if down {
+            self.sort_field_highlight = (self.sort_field_highlight + 1).min(count - 1);
+        } else {
+            self.sort_field_highlight = self.sort_field_highlight.saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    /// Enter in the sort field dropdown's search box: choose the highlighted field.
+    pub(super) fn sort_field_submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.sort_field_dropdown else {
+            return;
+        };
+        let visible = self.sort_field_visible_indices();
+        let Some(&column_index) = visible.get(
+            self.sort_field_highlight
+                .min(visible.len().saturating_sub(1)),
+        ) else {
+            return;
+        };
+        let column = self.state.columns[column_index].name.clone();
+        self.sort_field_select(index, column, window, cx);
+    }
+
+    /// Pick a field from the open dropdown: update the rule, close the dropdown and return the
+    /// keyboard to the grid.
+    pub(super) fn sort_field_select(
+        &mut self,
+        index: usize,
+        column: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.sort_choose_column(index, column, cx);
+        self.close_sort_field_dropdown(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// The shared 升序/降序 dropdown of a sort rule, created lazily per rule index. It is the same
@@ -1293,28 +1347,10 @@ impl GridView {
     }
 
     pub(super) fn sort_apply_now(&mut self, cx: &mut Context<'_, Self>) {
-        self.sync_sort_controls(cx);
         self.state.sort_rules = self.state.sort_draft.clone();
         self.state.page_index = 0;
         self.sync_page_input(cx);
         self.load_page(cx);
-    }
-
-    /// Fold a column pick the host has not adopted yet back into the sort draft, so 应用 always
-    /// matches what the panel shows.
-    fn sync_sort_controls(&mut self, cx: &App) {
-        let picks: Vec<(usize, String)> = self
-            .sort_field_combos
-            .iter()
-            .filter_map(|(index, combo)| {
-                combo.read(cx).active_value(cx).map(|value| (*index, value))
-            })
-            .collect();
-        for (index, column) in picks {
-            if let Some(rule) = self.state.sort_draft.get_mut(index) {
-                rule.column = column;
-            }
-        }
     }
 
     /// The grid header's sort badge, following DBeaver's `toggleSortOrder`: a column not in the
@@ -1350,6 +1386,7 @@ impl GridView {
         self.state.sort_rules = rules;
         if self.state.sort_open {
             self.state.sort_draft = self.state.sort_rules.clone();
+            self.clear_sort_combos();
         }
         self.state.page_index = 0;
         self.sync_page_input(cx);
@@ -1772,6 +1809,7 @@ impl GridView {
                 self.state.sort_rules = rules;
                 if self.state.sort_open {
                     self.state.sort_draft = self.state.sort_rules.clone();
+                    self.clear_sort_combos();
                 }
                 self.state.page_index = 0;
                 self.sync_page_input(cx);
