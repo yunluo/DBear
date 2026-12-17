@@ -20,7 +20,7 @@ members = [
     "tools/dbbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
-exclude = ["vendor/sqlx-mysql", "vendor/mongodb", "vendor/oracledb"]
+exclude = ["vendor/sqlx-mysql", "vendor/sqlx-sqlite", "vendor/mongodb", "vendor/oracledb"]
 
 [workspace.package]
 version = "0.1.23"
@@ -157,6 +157,10 @@ windows = { version = "0.101", features = [
 # older than 5.5 accept the login. Drop this once an upstream sqlx release carries them.
 [patch.crates-io]
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
+# sqlx-sqlite 0.9.0 with the libsqlite3-sys bound widened to <0.41.0 (matching sqlx-sqlite
+# 0.9.1), so the bundled SQLite picks up the RUSTSEC-2026-0459 fix in libsqlite3-sys 0.39+.
+# See `vendor/sqlx-sqlite/DBEAR_PATCHES.md`.
+sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
 # oracledb 26.0.0-beta.6 with legacy 10G (0x939) password-verifier support for databases/users
 # that only carry the old DES verifier. See `vendor/oracledb/DBEAR_PATCHES.md`.
 oracledb = { path = "vendor/oracledb" }
