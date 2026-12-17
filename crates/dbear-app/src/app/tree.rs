@@ -423,9 +423,7 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         self.editing = None;
-        // The driver decides the pre-filled port, account and TLS mode. A new PostgreSQL/MySQL
-        // connection therefore starts at opportunistic TLS (the engines' own client default)
-        // while every other engine keeps the historical plain start.
+        // The driver decides the pre-filled port, account and TLS mode.
         let (default_port, default_username, tls_default) = self
             .registry
             .get(&driver)

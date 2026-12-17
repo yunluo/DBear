@@ -261,11 +261,9 @@ pub struct ConnectionFormSpec {
     /// a plain SQLite file has no credentials.
     pub file_credentials: bool,
     /// The TLS mode a *new* connection starts at. The default is
-    /// [`TlsMode::Disabled`](crate::TlsMode::Disabled); an engine whose own client library
-    /// defaults to opportunistic TLS (PostgreSQL's and MySQL's `prefer` mode) sets
-    /// [`TlsMode::Preferred`](crate::TlsMode::Preferred), so TLS is used when the server offers
-    /// it without failing against a server that does not. An existing profile's saved mode is
-    /// never replaced by this.
+    /// [`TlsMode::Disabled`](crate::TlsMode::Disabled). Network engines that enable TLS by
+    /// default can set a stricter mode here. An existing profile's saved mode is never replaced
+    /// by this.
     pub tls_default: TlsMode,
     /// Which standard 高级 fields the engine honors; the rest are hidden.
     pub advanced: AdvancedFields,

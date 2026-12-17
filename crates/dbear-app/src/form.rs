@@ -820,20 +820,19 @@ mod tests {
         assert!(!format!("{profile:?}").contains("secret"));
     }
 
-    /// Engines whose own client library defaults to opportunistic TLS start a new connection that
-    /// way; Oracle stays plain, because its driver treats any TLS mode as "TCPS only" and a plain
-    /// TCP descriptor would be rejected.
+    /// PostgreSQL and MySQL require TLS for new network connections; Oracle stays plain because
+    /// its driver treats any TLS mode as "TCPS only" and a plain TCP descriptor would be rejected.
     #[test]
-    fn engines_can_prefer_tls_for_a_new_connection() {
+    fn network_engines_use_safe_tls_defaults_for_new_connections() {
         use dbear_core::{Driver as _, TlsMode};
 
         let postgres = dbear_postgresql::PostgresDriver::new()
             .descriptor()
             .connection_form;
-        assert_eq!(postgres.tls_default, TlsMode::Preferred);
+        assert_eq!(postgres.tls_default, TlsMode::Required);
 
         let mysql = dbear_mysql::MysqlDriver::new().descriptor().connection_form;
-        assert_eq!(mysql.tls_default, TlsMode::Preferred);
+        assert_eq!(mysql.tls_default, TlsMode::Required);
 
         let oracle = dbear_oracle::OracleDriver::new()
             .descriptor()

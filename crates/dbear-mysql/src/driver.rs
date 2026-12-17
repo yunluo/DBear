@@ -96,9 +96,9 @@ impl Driver for MysqlDriver {
                 .with(DriverCapability::Transactions),
             database_editor: self.database_editor(),
             connection_form: ConnectionFormSpec {
-                // The mysql client's own default is `ssl-mode=PREFERRED`: encrypt when the server
-                // offers TLS, connect plainly when it does not. 验证 modes are one click away.
-                tls_default: TlsMode::Preferred,
+                // Do not mirror MySQL's downgrade-prone PREFERRED default. Require an encrypted
+                // connection for new MySQL and MariaDB profiles.
+                tls_default: TlsMode::Required,
                 options: vec![ConnectionFieldSpec {
                     key: "mysql.compatibility",
                     label_key: "form.mysql.compatibility",

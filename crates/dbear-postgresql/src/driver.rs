@@ -203,10 +203,10 @@ impl Driver for PostgresDriver {
                 .with(DriverCapability::Schemas)
                 .with(DriverCapability::Transactions),
             database_editor: self.database_editor(),
-            // libpq's own default is `sslmode=prefer`: encrypt when the server offers TLS and
-            // connect plainly when it does not. `Require`/`Verify*` are one click away.
+            // Do not mirror libpq's downgrade-prone `sslmode=prefer` default. Require an
+            // encrypted connection for new PostgreSQL profiles.
             connection_form: ConnectionFormSpec {
-                tls_default: TlsMode::Preferred,
+                tls_default: TlsMode::Required,
                 ..Default::default()
             },
             order: 20,
