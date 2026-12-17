@@ -434,6 +434,7 @@ impl AppView {
         self.options_grid_font_family = self.grid_font_family.clone();
         self.options_grid_font_size = self.grid_font_size;
         self.options_ui_ctrl_wheel_zoom = self.ui_ctrl_wheel_zoom;
+        self.options_compact_layout = self.compact_layout;
         self.options_editor_line_numbers = self.editor_line_numbers;
         self.options_editor_word_wrap = self.editor_word_wrap;
         self.options_editor_ctrl_wheel_zoom = self.editor_ctrl_wheel_zoom;
@@ -1197,6 +1198,8 @@ impl AppView {
         self.grid_font_family = self.options_grid_font_family.clone();
         self.grid_font_size = self.options_grid_font_size;
         self.ui_ctrl_wheel_zoom = self.options_ui_ctrl_wheel_zoom;
+        self.compact_layout = self.options_compact_layout;
+        self.notify_tab_bar(cx);
         self.tree_pane.update(cx, |_, cx| cx.notify());
         for grid in &self.grids {
             grid.update(cx, |_, cx| cx.notify());
@@ -2763,6 +2766,29 @@ impl AppView {
                     )
                     .child(self.theme_scheme_picker(cx))
                     .child(
+                        toggle_row(
+                            theme,
+                            "options-compact-layout",
+                            t!("options.general.compact_layout").to_string(),
+                            Some(t!("options.general.compact_layout_hint").to_string()),
+                            self.options_compact_layout,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.general.compact_layout").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_compact_layout = !this.options_compact_layout;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
                         setting_row(
                             "options-nav-font",
                             theme,
@@ -3137,6 +3163,7 @@ impl AppView {
             || self.options_grid_font_family != self.grid_font_family
             || self.options_grid_font_size != self.grid_font_size
             || self.options_ui_ctrl_wheel_zoom != self.ui_ctrl_wheel_zoom
+            || self.options_compact_layout != self.compact_layout
             || self.options_editor_line_numbers != self.editor_line_numbers
             || self.options_editor_word_wrap != self.editor_word_wrap
             || self.options_editor_ctrl_wheel_zoom != self.editor_ctrl_wheel_zoom
@@ -3209,6 +3236,7 @@ impl AppView {
                     this.options_grid_font_family.clear();
                     this.options_grid_font_size = dbear_config::DEFAULT_GRID_FONT_SIZE;
                     this.options_ui_ctrl_wheel_zoom = true;
+                    this.options_compact_layout = false;
                     this.options_grid_show_comments = false;
                     this.options_grid_show_types = false;
                     this.options_shortcuts.clear();

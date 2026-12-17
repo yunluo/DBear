@@ -184,13 +184,59 @@ impl AppView {
     pub(super) fn render_main_toolbar(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let anchor = self.connect_menu_anchor.clone();
+        let separator_height = self.main_toolbar_separator_height();
+        let selected_connections = self.toolbar_connection_indexes(cx);
+        let can_connect = selected_connections.iter().any(|&index| {
+            matches!(
+                self.connections.get(index).map(|node| &node.status),
+                Some(ConnectionStatus::Disconnected)
+            )
+        });
+        let can_reconnect = selected_connections.iter().any(|&index| {
+            matches!(
+                self.connections.get(index).map(|node| &node.status),
+                Some(ConnectionStatus::Connected(_))
+            )
+        });
+        let can_disconnect = selected_connections.iter().any(|&index| {
+            matches!(
+                self.connections.get(index).map(|node| &node.status),
+                Some(ConnectionStatus::Connected(_)) | Some(ConnectionStatus::Connecting)
+            )
+        });
+
+        // DBeaver's transaction group mirrors the active query tab's manual-commit session.
+        let (tx_supported, tx_manual, tx_open, tx_busy) = self
+            .active_query
+            .map(|index| self.tx_state(index))
+            .unwrap_or((false, false, false, false));
+        let query_running = self
+            .active_query
+            .and_then(|index| self.queries.get(index))
+            .is_some_and(|query| query.running);
+        let tx_ready = tx_open && !tx_busy && !query_running;
+        let tx_mode_enabled = tx_supported && !tx_open;
+        let (mode_label, mode_hint) = if tx_manual {
+            (
+                t!("tx.mode_manual").to_string(),
+                t!("tx.mode_manual_hint").to_string(),
+            )
+        } else {
+            (
+                t!("tx.mode_auto").to_string(),
+                t!("tx.mode_auto_hint").to_string(),
+            )
+        };
+        let (connection_label, database_label) = self.toolbar_scope_labels(cx);
+
         let mut bar = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_0p5()
+            .gap_0p5()
+            .px_1()
+            .h(px(self.main_toolbar_height()))
+            .flex_none()
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
             .border_color(rgb(theme.border))
@@ -201,15 +247,13 @@ impl AppView {
                     *anchor.borrow_mut() = Point::new(bounds.left(), bounds.bottom());
                 }
             })
-            .child(self.main_button(
+            .child(self.main_icon_button(
                 "main-connect",
                 "icons/new_connection.svg",
                 t!("main.new_connection").to_string(),
-                MainButtonState {
-                    active: self.connect_menu_open,
-                    enabled: true,
-                    caret: true,
-                },
+                true,
+                self.connect_menu_open,
+                true,
                 cx.listener(|this, _event, _window, cx| {
                     this.connect_menu_open = !this.connect_menu_open;
                     this.theme_menu_open = false;
@@ -220,38 +264,316 @@ impl AppView {
                     cx.notify();
                 }),
             ))
+            .child(main_separator(theme, separator_height))
+            .child(self.main_icon_button(
+                "main-connect-selected",
+                "icons/connection.svg",
+                t!("main.connect").to_string(),
+                can_connect,
+                false,
+                false,
+                cx.listener(|this, _event, _window, cx| this.toolbar_connect(cx)),
+            ))
+            .child(self.main_icon_button(
+                "main-reconnect",
+                "icons/refresh.svg",
+                t!("main.reconnect").to_string(),
+                can_reconnect,
+                false,
+                false,
+                cx.listener(|this, _event, _window, cx| this.toolbar_reconnect(cx)),
+            ))
+            .child(self.main_icon_button(
+                "main-disconnect",
+                "icons/cross.svg",
+                t!("main.disconnect").to_string(),
+                can_disconnect,
+                false,
+                false,
+                cx.listener(|this, _event, _window, cx| this.toolbar_disconnect(cx)),
+            ))
+            .child(main_separator(theme, separator_height))
             .child(self.main_button(
                 "main-query",
-                "icons/new_query.svg",
-                t!("main.new_query").to_string(),
+                "icons/queries.svg",
+                "SQL".to_string(),
                 MainButtonState {
                     active: false,
                     enabled: true,
-                    caret: false,
+                    caret: true,
                 },
                 cx.listener(|this, _event, _window, cx| this.open_new_query(cx)),
             ))
+            .child(main_separator(theme, separator_height))
             .child(self.main_button(
-                "main-search",
-                "icons/search.svg",
-                t!("search.title").to_string(),
+                "main-commit",
+                "icons/check.svg",
+                t!("tx.commit").to_string(),
                 MainButtonState {
                     active: false,
-                    enabled: true,
-                    caret: false,
+                    enabled: tx_ready,
+                    caret: true,
                 },
-                cx.listener(|this, _event, _window, cx| this.start_metadata_search(cx)),
+                cx.listener(|this, _event, _window, cx| this.tx_commit(cx)),
             ))
-            .child(main_separator(theme));
+            .child(self.main_button(
+                "main-rollback",
+                "icons/undo.svg",
+                t!("tx.rollback").to_string(),
+                MainButtonState {
+                    active: false,
+                    enabled: tx_ready,
+                    caret: true,
+                },
+                cx.listener(|this, _event, _window, cx| this.tx_rollback(cx)),
+            ))
+            .child(self.main_icon_button(
+                "main-tx-mode",
+                "icons/transaction.svg",
+                mode_label.clone(),
+                tx_mode_enabled,
+                tx_manual,
+                true,
+                cx.listener(|this, _event, _window, cx| this.tx_toggle_mode(cx)),
+            ))
+            .child(self.tx_mode_field(tx_manual, tx_open, tx_mode_enabled, mode_hint, cx))
+            .child(main_separator(theme, separator_height))
+            .child(self.toolbar_scope_field(
+                "main-scope-connection",
+                "icons/connection.svg",
+                connection_label,
+                t!("main.current_connection").to_string(),
+            ))
+            .child(self.toolbar_scope_field(
+                "main-scope-database",
+                "icons/database.svg",
+                database_label,
+                t!("main.current_database").to_string(),
+            ))
+            .child(main_separator(theme, separator_height));
 
-        // The management pages (用户/查询/备份/同步). 对象浏览 lives in the navigator tree —
-        // a page whose engine lacks (render_main_tab marks it unavailable) still draws.
+        // The management pages (用户/查询/备份/同步/历史) ride at the end of the DBeaver-style
+        // database toolbar as compact icon buttons; 对象浏览 lives in the navigator tree.
         for (tab, icon, label_key) in MAIN_TABS {
             let label = t!(label_key).to_string();
             bar = bar.child(self.render_main_tab(tab, icon, label, cx));
         }
+        bar.child(self.main_icon_button(
+            "main-search",
+            "icons/search.svg",
+            t!("search.title").to_string(),
+            true,
+            false,
+            false,
+            cx.listener(|this, _event, _window, cx| this.start_metadata_search(cx)),
+        ))
+    }
 
-        bar
+    /// The connection indices targeted by the toolbar's Connect/Reconnect/Disconnect buttons:
+    /// the tree's selected connections, falling back to the active tab's connection.
+    fn toolbar_connection_indexes(&self, cx: &App) -> Vec<usize> {
+        let selected = self.tree_selection_connection_indexes();
+        if !selected.is_empty() {
+            return selected;
+        }
+        if let Some(design) = self.active_design.and_then(|index| self.designs.get(index))
+            && let Some(connection) = self.connection_index_of(&design.read(cx).connection)
+        {
+            return vec![connection];
+        }
+        if let Some(connection) = self
+            .active_query
+            .and_then(|index| self.queries.get(index))
+            .and_then(|query| query.connection_index)
+        {
+            return vec![connection];
+        }
+        if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index))
+            && let Some(connection) = self.connection_index_of(&grid.read(cx).state.connection)
+        {
+            return vec![connection];
+        }
+        if let Some(pane) = self.object_pane.as_ref() {
+            return vec![pane.read(cx).connection_index];
+        }
+        Vec::new()
+    }
+
+    /// The active editor's connection and database (schema@database when a schema applies) for the
+    /// toolbar's connection/schema selector fields.
+    fn toolbar_scope_labels(&self, cx: &App) -> (Option<String>, Option<String>) {
+        let mut connection_index = None;
+        let mut database = None;
+        let mut schema = None;
+        if let Some(design) = self.active_design.and_then(|index| self.designs.get(index)) {
+            let design = design.read(cx);
+            connection_index = self.connection_index_of(&design.connection);
+            database = Some(design.database.clone());
+        } else if let Some(query) = self.active_query.and_then(|index| self.queries.get(index)) {
+            connection_index = query.connection_index;
+            database = query.database.clone();
+            schema = query.schema.clone();
+        } else if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index)) {
+            let state = &grid.read(cx).state;
+            connection_index = self.connection_index_of(&state.connection);
+            database = Some(state.database.clone());
+        }
+        if connection_index.is_none() && database.is_none() {
+            if let Some(pane) = self.object_pane.as_ref() {
+                let pane = pane.read(cx);
+                connection_index = Some(pane.connection_index);
+                database = self.database_name(pane.connection_index, pane.database_index);
+                schema = pane.schema.clone();
+            }
+        }
+        if connection_index.is_none() && database.is_none() {
+            connection_index = self.tree_selection_connection_indexes().first().copied();
+        }
+        let connection_label = connection_index
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.name.clone());
+        let database_label = match (schema.as_deref(), database.as_deref()) {
+            (Some(schema), Some(database)) if !schema.is_empty() && !database.is_empty() => {
+                Some(format!("{schema}@{database}"))
+            }
+            (Some(schema), None) if !schema.is_empty() => Some(schema.to_string()),
+            (_, Some(database)) if !database.is_empty() => Some(database.to_string()),
+            _ => None,
+        };
+        (connection_label, database_label)
+    }
+
+    fn toolbar_connect(&mut self, cx: &mut Context<'_, Self>) {
+        for index in self.toolbar_connection_indexes(cx) {
+            if matches!(
+                self.connections.get(index).map(|node| &node.status),
+                Some(ConnectionStatus::Disconnected)
+            ) {
+                self.connect_interactive(index, cx);
+            }
+        }
+    }
+
+    fn toolbar_disconnect(&mut self, cx: &mut Context<'_, Self>) {
+        let indexes: Vec<usize> = self
+            .toolbar_connection_indexes(cx)
+            .into_iter()
+            .filter(|&index| {
+                matches!(
+                    self.connections.get(index).map(|node| &node.status),
+                    Some(ConnectionStatus::Connected(_)) | Some(ConnectionStatus::Connecting)
+                )
+            })
+            .collect();
+        if indexes.is_empty() {
+            return;
+        }
+        if indexes
+            .iter()
+            .any(|&index| self.connection_has_unsaved(index, cx))
+        {
+            self.unsaved_confirm = Some(PendingAction::DisconnectMany { indexes });
+            cx.notify();
+            return;
+        }
+        self.disconnect_many(indexes, cx);
+    }
+
+    fn toolbar_reconnect(&mut self, cx: &mut Context<'_, Self>) {
+        for index in self.toolbar_connection_indexes(cx) {
+            match self.connections.get(index).map(|node| &node.status) {
+                Some(ConnectionStatus::Connected(_)) => {
+                    if self.connection_has_unsaved(index, cx) {
+                        self.unsaved_confirm = Some(PendingAction::Disconnect { index });
+                        cx.notify();
+                        continue;
+                    }
+                    self.disconnect(index, cx);
+                    self.connect_interactive(index, cx);
+                }
+                Some(ConnectionStatus::Disconnected) => self.connect_interactive(index, cx),
+                _ => {}
+            }
+        }
+    }
+
+    /// The bordered transaction-mode monitor box ("Auto" / "Manual") beside the mode button.
+    fn tx_mode_field(
+        &self,
+        manual: bool,
+        open: bool,
+        enabled: bool,
+        hint: String,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let theme = self.theme;
+        let height = self.main_toolbar_button_height();
+        div()
+            .id("main-tx-mode-field")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(height))
+            .w(px(58.0))
+            .flex_none()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(rgb(if open { theme.warning } else { theme.border }))
+            .bg(rgb(theme.input_bg))
+            .text_size(px(11.5))
+            .text_color(rgb(if open { theme.warning } else { theme.text }))
+            .when(enabled, |el| el.cursor_pointer())
+            .tooltip(ui::text_tooltip(hint))
+            .when(enabled, |el| {
+                el.on_click(cx.listener(|this, _event, _window, cx| this.tx_toggle_mode(cx)))
+            })
+            .child(if manual { "Manual" } else { "Auto" })
+    }
+
+    /// The read-only connection / schema selector fields at the right of the transaction group.
+    fn toolbar_scope_field(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        text: Option<String>,
+        tooltip: String,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let height = self.main_toolbar_button_height();
+        let empty = text.is_none();
+        let label = text.unwrap_or_else(|| "—".to_string());
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(height))
+            .px_1p5()
+            .flex_none()
+            .max_w(px(190.0))
+            .overflow_hidden()
+            .tooltip(ui::text_tooltip(tooltip))
+            .child(
+                svg()
+                    .path(icon)
+                    .w(px(15.0))
+                    .h(px(15.0))
+                    .flex_none()
+                    .text_color(rgb(if empty {
+                        theme.text_muted
+                    } else {
+                        theme.icon_connection
+                    })),
+            )
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(12.0))
+                    .text_color(rgb(if empty { theme.text_muted } else { theme.text }))
+                    .child(label),
+            )
     }
 
     /// The New Connection engine dropdown. Registered drivers come from the registry, ordered by
@@ -351,28 +673,26 @@ impl AppView {
                 // engine and needs no connection.
                 | MainTab::History
         ) && self.main_tab_usable(tab, cx);
-        let button = self.main_button(
+        let tooltip = if enabled {
+            label.clone()
+        } else {
+            // Explain why a greyed-out tab cannot be used instead of leaving it a silent dead
+            // control.
+            t!("main.tab_unavailable").to_string()
+        };
+        self.main_icon_button(
             SharedString::from(format!("main-tab-{}", tab as usize)),
             icon,
-            label,
-            MainButtonState {
-                active,
-                enabled,
-                caret: false,
-            },
+            tooltip,
+            enabled,
+            active,
+            false,
             cx.listener(move |this, _event, _window, cx| {
                 if enabled {
                     this.select_main_tab(tab, cx);
                 }
             }),
-        );
-        if enabled {
-            button
-        } else {
-            // Explain why a greyed-out tab cannot be used instead of leaving it a silent dead
-            // control.
-            button.tooltip(ui::text_tooltip(t!("main.tab_unavailable").to_string()))
-        }
+        )
     }
 
     /// Whether a main tab applies to the connection it would read from. Users/Functions are
@@ -435,6 +755,7 @@ impl AppView {
 
         // DBeaver-style toolbar button: a slim horizontal icon+label strip, not Navicat's tall
         // icon-over-text tile.
+        let tooltip_label = label.clone();
         div()
             .id(id.into())
             .flex()
@@ -443,7 +764,7 @@ impl AppView {
             .gap_1()
             .px_1p5()
             .flex_none()
-            .h(px(22.0))
+            .h(px(self.main_toolbar_button_height()))
             .rounded_sm()
             .when(enabled, |style| style.cursor_pointer())
             .text_color(rgb(text_color))
@@ -451,7 +772,9 @@ impl AppView {
             .when(!active && enabled, move |style| {
                 style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
             })
+            .when(!enabled, |style| style.opacity(0.45))
             .when(enabled, |this| this.on_click(on_click))
+            .tooltip(ui::text_tooltip(tooltip_label))
             .child(
                 svg()
                     .path(icon)
@@ -465,8 +788,69 @@ impl AppView {
                 row.child(
                     svg()
                         .path("icons/chevron-down.svg")
-                        .w(px(11.0))
-                        .h(px(11.0))
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .flex_none()
+                        .text_color(rgb(text_color)),
+                )
+            })
+    }
+
+    /// A compact icon-only DBeaver-style toolbar button, with an optional dropdown caret.
+    fn main_icon_button(
+        &self,
+        id: impl Into<SharedString>,
+        icon: &'static str,
+        tooltip: String,
+        enabled: bool,
+        active: bool,
+        caret: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let theme = self.theme;
+        let height = self.main_toolbar_button_height();
+        let width = if caret { height + 8.0 } else { height + 2.0 };
+        let text_color = if active {
+            theme.brand
+        } else if enabled {
+            theme.text
+        } else {
+            theme.text_muted
+        };
+        div()
+            .id(id.into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_0p5()
+            .w(px(width))
+            .h(px(height))
+            .flex_none()
+            .rounded_sm()
+            .when(enabled, |style| style.cursor_pointer())
+            .text_color(rgb(text_color))
+            .when(active, move |style| style.bg(rgb(theme.brand_muted)))
+            .when(enabled && !active, move |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .when(!enabled, |style| style.opacity(0.45))
+            .when(enabled, |this| this.on_click(on_click))
+            .tooltip(ui::text_tooltip(tooltip))
+            .child(
+                svg()
+                    .path(icon)
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_none()
+                    .text_color(rgb(text_color)),
+            )
+            .when(caret, move |row| {
+                row.child(
+                    svg()
+                        .path("icons/chevron-down.svg")
+                        .w(px(10.0))
+                        .h(px(10.0))
                         .flex_none()
                         .text_color(rgb(text_color)),
                 )

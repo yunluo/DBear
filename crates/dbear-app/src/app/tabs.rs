@@ -285,8 +285,13 @@ impl AppView {
             // Cached again so a re-render of the page (a grid scroll, the status bar, ...) does
             // not rebuild every tab; `tab_revision` notifies it when its own inputs or the
             // strip's width change, and a tab drop notifies it directly.
-            content = content.child(self.tab_bar.clone().cached(cached_style(|d| {
-                d.flex().flex_row().h(px(24.0)).flex_none().w_full()
+            let tab_bar_height = self.main_tab_bar_height();
+            content = content.child(self.tab_bar.clone().cached(cached_style(move |d| {
+                d.flex()
+                    .flex_row()
+                    .h(px(tab_bar_height))
+                    .flex_none()
+                    .w_full()
             })));
         }
         let mut body_frame = div()
@@ -3358,6 +3363,7 @@ impl Render for TabBar {
             design_tabs,
             object_color,
             active_target,
+            compact_layout,
         ) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
@@ -3549,6 +3555,7 @@ impl Render for TabBar {
                 design_tabs,
                 object_color,
                 app.current_tab(cx),
+                app.compact_layout,
             )
         };
 
@@ -3684,7 +3691,7 @@ impl Render for TabBar {
             .flex_row()
             .items_end()
             .gap_1()
-            .pt_0p5()
+            .pt(px(if compact_layout { 2.0 } else { 4.0 }))
             .h_full()
             .flex_1()
             .min_w(px(0.0))
@@ -3740,7 +3747,7 @@ impl Render for TabBar {
             .flex_row()
             .items_end()
             .gap_1()
-            .h(px(24.0))
+            .h(px(if compact_layout { 24.0 } else { 30.0 }))
             .w_full()
             .flex_none()
             .bg(rgb(theme.toolbar_bg));

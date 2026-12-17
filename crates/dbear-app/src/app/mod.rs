@@ -3402,6 +3402,8 @@ pub struct AppView {
     grid_font_size: f32,
     /// Ctrl/⌘ + mouse wheel over a panel resizes its font.
     ui_ctrl_wheel_zoom: bool,
+    /// Compact layout: squeeze the main toolbar, status bar and tab bar heights (Options → 外观).
+    compact_layout: bool,
     editor_line_numbers: bool,
     editor_word_wrap: bool,
     /// Whether Ctrl + mouse wheel resizes the SQL editor's font (Options → 编辑器).
@@ -3422,6 +3424,8 @@ pub struct AppView {
     options_grid_font_size: f32,
     /// The staged 快捷键 page Ctrl + wheel zoom toggle, applied on OK.
     options_ui_ctrl_wheel_zoom: bool,
+    /// The staged 常规 page 紧凑布局 toggle, applied on OK.
+    options_compact_layout: bool,
     options_editor_line_numbers: bool,
     options_editor_word_wrap: bool,
     /// The staged 编辑器 page toggle (Ctrl + wheel zooms the editor font), applied on OK.
@@ -4519,6 +4523,7 @@ impl AppView {
             grid_font_family: settings.grid_font_family.clone(),
             grid_font_size: settings.grid_font_size.clamp(9.0, 24.0),
             ui_ctrl_wheel_zoom: settings.ui_ctrl_wheel_zoom,
+            compact_layout: settings.compact_layout,
             editor_line_numbers: settings.editor_line_numbers,
             editor_word_wrap: settings.editor_word_wrap,
             editor_ctrl_wheel_zoom: settings.editor_ctrl_wheel_zoom,
@@ -4532,6 +4537,7 @@ impl AppView {
             options_grid_font_family: settings.grid_font_family.clone(),
             options_grid_font_size: settings.grid_font_size,
             options_ui_ctrl_wheel_zoom: settings.ui_ctrl_wheel_zoom,
+            options_compact_layout: settings.compact_layout,
             options_editor_line_numbers: settings.editor_line_numbers,
             options_editor_word_wrap: settings.editor_word_wrap,
             options_editor_ctrl_wheel_zoom: settings.editor_ctrl_wheel_zoom,
@@ -5323,6 +5329,7 @@ impl AppView {
             grid_font_family: self.grid_font_family.clone(),
             grid_font_size: self.grid_font_size,
             ui_ctrl_wheel_zoom: self.ui_ctrl_wheel_zoom,
+            compact_layout: self.compact_layout,
             editor_line_numbers: self.editor_line_numbers,
             editor_word_wrap: self.editor_word_wrap,
             editor_ctrl_wheel_zoom: self.editor_ctrl_wheel_zoom,
@@ -6228,6 +6235,32 @@ impl AppView {
         None
     }
 
+    /// The main toolbar's row height: the standard 32px DBeaver-like strip by default, or the
+    /// tighter 26px one when 紧凑布局 is on.
+    pub(super) fn main_toolbar_height(&self) -> f32 {
+        if self.compact_layout { 26.0 } else { 32.0 }
+    }
+
+    /// The main toolbar's button height (4px shorter than the row so the hover fill stays inset).
+    pub(super) fn main_toolbar_button_height(&self) -> f32 {
+        self.main_toolbar_height() - 4.0
+    }
+
+    /// The main toolbar group divider's height.
+    pub(super) fn main_toolbar_separator_height(&self) -> f32 {
+        self.main_toolbar_height() - 8.0
+    }
+
+    /// The open-tab strip's height: 30px by default, 24px in compact layout.
+    pub(super) fn main_tab_bar_height(&self) -> f32 {
+        if self.compact_layout { 24.0 } else { 30.0 }
+    }
+
+    /// The window status bar's height: 26px by default, 22px in compact layout.
+    pub(super) fn status_bar_height(&self) -> f32 {
+        if self.compact_layout { 22.0 } else { 26.0 }
+    }
+
     fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let center: AnyElement = if self.main_tab == MainTab::Backups {
@@ -6285,7 +6318,7 @@ impl AppView {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(24.0))
+            .h(px(self.status_bar_height()))
             .flex_none()
             .px_2()
             .bg(rgb(theme.toolbar_bg))

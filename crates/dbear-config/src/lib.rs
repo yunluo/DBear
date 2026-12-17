@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 23;
+const SETTINGS_VERSION: u32 = 24;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -465,6 +465,9 @@ struct SettingsFile {
     /// Ctrl/⌘ + mouse wheel over the navigation panel, main panel or table grid resizes its font.
     #[serde(default = "default_true")]
     ui_ctrl_wheel_zoom: bool,
+    /// Compact layout: squeeze the main toolbar, status bar and tab bar heights.
+    #[serde(default)]
+    compact_layout: bool,
     #[serde(default = "default_true")]
     editor_line_numbers: bool,
     #[serde(default = "default_true")]
@@ -683,6 +686,8 @@ pub struct AppSettings {
     pub grid_font_size: f32,
     /// Ctrl/⌘ + mouse wheel over a panel resizes its font.
     pub ui_ctrl_wheel_zoom: bool,
+    /// Compact layout: squeeze the main toolbar, status bar and tab bar heights.
+    pub compact_layout: bool,
     pub editor_line_numbers: bool,
     pub editor_word_wrap: bool,
     /// Whether Ctrl + mouse wheel resizes the SQL editor's font in place.
@@ -761,6 +766,7 @@ impl Default for AppSettings {
             grid_font_family: String::new(),
             grid_font_size: DEFAULT_GRID_FONT_SIZE,
             ui_ctrl_wheel_zoom: true,
+            compact_layout: false,
             editor_line_numbers: true,
             editor_word_wrap: true,
             editor_ctrl_wheel_zoom: true,
@@ -1231,6 +1237,7 @@ impl ConfigStore {
             grid_font_family: file.grid_font_family,
             grid_font_size: file.grid_font_size,
             ui_ctrl_wheel_zoom: file.ui_ctrl_wheel_zoom,
+            compact_layout: file.compact_layout,
             editor_line_numbers: file.editor_line_numbers,
             editor_word_wrap: file.editor_word_wrap,
             editor_ctrl_wheel_zoom: file.editor_ctrl_wheel_zoom,
@@ -1283,6 +1290,7 @@ impl ConfigStore {
             grid_font_family: settings.grid_font_family.clone(),
             grid_font_size: settings.grid_font_size,
             ui_ctrl_wheel_zoom: settings.ui_ctrl_wheel_zoom,
+            compact_layout: settings.compact_layout,
             editor_line_numbers: settings.editor_line_numbers,
             editor_word_wrap: settings.editor_word_wrap,
             editor_ctrl_wheel_zoom: settings.editor_ctrl_wheel_zoom,

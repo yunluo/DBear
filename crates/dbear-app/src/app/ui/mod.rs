@@ -411,9 +411,9 @@ pub(super) fn hover_resize_divider(id: impl Into<SharedString>, theme: Theme) ->
         .hover(move |style| style.bg(rgb(theme.primary)))
 }
 
-/// A taller 36px separator between main toolbar groups.
-pub(super) fn main_separator(theme: Theme) -> impl IntoElement {
-    separator(theme, 36.0)
+/// A separator between main toolbar groups, sized to the current toolbar height.
+pub(super) fn main_separator(theme: Theme, height: f32) -> impl IntoElement {
+    separator(theme, height)
 }
 
 /// A stateless shadcn check box: 14px, 3px radius, primary fill when checked. It is drawn
