@@ -6,9 +6,9 @@
 //! corners) are described in `AGENTS.md` under "UI conventions".
 
 use gpui::{
-    Anchor, AnyView, App, BoxShadow, ClickEvent, Corners, CursorStyle, Div, Entity, FontWeight,
-    IntoElement, Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div,
-    prelude::*, px, relative, rgb, rgba, svg,
+    Anchor, AnyView, App, BoxShadow, ClickEvent, Corners, Div, Entity, IntoElement, Pixels, Point,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, relative, rgb, rgba,
+    svg,
 };
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -311,79 +311,6 @@ pub(super) fn plain_button(
         .child(label)
 }
 
-/// The chrome of a `并且/或者` pill rendered by [`toggle_pill`]. Two presets cover the filter
-/// builder's in-group rail pill and the floating between-groups boundary pill.
-#[derive(Clone, Copy)]
-pub(super) struct TogglePillStyle {
-    pub button_pad_x: f32,
-    pub button_pad_y: f32,
-    pub container_radius: f32,
-    pub container_bg: u32,
-    pub container_border: u32,
-    pub shadow: bool,
-    pub text_size: f32,
-}
-
-impl TogglePillStyle {
-    /// The compact in-group rail pill (`bg-slate-100`, tight padding, no shadow).
-    pub(super) fn in_group(theme: Theme) -> Self {
-        Self {
-            button_pad_x: 7.0,
-            button_pad_y: 2.0,
-            container_radius: 5.0,
-            container_bg: theme.button_bg,
-            container_border: theme.button_border,
-            shadow: false,
-            text_size: 11.0,
-        }
-    }
-
-    /// The floating between-groups pill (`bg-white`, looser padding, soft shadow).
-    pub(super) fn boundary(theme: Theme) -> Self {
-        Self {
-            button_pad_x: 8.0,
-            button_pad_y: 2.0,
-            container_radius: 6.0,
-            container_bg: theme.dialog_bg,
-            container_border: theme.border,
-            shadow: true,
-            text_size: 11.0,
-        }
-    }
-}
-
-/// A single-label pill toggle (the filter builder's `并且`/`或者`). One slot shows the current
-/// conjunction; clicking flips it, so the panel no longer spends two segments on `并且 | 或者`.
-pub(super) fn toggle_pill(
-    id: impl Into<SharedString>,
-    label: String,
-    style: TogglePillStyle,
-    theme: Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .flex_none()
-        .px(px(style.button_pad_x))
-        .py(px(style.button_pad_y))
-        .rounded(px(style.container_radius))
-        .border_1()
-        .border_color(rgb(style.container_border))
-        .bg(rgb(style.container_bg))
-        .when(style.shadow, |this| this.shadow(soft_shadow()))
-        .cursor_pointer()
-        .text_size(px(style.text_size))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(theme.text))
-        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-        .on_click(on_click)
-        .child(label)
-}
-
 fn separator(theme: Theme, height: f32) -> impl IntoElement {
     div()
         .w(px(1.0))
@@ -396,19 +323,6 @@ fn separator(theme: Theme, height: f32) -> impl IntoElement {
 /// A thin 16px separator between toolbar items.
 pub(super) fn toolbar_separator(theme: Theme) -> impl IntoElement {
     separator(theme, 16.0)
-}
-
-/// Like a pane divider but invisible until hovered, for surfaces (the filter builder) where an
-/// always-on divider reads as a scrollbar. The main window's pane dividers are the kit
-/// `h_resizable`/`v_resizable` handles now, not this.
-pub(super) fn hover_resize_divider(id: impl Into<SharedString>, theme: Theme) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .flex_none()
-        .w(px(super::PANE_DIVIDER_WIDTH))
-        .h_full()
-        .cursor(CursorStyle::ResizeLeftRight)
-        .hover(move |style| style.bg(rgb(theme.primary)))
 }
 
 /// A separator between main toolbar groups, sized to the current toolbar height.

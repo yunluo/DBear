@@ -1,7 +1,6 @@
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
 use super::grid_toolbar::make_filter_expression_input;
-use super::grid_toolbar::make_filter_field_search_input;
 use super::grid_value_filter::make_value_filter_search_input;
 use super::sidebar::column_type_icon;
 use super::*;
@@ -80,7 +79,6 @@ impl GridView {
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
         let value_filter_search_input = make_value_filter_search_input(theme, weak.clone(), cx);
-        let filter_field_search_input = make_filter_field_search_input(theme, weak.clone(), cx);
         let filter_expression_input = make_filter_expression_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
         Self {
@@ -140,22 +138,8 @@ impl GridView {
             counting_filter: None,
             count_epoch: 0,
             load_epoch: 0,
-            filter_value_inputs: BTreeMap::new(),
-            filter_operator_combos: BTreeMap::new(),
-            filter_field_dropdown: None,
-            filter_field_search: String::new(),
-            filter_field_search_input,
             filter_expression_input,
             filter_expression_text: String::new(),
-            filter_field_highlight: 0,
-            filter_field_focus_pending: false,
-            filter_field_anchors: Rc::new(RefCell::new(BTreeMap::new())),
-            filter_width: None,
-            filter_available_width: 0.0,
-            filter_rendered_width: FILTER_CONTENT_WIDTH_DEFAULT,
-            filter_resize: None,
-            filter_date_picker: None,
-            filter_date_anchors: Rc::new(RefCell::new(BTreeMap::new())),
             page_input,
             page_input_view,
             page_size_menu_open: false,
@@ -196,9 +180,8 @@ impl GridView {
                     input.update(cx, |input, cx| input.set_theme(theme, cx));
                 }
                 let combos: Vec<Entity<ComboBox>> = self
-                    .filter_operator_combos
+                    .sort_field_combos
                     .values()
-                    .chain(self.sort_field_combos.values())
                     .chain(self.sort_direction_combos.values())
                     .cloned()
                     .collect();
@@ -228,11 +211,6 @@ impl GridView {
             self.value_filter_search_input
                 .update(cx, |input, cx| input.focus_state(window, cx));
             self.value_filter_focus_pending = false;
-        }
-        if self.filter_field_focus_pending {
-            self.filter_field_search_input
-                .update(cx, |input, cx| input.focus_state(window, cx));
-            self.filter_field_focus_pending = false;
         }
     }
 
@@ -1451,9 +1429,6 @@ impl Render for GridView {
         }
         if !key_page && self.state.show_toolbar {
             root = root.child(self.render_grid_toolbar(cx));
-            if self.state.filter_open {
-                root = root.child(self.render_filter_panel(cx));
-            }
             if self.state.sort_open {
                 root = root.child(self.render_sort_panel(cx));
             }
@@ -1473,17 +1448,6 @@ impl Render for GridView {
         if !key_page && self.show_sql_open {
             root = root.child(self.render_show_sql_backdrop(cx));
             root = root.child(self.render_show_sql_popup(cx));
-        }
-        // The filter builder's field dropdown: anchored under its condition row's field trigger.
-        if !key_page && self.state.filter_open && self.filter_field_dropdown.is_some() {
-            root = root.child(self.render_filter_field_backdrop(cx));
-            root = root.child(self.render_filter_field_popup(cx));
-        }
-        // The filter builder's temporal value picker is a deferred popup too, so the calendar is
-        // never clipped by the filter panel's scroll container.
-        if !key_page && self.state.filter_open && self.filter_date_picker.is_some() {
-            root = root.child(self.render_filter_date_backdrop(cx));
-            root = root.child(self.render_filter_date_picker(cx));
         }
         // The pane's own window-space bounds, so the popup can be positioned inside it. The root's
         // children are the toolbar plus the body/controls, so the pane rectangle is their *union* —
@@ -1824,7 +1788,6 @@ impl Render for GridView {
             this.grid_hscroll_drag(event, cx);
             this.grid_vscroll_drag(event, cx);
             this.grid_column_drag(event, cx);
-            this.filter_resize_drag(event, cx);
             this.field_filter_drag_move(event, cx);
         }))
         .on_mouse_up(
@@ -1833,12 +1796,11 @@ impl Render for GridView {
                 let h = this.hscroll_grab.take().is_some();
                 let v = this.vscroll_grab.take().is_some();
                 let c = this.column_resize.take().is_some();
-                let f = this.filter_resize.take().is_some();
                 if this.field_filter_drag.is_some() {
                     this.field_filter_drag = None;
                     cx.notify();
                 }
-                if h || v || c || f {
+                if h || v || c {
                     cx.notify();
                 }
             }),

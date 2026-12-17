@@ -2638,10 +2638,8 @@ impl AppView {
             sort_rules: Vec::new(),
             sort_open: false,
             sort_draft: Vec::new(),
-            filters: filters.clone(),
+            filters,
             filter_expression: String::new(),
-            filter_open: false,
-            filter_draft: filters,
             elapsed: None,
         };
         let app = cx.weak_entity();

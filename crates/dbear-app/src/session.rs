@@ -1268,13 +1268,8 @@ pub struct GridState {
     /// The `WHERE` tree applied to the table when pages are fetched.
     pub filters: Vec<FilterNode>,
     /// A raw SQL `WHERE` expression typed into the top filter bar (DBeaver's "Enter a SQL
-    /// expression to filter results"). Applied together with [`Self::filters`]; the visual
-    /// builder and the expression bar each clear the other when applied.
+    /// expression to filter results"). Applied together with [`Self::filters`].
     pub filter_expression: String,
-    /// Whether the filter builder panel is expanded below the toolbar.
-    pub filter_open: bool,
-    /// The panel's working copy of the tree while it is open; applied on `Apply`.
-    pub filter_draft: Vec<FilterNode>,
     /// Wall-clock execution time of the statement that produced the rows currently on screen
     /// (a query result, or the table page's `fetch_page`), shown beside the pager.
     pub elapsed: Option<std::time::Duration>,

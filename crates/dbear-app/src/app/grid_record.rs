@@ -1748,9 +1748,6 @@ impl GridView {
         }
         if self.state.show_toolbar {
             root = root.child(self.render_grid_toolbar(cx));
-            if self.state.filter_open {
-                root = root.child(self.render_filter_panel(cx));
-            }
             if self.state.sort_open {
                 root = root.child(self.render_sort_panel(cx));
             }
@@ -1762,14 +1759,6 @@ impl GridView {
         if self.show_sql_open {
             root = root.child(self.render_show_sql_backdrop(cx));
             root = root.child(self.render_show_sql_popup(cx));
-        }
-        if self.state.filter_open && self.filter_field_dropdown.is_some() {
-            root = root.child(self.render_filter_field_backdrop(cx));
-            root = root.child(self.render_filter_field_popup(cx));
-        }
-        if self.state.filter_open && self.filter_date_picker.is_some() {
-            root = root.child(self.render_filter_date_backdrop(cx));
-            root = root.child(self.render_filter_date_picker(cx));
         }
         let pane_bounds = self.grid_pane_bounds.clone();
         root = root.on_children_prepainted(move |bounds, _window, _cx| {
@@ -2026,7 +2015,6 @@ impl GridView {
         root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
             this.grid_hscroll_drag(event, cx);
             this.grid_vscroll_drag(event, cx);
-            this.filter_resize_drag(event, cx);
             this.field_filter_drag_move(event, cx);
         }))
         .on_mouse_up(
@@ -2034,12 +2022,11 @@ impl GridView {
             cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
                 let h = this.hscroll_grab.take().is_some();
                 let v = this.vscroll_grab.take().is_some();
-                let f = this.filter_resize.take().is_some();
                 if this.field_filter_drag.is_some() {
                     this.field_filter_drag = None;
                     cx.notify();
                 }
-                if h || v || f {
+                if h || v {
                     cx.notify();
                 }
             }),

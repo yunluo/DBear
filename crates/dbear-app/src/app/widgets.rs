@@ -1637,16 +1637,12 @@ impl AppView {
                         editable,
                         deletable,
                         key_value,
-                        can_filter,
                         documents,
                         record_mode,
                         referenceable,
                         virtualizable,
                     ) = {
                         let g = grid.read(cx);
-                        let cell_is_data = cell.is_some_and(|(row, _)| {
-                            matches!(g.row_at(row), Some(GridRow::Data(_)))
-                        });
                         let referenceable = !g.state.table.is_empty()
                             && !g.state.documents
                             && g.state.key_status.is_none();
@@ -1658,7 +1654,6 @@ impl AppView {
                                 && g.has_effective_selection()
                                 && !g.state.rows.is_empty(),
                             g.state.key_status.is_some(),
-                            g.state.sql.is_none() && g.state.key_status.is_none() && cell_is_data,
                             g.state.documents,
                             g.record_view.is_some(),
                             referenceable,
@@ -1669,7 +1664,6 @@ impl AppView {
                                 && !g.state.connection_id.is_empty(),
                         )
                     };
-                    let for_filter = grid.clone();
                     let for_delete = grid.clone();
                     let for_duplicate = grid.clone();
                     let for_copy = grid.clone();
@@ -1683,20 +1677,6 @@ impl AppView {
                     } else {
                         t!("grid.delete_rows").to_string()
                     };
-                    if can_filter && let Some((row, col)) = cell {
-                        items = items
-                            .child(self.context_item(
-                                "grid-ctx-filter",
-                                t!("grid.filter").to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    for_filter
-                                        .update(cx, |grid, cx| grid.filter_cell(row, col, cx));
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(PopupMenuItem::separator());
-                    }
                     items = items.child(if deletable {
                         self.context_item(
                             "grid-ctx-delete",
@@ -1885,7 +1865,6 @@ impl AppView {
                         on_frozen_column,
                         has_frozen,
                         can_hide,
-                        can_filter,
                         referenceable,
                         virtualizable,
                     ) = {
@@ -1901,37 +1880,17 @@ impl AppView {
                                 .is_some_and(|column| g.state.is_frozen_column(&column.name)),
                             !g.state.frozen_columns.is_empty(),
                             g.state.sql.is_none() && g.state.visible_columns > 1,
-                            g.state.sql.is_none(),
                             referenceable,
                             referenceable
                                 && g.state.sql.is_none()
                                 && !g.state.connection_id.is_empty(),
                         )
                     };
-                    let for_filter = grid.clone();
                     let for_freeze = grid.clone();
                     let for_unfreeze = grid.clone();
                     let for_unfreeze_all = grid.clone();
                     let for_hide = grid.clone();
                     let for_refresh = grid.clone();
-                    // 筛选 opens the WHERE panel with this field already added, the way Navicat's
-                    // header menu does, so a filter can be started from the column itself.
-                    items = items.child(if valid && can_filter {
-                        self.context_item(
-                            "grid-head-filter",
-                            t!("grid.filter").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                for_filter.update(cx, |grid, cx| grid.filter_column(column, cx));
-                                cx.notify();
-                            }),
-                        )
-                    } else {
-                        self.context_item_disabled(
-                            "grid-head-filter",
-                            t!("grid.filter").to_string(),
-                        )
-                    });
                     items = items.child(if valid {
                         self.context_item(
                             "grid-head-colors",

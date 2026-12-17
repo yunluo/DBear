@@ -2115,9 +2115,6 @@ impl PendingInsert {
     }
 }
 
-/// The window-space bounds of every temporal filter value field, keyed by `(node path, slot)`.
-type FilterDateAnchors = Rc<RefCell<BTreeMap<(Vec<usize>, u8), Bounds<Pixels>>>>;
-
 /// A single open grid (a table page or a SQL result) as an isolated child view. Owns the grid
 /// data (`GridState`) and every piece of interaction state (scroll handles, cell editor, date
 /// picker, sort popup, page inputs), so grid-local interactions re-render only this view.
@@ -2249,48 +2246,10 @@ struct GridView {
     /// refresh) is dropped instead of repainting stale rows.
     load_epoch: u64,
 
-    /// The single-line editors of the filter builder's value fields, keyed by `(node path, slot)`.
-    /// Rebuilt after any structural change so the paths stay valid. A real [`TextInput`] gives the
-    /// value fields caret/mouse selection and clipboard support for free.
-    filter_value_inputs: BTreeMap<(Vec<usize>, u8), Entity<TextInput>>,
-    /// The shared dropdown entities for each condition row's operator, keyed by the node path.
-    /// Rebuilt after any structural change so the paths stay valid.
-    filter_operator_combos: BTreeMap<Vec<usize>, Entity<ComboBox>>,
-    /// The condition row whose field dropdown is open, keyed by its node path.
-    filter_field_dropdown: Option<Vec<usize>>,
     /// The top filter bar's SQL expression input (DBeaver's result filter expression) and the
     /// text mirrored from it for the clear button and disabled state.
     filter_expression_input: Entity<TextInput>,
     filter_expression_text: String,
-    /// The open field dropdown's search text; filters the field list as the user types.
-    filter_field_search: String,
-    /// The field dropdown's search box.
-    filter_field_search_input: Entity<TextInput>,
-    /// Highlighted row (an index into the filtered field list) for arrow-key navigation.
-    filter_field_highlight: usize,
-    /// Focus the field dropdown's search box on the next frame.
-    filter_field_focus_pending: bool,
-    /// The window-space bounds of every condition row's field trigger, keyed by node path and
-    /// recorded each frame, so the dropdown opens directly under its own field (and follows the
-    /// panel when it scrolls).
-    filter_field_anchors: Rc<RefCell<BTreeMap<Vec<usize>, Bounds<Pixels>>>>,
-    /// Width of the filter-condition block. `None` fills the pane (responsive); `Some` is a width
-    /// pinned by dragging the divider on its right edge.
-    filter_width: Option<f32>,
-    /// The pane width available to the filter list, measured each frame; drives the responsive
-    /// `None` width.
-    filter_available_width: f32,
-    /// The block's last rendered width, used as the anchor when a drag starts.
-    filter_rendered_width: f32,
-    /// `(pointer x, width)` captured when the filter-width drag started.
-    filter_resize: Option<(f32, f32)>,
-    /// The filter builder's date/time picker: at most one is open, from a temporal value field's
-    /// "…" button.
-    filter_date_picker: Option<FilterDatePicker>,
-    /// The window-space bounds of every temporal value field, keyed by `(node path, slot)` and
-    /// recorded each frame so the picker opens under its field (and follows the filter panel when
-    /// it scrolls) instead of appearing at the pane's corner on its first frame.
-    filter_date_anchors: FilterDateAnchors,
 
     /// The pager's fields: the model text each one commits on Enter, and the shared
     /// [`TextInput`]s that own caret, selection, clipboard and IME.
@@ -2396,20 +2355,6 @@ struct DatePicker {
     /// selected date all live here (the calendar is the source of truth for the date).
     calendar: Entity<CalendarState>,
     /// The time half, owned by gpui-kit's `TimeField`. `None` for a `date`-only column.
-    time_field: Option<Entity<TimeFieldState>>,
-}
-
-/// The open date/time picker of one filter-builder value field. It mirrors the grid's cell
-/// picker (gpui-kit's calendar + optional `TimeField`), but only fills the value text: 确定
-/// writes the formatted date/time into the field and the WHERE still runs on 应用.
-struct FilterDatePicker {
-    /// The condition node path and value slot (`0` first value, `1` the `BETWEEN` upper bound)
-    /// the picker writes to.
-    path: Vec<usize>,
-    slot: u8,
-    /// Whether the column carries a time of day (`datetime`/`timestamp`).
-    has_time: bool,
-    calendar: Entity<CalendarState>,
     time_field: Option<Entity<TimeFieldState>>,
 }
 
@@ -2704,7 +2649,6 @@ enum GridNav {
     /// The full filter tree the header funnel's 值清单 popup installs once pending edits are
     /// discarded.
     ValueFilter(Vec<FilterNode>),
-    Filter,
     /// The raw SQL `WHERE` expression from the top filter bar, applied once pending edits are
     /// discarded.
     FilterExpression(String),
@@ -2750,8 +2694,6 @@ pub(super) const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 pub(super) const INFO_DEFAULT_WIDTH: f32 = 230.0;
 pub(super) const INFO_MIN_WIDTH: f32 = 180.0;
 pub(super) const INFO_MAX_WIDTH: f32 = 640.0;
-/// Width of a pane's drag-to-resize divider.
-pub(super) const PANE_DIVIDER_WIDTH: f32 = 5.0;
 /// Default and clamp heights of the query page's bottom result panel (the Navicat-style splitter
 /// between the SQL editor and the 结果 tabs). The placeholder is replaced on the first layout by
 /// half the window height so the result grid scales with large monitors instead of staying a
@@ -2790,11 +2732,6 @@ const FILTER_OPERATOR_WIDTH: f32 = 84.0;
 /// The operator dropdown's menu grows to fit the longest localized label ("Не заканчивается на"
 /// is much wider than the English text and the symbols), capped so it never spans the pane.
 const FILTER_OPERATOR_MAX_WIDTH: f32 = 240.0;
-/// Minimum and maximum width of the value field. It grows with the row but stops at a compact
-/// width, so a wide filter panel leaves the row actions beside the value instead of flinging them
-/// to the far edge (a `datetime` string plus the "…" picker button still fits).
-const FILTER_VALUE_WIDTH: f32 = 110.0;
-const FILTER_VALUE_MAX_WIDTH: f32 = 200.0;
 const FILTER_ROW_ACTION_SIZE: f32 = 18.0;
 const FILTER_ROW_ACTION_RADIUS: f32 = 6.0;
 /// One sort rule row's pitch: the 20px row plus the card's 4px gap. The drag reorder measures the
@@ -2803,17 +2740,8 @@ const SORT_RULE_ROW_PITCH: f32 = 24.0;
 /// The sort row's field dropdown stretches over the free width up to this cap, so a wide panel
 /// does not end the row in a large blank stretch.
 const SORT_FIELD_MAX_WIDTH: f32 = 320.0;
-const FILTER_BOUNDARY_BAR_HEIGHT: f32 = 20.0;
-const FILTER_BOUNDARY_ACTION_SIZE: f32 = 16.0;
-const FILTER_BOUNDARY_ACTION_RADIUS: f32 = 4.0;
-/// One side of the boundary bar's balanced slot (two 16px actions + their 4px gap).
-const FILTER_BOUNDARY_ACTION_SLOT: f32 = 36.0;
-/// The filter content fills the pane (responsive) up to this cap so a very wide window does not
-/// stretch the value field and fling the row actions to the far edge. The divider on the block's
-/// right edge drags a manual width between the min and max; double-clicking it restores auto-fit.
-const FILTER_CONTENT_WIDTH_DEFAULT: f32 = 700.0;
-const FILTER_CONTENT_WIDTH_MIN: f32 = 520.0;
-const FILTER_CONTENT_WIDTH_MAX: f32 = 700.0;
+/// The sort panel's rule card stops widening here so a wide window does not stretch the rows.
+const SORT_CONTENT_WIDTH_MAX: f32 = 700.0;
 /// Clamp for a column dragged to its narrowest/widest.
 const MIN_COLUMN_WIDTH: f32 = 32.0;
 const MAX_COLUMN_WIDTH: f32 = 1200.0;
@@ -2857,14 +2785,6 @@ const GRID_TOOLBAR_HEIGHT: f32 = 24.0;
 /// above the grid body; the panel sits above its backdrop.
 const FIELD_FILTER_BACKDROP_PRIORITY: usize = 98;
 const FIELD_FILTER_POPUP_PRIORITY: usize = 99;
-/// The deferred paint priority of the filter builder's date/time picker and its click-away
-/// backdrop (below the 字段筛选 popup, which owns the topmost layer when open).
-const FILTER_DATE_BACKDROP_PRIORITY: usize = 96;
-const FILTER_DATE_POPUP_PRIORITY: usize = 97;
-/// The deferred paint priority of the filter builder's field dropdown and its click-away backdrop
-/// (below the date/time picker, since opening the picker closes the field dropdown).
-const FILTER_FIELD_BACKDROP_PRIORITY: usize = 94;
-const FILTER_FIELD_POPUP_PRIORITY: usize = 95;
 /// The width of the 字段筛选 popup panel.
 const FIELD_FILTER_POPUP_WIDTH: f32 = 252.0;
 /// The height of one row of the 字段筛选 popup's field list.
