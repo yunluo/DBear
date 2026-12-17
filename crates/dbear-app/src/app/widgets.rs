@@ -2482,25 +2482,6 @@ impl AppView {
             .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
     }
 
-    /// A greyed-out, non-interactive row of a hand-drawn dropdown.
-    pub(super) fn menu_row_disabled(
-        &self,
-        id: impl Into<ElementId>,
-        label: String,
-    ) -> Stateful<Div> {
-        let theme = self.theme;
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .w_full()
-            .h(px(26.0))
-            .px_3()
-            .text_size(px(12.5))
-            .text_color(rgb(theme.text_muted))
-            .child(label)
-    }
-
     /// One row of a context menu. The `id` is kept in the signature so the many call sites read
     /// the same; the kit menu tracks rows by index and hover, so no element id is needed.
     pub(super) fn context_item(

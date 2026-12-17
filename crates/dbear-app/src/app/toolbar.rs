@@ -6,10 +6,6 @@ const TITLEBAR_ICON_BUTTON: f32 = 34.0;
 const THEME_MENU_WIDTH: f32 = 168.0;
 /// The project's public repository, opened by the 关于 page's repository link.
 pub(super) const REPO_URL: &str = "https://gitee.com/yunluo/dbear";
-/// Engines shown greyed out in the New Connection menu: listed in Navicat's order, but not yet
-/// implemented. Registered drivers are added from the registry and ordered by their descriptor's
-/// `order`; these placeholders occupy their slots until an engine ships.
-const PLANNED_ENGINES: [(&str, &str, u16); 1] = [("mongodb", "MongoDB", 70)];
 
 /// The visual state of one main-toolbar button: `active` fills it with the brand tint, `enabled`
 /// greys it out, and `caret` appends the dropdown chevron.
@@ -258,16 +254,13 @@ impl AppView {
         bar
     }
 
-    /// The New Connection engine dropdown. Registered drivers come from the registry (ordered by
-    /// their descriptor's `order`); the not-yet-implemented engines are listed greyed out, like
-    /// Navicat's menu.
+    /// The New Connection engine dropdown. Registered drivers come from the registry, ordered by
+    /// their descriptor's `order` so the menu stays stable and engine-driven.
     pub(super) fn render_connect_menu(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let anchor = *self.connect_menu_anchor.borrow();
 
-        // Merge registered drivers with the planned placeholders, then sort once by `order`, so the
-        // menu keeps a single stable, engine-driven order.
-        let mut entries: Vec<(u16, DriverId, String, &'static str, bool)> = self
+        let mut entries: Vec<(u16, DriverId, String, &'static str)> = self
             .registry
             .drivers_sorted()
             .into_iter()
@@ -278,47 +271,26 @@ impl AppView {
                     descriptor.id.clone(),
                     descriptor.display_name,
                     descriptor.icon,
-                    true,
                 )
             })
             .collect();
-        for (id, name, order) in PLANNED_ENGINES {
-            let driver = DriverId::new(id);
-            if self.registry.get(&driver).is_none() {
-                entries.push((
-                    order,
-                    driver,
-                    name.to_string(),
-                    "icons/connection.svg",
-                    false,
-                ));
-            }
-        }
         entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
 
         let mut items = div().flex().flex_col().w(px(170.0)).p_0p5();
         let target_group = self.connect_menu_group;
-        for (_, id, name, icon, enabled) in entries {
-            let label = name;
-            if enabled {
-                let driver = id.clone();
-                items = items.child(self.menu_row_icon(
-                    id.as_str().to_string(),
-                    icon,
-                    label,
-                    cx.listener(move |this, _event, window, cx| {
-                        this.connect_menu_open = false;
-                        this.connect_menu_group = None;
-                        this.pending_group = target_group;
-                        this.open_new_form(driver.clone(), window, cx);
-                    }),
-                ));
-            } else {
-                items = items.child(
-                    self.menu_row_disabled(id.as_str().to_string(), label)
-                        .tooltip(ui::text_tooltip(t!("main.engine_planned").to_string())),
-                );
-            }
+        for (_, id, label, icon) in entries {
+            let driver = id.clone();
+            items = items.child(self.menu_row_icon(
+                id.as_str().to_string(),
+                icon,
+                label,
+                cx.listener(move |this, _event, window, cx| {
+                    this.connect_menu_open = false;
+                    this.connect_menu_group = None;
+                    this.pending_group = target_group;
+                    this.open_new_form(driver.clone(), window, cx);
+                }),
+            ));
         }
 
         items = self.connect_menu_transfer_items(items, cx);
