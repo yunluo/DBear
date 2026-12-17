@@ -449,8 +449,12 @@ impl GridView {
             })
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 if let Some(app) = this.app.upgrade() {
-                    app.update(cx, |app, cx| {
-                        app.set_grid_sub_tab(grid_id, GridSubTab::Properties, cx);
+                    // Deferred: opening 属性 reads this GridView to load its table properties,
+                    // and the click listener still holds the GridView update borrow.
+                    cx.defer(move |cx| {
+                        app.update(cx, |app, cx| {
+                            app.set_grid_sub_tab(grid_id, GridSubTab::Properties, cx);
+                        });
                     });
                 }
             }))
@@ -2172,8 +2176,7 @@ impl GridView {
             .flex_row()
             .items_center()
             .gap_1()
-            .flex_1()
-            .min_w(px(0.0))
+            .flex_none()
             .child(self.grid_action_button(
                 "grid-refresh",
                 "icons/refresh.svg",
@@ -2427,43 +2430,6 @@ impl GridView {
                 None => t!("grid.status_fetched_only", rows = self.state.rows.len()).to_string(),
             }
         };
-        bar = bar.child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(11.0))
-                .text_color(rgb(muted))
-                .child(status),
-        );
-        // When this grid's footer doubles as the window status bar, it also carries the two
-        // pane toggles the separate status strip used to own, keeping the bottom edge a single
-        // row instead of stacking two 24px bars.
-        let pane_state = self.app.upgrade().map(|app| {
-            let app = app.read(cx);
-            (
-                app.bottom_bar_grid_id == Some(self.state.id),
-                app.sidebar_open,
-                app.info_open,
-            )
-        });
-        if let Some((true, sidebar_open, info_open)) = pane_state {
-            bar = bar
-                .child(self.grid_footer_pane_toggle(
-                    sidebar_open,
-                    "icons/panel-left.svg",
-                    format!("grid-pane-toggle-sidebar-{}", self.state.id),
-                    true,
-                    cx,
-                ))
-                .child(self.grid_footer_pane_toggle(
-                    info_open,
-                    "icons/panel-right.svg",
-                    format!("grid-pane-toggle-info-{}", self.state.id),
-                    false,
-                    cx,
-                ));
-        }
         div()
             .flex()
             .flex_row()
@@ -2476,65 +2442,16 @@ impl GridView {
             .bg(rgb(theme.toolbar_bg))
             .border_t_1()
             .border_color(rgb(theme.border))
-            .child(bar)
-    }
-
-    /// One of the footer's status-bar pane toggles (mirrors `AppView::pane_toggle`). It is only
-    /// rendered while the grid footer replaces the window status bar.
-    fn grid_footer_pane_toggle(
-        &self,
-        open: bool,
-        icon: &'static str,
-        id: String,
-        sidebar: bool,
-        cx: &mut Context<'_, Self>,
-    ) -> Stateful<Div> {
-        let theme = self.theme;
-        let color = if open {
-            theme.icon_connection
-        } else {
-            theme.text_muted
-        };
-        div()
-            .id(SharedString::from(id))
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(20.0))
-            .h(px(18.0))
-            .flex_none()
-            .rounded(px(2.0))
-            .cursor_pointer()
-            .text_color(rgb(color))
-            .when(open, move |style| style.bg(rgb(theme.tree_selected_bg)))
-            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                if let Some(app) = this.app.upgrade() {
-                    app.update(cx, move |app, cx| {
-                        if sidebar {
-                            app.sidebar_open = !app.sidebar_open;
-                        } else {
-                            // Close an open row form first without routing through
-                            // `AppView::set_info_open`, whose grid refresh would re-enter this
-                            // very grid while its listener still borrows it.
-                            let open = !app.info_open;
-                            if open && app.form_open {
-                                app.form_open = false;
-                            }
-                            app.set_info_open(open, cx);
-                        }
-                        cx.notify();
-                    });
-                }
-                cx.notify();
-            }))
             .child(
-                svg()
-                    .path(icon)
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex_none()
-                    .text_color(rgb(color)),
+                bar.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(rgb(muted))
+                        .child(status),
+                ),
             )
     }
 

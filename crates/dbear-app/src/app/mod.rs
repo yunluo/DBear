@@ -3038,9 +3038,6 @@ pub struct AppView {
     query_result_height: f32,
     /// `false` until the first query page lays out and picks a height from the window size.
     query_result_height_ready: bool,
-    /// The grid whose footer currently doubles as the window status bar; `None` on pages that
-    /// keep the separate status bar. Set each frame in `render`.
-    bottom_bar_grid_id: Option<u64>,
     /// Column metadata keyed by `(connection index, database, table)`, loaded on demand for
     /// completion.
     query_column_cache:
@@ -4215,7 +4212,6 @@ impl AppView {
             query_schema_combo: None,
             query_result_height: QUERY_RESULT_DEFAULT_HEIGHT,
             query_result_height_ready: false,
-            bottom_bar_grid_id: None,
             query_column_cache: RefCell::new(std::collections::HashMap::new()),
             completion_generation: 0,
             active_grid: None,
@@ -6148,55 +6144,6 @@ impl AppView {
         None
     }
 
-    /// The id of the grid whose footer should double as the window's bottom bar this frame.
-    /// Data grids already carry every row action, pager and fetch status in their own footer;
-    /// stacking the separate status strip under it wasted a second 24px band. The footer now
-    /// hosts the pane toggles too, so the strip can be skipped. Pages without a grid footer
-    /// (object lists, properties, key pages, running queries) keep the ordinary status bar.
-    fn bottom_bar_grid_owner(&self, cx: &App) -> Option<u64> {
-        if self.active_design.is_some() {
-            return None;
-        }
-        let grid = if let Some(query_index) = self.active_query {
-            let query = self.queries.get(query_index)?;
-            if query.routine.is_some()
-                || query.view.is_some()
-                || query.batch.is_some()
-                || query.running
-                || query.result_error.is_some()
-                || query.active_result == 0
-            {
-                return None;
-            }
-            let grid_id = query.grid_id?;
-            self.grids
-                .iter()
-                .find(|grid| grid.read(cx).state.id == grid_id)?
-                .clone()
-        } else if let Some(index) = self.active_grid {
-            self.grids.get(index)?.clone()
-        } else {
-            return None;
-        };
-        let grid = grid.read(cx);
-        if grid.is_key_page() || !grid.state.show_footer {
-            return None;
-        }
-        // Real tables live in the table editor; only its Data sub-tab draws the grid (and with
-        // it the footer). The 属性 page keeps the normal status strip.
-        if grid.state.sql.is_none() && !grid.state.table.is_empty() {
-            let sub_tab = self
-                .grid_sub_tabs
-                .get(&grid.state.id)
-                .copied()
-                .unwrap_or(GridSubTab::Properties);
-            if sub_tab != GridSubTab::Data {
-                return None;
-            }
-        }
-        Some(grid.state.id)
-    }
-
     fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let center: AnyElement = if self.main_tab == MainTab::Backups {
@@ -6812,66 +6759,6 @@ impl Render for AppView {
                 state
             }
         };
-        let window_radii = ui::window_radii(window, cx);
-        let content = self.render_content(window, cx).into_any_element();
-        let bottom_bar_grid_id = self.bottom_bar_grid_owner(cx);
-        let bottom_bar_changed = self.bottom_bar_grid_id != bottom_bar_grid_id;
-        self.bottom_bar_grid_id = bottom_bar_grid_id;
-        if bottom_bar_changed {
-            self.notify_grids(cx);
-        }
-        let footer_owns_bar = bottom_bar_grid_id.is_some();
-        let sidebar_visible = self.sidebar_open;
-        let info_visible = self.info_open || self.form_open;
-        // When the status strip is gone the panes reach the window's bottom edge, so the
-        // leftmost/rightmost visible pane clips its corner to the window radius.
-        let pane_wrap =
-            |child: AnyElement, bottom_left: Pixels, bottom_right: Pixels| -> AnyElement {
-                if footer_owns_bar {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .size_full()
-                        .overflow_hidden()
-                        .rounded_bl(bottom_left)
-                        .rounded_br(bottom_right)
-                        .child(child)
-                        .into_any_element()
-                } else {
-                    child
-                }
-            };
-        let sidebar_child = pane_wrap(
-            self.sidebar_host.clone().into_any_element(),
-            if footer_owns_bar {
-                window_radii.bottom_left
-            } else {
-                px(0.0)
-            },
-            px(0.0),
-        );
-        let content_child = pane_wrap(
-            content,
-            if footer_owns_bar && !sidebar_visible {
-                window_radii.bottom_left
-            } else {
-                px(0.0)
-            },
-            if footer_owns_bar && !info_visible {
-                window_radii.bottom_right
-            } else {
-                px(0.0)
-            },
-        );
-        let info_child = pane_wrap(
-            self.info_pane.clone().into_any_element(),
-            px(0.0),
-            if footer_owns_bar {
-                window_radii.bottom_right
-            } else {
-                px(0.0)
-            },
-        );
         let body = div()
             .flex()
             .flex_1()
@@ -6883,26 +6770,27 @@ impl Render for AppView {
                     .with_state(&panes)
                     .child(
                         resizable_panel()
-                            .visible(sidebar_visible)
+                            .visible(self.sidebar_open)
                             .size(px(self.sidebar_host.read(cx).width()))
                             .size_range(px(SIDEBAR_MIN_WIDTH)..px(SIDEBAR_MAX_WIDTH))
                             .fixed()
-                            .child(sidebar_child),
+                            .child(self.sidebar_host.clone()),
                     )
-                    .child(resizable_panel().child(content_child))
+                    .child(resizable_panel().child(self.render_content(window, cx)))
                     .child(
                         resizable_panel()
-                            .visible(info_visible)
+                            .visible(self.info_open || self.form_open)
                             .size(px(self.info_pane.read(cx).width()))
                             .size_range(px(INFO_MIN_WIDTH)..px(INFO_MAX_WIDTH))
                             .fixed()
-                            .child(info_child),
+                            .child(self.info_pane.clone()),
                     ),
             );
 
         // The window's own background is what covers the kit frame's rounded corners, so it rounds
         // with the same radii (`ui::window_radii`); the status bar rounds its bottom edge the same
         // way.
+        let window_radii = ui::window_radii(window, cx);
         let mut root = div()
             .relative()
             .flex()
@@ -6960,14 +6848,19 @@ impl Render for AppView {
                 this.format_query(window, cx);
             }))
             // The titlebar must stay the root's first child — it owns the top drag/inset area of
-            // the kit's client-side frame. The menu strip now lives inside the titlebar itself
-            // (see render_titlebar), saving a full chrome row above the grid.
+            // the kit's client-side frame; the menu bar renders under it, DBeaver-style. The bar
+            // itself renders `size_full`, so it is clamped to a fixed menu-strip height here —
+            // otherwise its full-size div would swallow the whole column's layout.
             .child(self.render_titlebar(cx))
+            .child(
+                div()
+                    .h(px(24.0))
+                    .overflow_hidden()
+                    .child(self.menu_bar.clone()),
+            )
             .child(self.render_main_toolbar(cx))
-            .child(body);
-        if !footer_owns_bar {
-            root = root.child(self.render_status_bar(window_radii, cx));
-        }
+            .child(body)
+            .child(self.render_status_bar(window_radii, cx));
 
         // Build (once) the kit menu entities for an open context/tab menu before drawing them.
         self.sync_context_menu(window, cx);

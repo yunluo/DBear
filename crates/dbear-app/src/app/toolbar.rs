@@ -46,28 +46,8 @@ impl AppView {
             ));
         let weak = cx.weak_entity();
 
-        // The DBeaver-style menu strip rides in the titlebar after the app title, so the data
-        // pages do not spend a separate 24px row on it. The menu bar keeps its own scroll when
-        // the window is too narrow, and its buttons prevent the titlebar drag themselves.
-        let title_and_menu = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h_full()
-            .flex_1()
-            .min_w(px(0.0))
-            .gap_2()
-            .child(ui::bar_title(t!("app.title").to_string(), theme))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h(px(24.0))
-                    .overflow_hidden()
-                    .child(self.menu_bar.clone()),
-            );
         ui::title_bar(theme)
-            .child(title_and_menu)
+            .child(ui::bar_title(t!("app.title").to_string(), theme))
             .child(ui::action_cluster(actions))
             .on_close_window(move |_event, window, cx| {
                 if let Some(app) = weak.upgrade() {
