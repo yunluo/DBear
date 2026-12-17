@@ -1353,7 +1353,11 @@ impl Render for GridView {
                     .left_0()
                     .right_0()
                     .top(px(header_height))
-                    .bottom(px(GRID_SCROLLBAR_THICKNESS))
+                    .bottom(px(if self.grid_scroll_max() > 0.0 {
+                        GRID_SCROLLBAR_THICKNESS
+                    } else {
+                        0.0
+                    }))
                     .flex()
                     .items_center()
                     .justify_center()

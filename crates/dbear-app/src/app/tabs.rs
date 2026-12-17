@@ -411,15 +411,21 @@ impl AppView {
             GridSubTab::Properties => self.render_grid_props_page(grid_id, cx),
         };
 
-        div()
+        let mut editor = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .overflow_hidden()
-            .child(strip)
-            .child(page)
+            .overflow_hidden();
+        if active == GridSubTab::Properties {
+            editor = editor.child(strip).child(page);
+        } else {
+            // The 数据 page gives the sub-tab band back to the grid: its 属性/数据 switch lives at
+            // the left of the grid's own toolbar (see GridView::render_grid_toolbar).
+            editor = editor.child(page);
+        }
+        editor
     }
 
     /// The 属性 sub-tab, laid out like DBeaver's table editor: a header form (name/schema/owner/

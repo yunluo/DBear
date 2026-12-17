@@ -108,11 +108,19 @@ impl GridView {
         let scroll = -f32::from(handle.offset().y);
         let (thumb_top, thumb_len) = scrollbar_fractions(viewport, max, scroll);
 
+        // Reserve the bottom strip only when the horizontal scrollbar is actually painted: an
+        // overflowing table keeps the track clear of the corner, a fitting one hands the 14px
+        // back to the last data row.
+        let bottom_pad = if self.grid_scroll_max() > 0.0 {
+            GRID_SCROLLBAR_THICKNESS
+        } else {
+            0.0
+        };
         div()
             .flex_none()
             .h_full()
             .pt(px(header_height))
-            .pb(px(GRID_SCROLLBAR_THICKNESS))
+            .pb(px(bottom_pad))
             .child(
                 ui::vscrollbar_track("grid-vscrollbar", theme, thumb_top, thumb_len).on_mouse_down(
                     MouseButton::Left,
@@ -135,17 +143,17 @@ impl GridView {
         } else {
             self.gutter_width() + self.frozen_width()
         };
+        if max <= 0.0 {
+            // The columns fit: paint no track at all and let the rows take the 14px strip. The
+            // vertical scrollbar mirrors this decision in its bottom padding.
+            return div().into_any_element();
+        }
         let row = div()
             .flex_none()
             .flex()
             .flex_row()
             .w_full()
             .h(px(GRID_SCROLLBAR_THICKNESS));
-        if max <= 0.0 {
-            // Reserve the same height as a real scrollbar so the vertical track's viewport stays
-            // constant whether or not the grid can scroll horizontally.
-            return row.into_any_element();
-        }
         let scroll = self.grid_column_scroll();
         let (thumb_left, thumb_len) = scrollbar_fractions(viewport, max, scroll);
 

@@ -367,6 +367,8 @@ impl AssetSource for Assets {
             "icons/explain.svg" => Some(include_bytes!("../assets/icons/explain.svg")),
             "icons/panel-left.svg" => Some(include_bytes!("../assets/icons/panel-left.svg")),
             "icons/panel-right.svg" => Some(include_bytes!("../assets/icons/panel-right.svg")),
+            "icons/maximize.svg" => Some(include_bytes!("../assets/icons/maximize.svg")),
+            "icons/restore.svg" => Some(include_bytes!("../assets/icons/restore.svg")),
             "icons/run.svg" => Some(include_bytes!("../assets/icons/run.svg")),
             "icons/activity.svg" => Some(include_bytes!("../assets/icons/activity.svg")),
             "icons/lock.svg" => Some(include_bytes!("../assets/icons/lock.svg")),

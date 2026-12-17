@@ -147,6 +147,14 @@ impl GridView {
             .border_b_1()
             .border_color(rgb(theme.border));
 
+        // Table grids carry the table-editor 属性/数据 switch here instead of in a separate strip
+        // above the grid, so the Data page gives that 22px band back to the rows.
+        if self.state.sql.is_none() && !self.state.table.is_empty() {
+            bar = bar
+                .child(self.render_data_sub_tab_toggle(cx))
+                .child(divider());
+        }
+
         // DBeaver's active-object label / Show SQL: the leftmost control of the result filter
         // bar, green text with an object icon; clicking opens the Show SQL popup.
         if show_sql_available {
@@ -417,6 +425,64 @@ impl GridView {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// The compact 属性 | 数据 switch at the start of a table grid's toolbar. Data is always the
+    /// active segment here because the toolbar only renders while the Data page is showing; the
+    /// 属性 segment hands the tab back to the table editor's property page.
+    fn render_data_sub_tab_toggle(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let grid_id = self.state.id;
+        let properties = div()
+            .id("grid-sub-tab-properties")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(18.0))
+            .px(px(7.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .text_size(px(11.5))
+            .text_color(rgb(theme.text_muted))
+            .hover(move |style| {
+                style
+                    .bg(rgb(theme.tree_hover_bg))
+                    .text_color(rgb(theme.text))
+            })
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                if let Some(app) = this.app.upgrade() {
+                    app.update(cx, |app, cx| {
+                        app.set_grid_sub_tab(grid_id, GridSubTab::Properties, cx);
+                    });
+                }
+            }))
+            .child(t!("tabs.sub_properties").to_string());
+        let data = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(18.0))
+            .px(px(7.0))
+            .rounded(px(4.0))
+            .bg(rgb(theme.tree_selected_bg))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(theme.primary))
+            .child(t!("tabs.sub_data").to_string());
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .p_0p5()
+            .h(px(20.0))
+            .flex_none()
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.input_bg))
+            .child(properties)
+            .child(data)
+    }
+
     pub(super) fn grid_tool_button(
         &self,
         id: &'static str,
@@ -2106,7 +2172,8 @@ impl GridView {
             .flex_row()
             .items_center()
             .gap_1()
-            .flex_none()
+            .flex_1()
+            .min_w(px(0.0))
             .child(self.grid_action_button(
                 "grid-refresh",
                 "icons/refresh.svg",
@@ -2360,6 +2427,43 @@ impl GridView {
                 None => t!("grid.status_fetched_only", rows = self.state.rows.len()).to_string(),
             }
         };
+        bar = bar.child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(11.0))
+                .text_color(rgb(muted))
+                .child(status),
+        );
+        // When this grid's footer doubles as the window status bar, it also carries the two
+        // pane toggles the separate status strip used to own, keeping the bottom edge a single
+        // row instead of stacking two 24px bars.
+        let pane_state = self.app.upgrade().map(|app| {
+            let app = app.read(cx);
+            (
+                app.bottom_bar_grid_id == Some(self.state.id),
+                app.sidebar_open,
+                app.info_open,
+            )
+        });
+        if let Some((true, sidebar_open, info_open)) = pane_state {
+            bar = bar
+                .child(self.grid_footer_pane_toggle(
+                    sidebar_open,
+                    "icons/panel-left.svg",
+                    format!("grid-pane-toggle-sidebar-{}", self.state.id),
+                    true,
+                    cx,
+                ))
+                .child(self.grid_footer_pane_toggle(
+                    info_open,
+                    "icons/panel-right.svg",
+                    format!("grid-pane-toggle-info-{}", self.state.id),
+                    false,
+                    cx,
+                ));
+        }
         div()
             .flex()
             .flex_row()
@@ -2372,16 +2476,65 @@ impl GridView {
             .bg(rgb(theme.toolbar_bg))
             .border_t_1()
             .border_color(rgb(theme.border))
+            .child(bar)
+    }
+
+    /// One of the footer's status-bar pane toggles (mirrors `AppView::pane_toggle`). It is only
+    /// rendered while the grid footer replaces the window status bar.
+    fn grid_footer_pane_toggle(
+        &self,
+        open: bool,
+        icon: &'static str,
+        id: String,
+        sidebar: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let theme = self.theme;
+        let color = if open {
+            theme.icon_connection
+        } else {
+            theme.text_muted
+        };
+        div()
+            .id(SharedString::from(id))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(20.0))
+            .h(px(18.0))
+            .flex_none()
+            .rounded(px(2.0))
+            .cursor_pointer()
+            .text_color(rgb(color))
+            .when(open, move |style| style.bg(rgb(theme.tree_selected_bg)))
+            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                if let Some(app) = this.app.upgrade() {
+                    app.update(cx, move |app, cx| {
+                        if sidebar {
+                            app.sidebar_open = !app.sidebar_open;
+                        } else {
+                            // Close an open row form first without routing through
+                            // `AppView::set_info_open`, whose grid refresh would re-enter this
+                            // very grid while its listener still borrows it.
+                            let open = !app.info_open;
+                            if open && app.form_open {
+                                app.form_open = false;
+                            }
+                            app.set_info_open(open, cx);
+                        }
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            }))
             .child(
-                bar.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(px(11.0))
-                        .text_color(rgb(muted))
-                        .child(status),
-                ),
+                svg()
+                    .path(icon)
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_none()
+                    .text_color(rgb(color)),
             )
     }
 

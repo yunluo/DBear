@@ -7,7 +7,7 @@ impl AppView {
     pub(super) fn render_query_view(
         &mut self,
         query_index: usize,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let (is_routine, is_view) = match self.queries.get(query_index) {
@@ -21,6 +21,11 @@ impl AppView {
             return self.render_view_view(query_index, cx);
         }
         self.sync_query_selection(query_index, cx);
+        if !self.query_result_height_ready {
+            self.query_result_height =
+                default_query_result_height(f32::from(window.viewport_size().height));
+            self.query_result_height_ready = true;
+        }
         let theme = self.theme;
         let is_batch = self
             .queries
@@ -406,46 +411,63 @@ impl AppView {
                     .overflow_hidden()
                     .child(result_body),
             );
-            // The kit's vertical resizable group owns the editor/result split and its divider;
-            // the result panel keeps the height the user drags it to (and its own min/max), and
-            // the editor takes the rest.
-            let editor_panel = resizable_panel()
-                .size_range(px(QUERY_EDITOR_MIN_HEIGHT)..Pixels::MAX)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .size_full()
-                        .overflow_hidden()
-                        .child(editor),
-                );
-            let result_panel = resizable_panel()
-                .size(px(self.query_result_height))
-                .size_range(px(QUERY_RESULT_MIN_HEIGHT)..px(QUERY_RESULT_MAX_HEIGHT))
-                .fixed()
-                .child(panel);
-            let app = cx.entity().downgrade();
-            let split = v_resizable("query-split")
-                .on_resize(move |state, _window, cx| {
-                    let Some(height) = state.read(cx).sizes().get(1).copied() else {
-                        return;
-                    };
-                    if let Some(app) = app.upgrade() {
-                        app.update(cx, |this, _| {
-                            this.query_result_height = f32::from(height);
-                        });
-                    }
-                })
-                .child(editor_panel)
-                .child(result_panel);
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.0))
-                .overflow_hidden()
-                .child(split)
-                .into_any_element()
+            let result_maximized = self
+                .queries
+                .get(query_index)
+                .is_some_and(|query| query.result_maximized);
+            if result_maximized {
+                // Maximized results: the grid owns the whole editor/result area. The editor is
+                // still built above so its text and scroll state survive the toggle.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .child(panel)
+                    .into_any_element()
+            } else {
+                // The kit's vertical resizable group owns the editor/result split and its divider;
+                // the result panel keeps the height the user drags it to (and its own min/max), and
+                // the editor takes the rest.
+                let editor_panel = resizable_panel()
+                    .size_range(px(QUERY_EDITOR_MIN_HEIGHT)..Pixels::MAX)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(editor),
+                    );
+                let result_panel = resizable_panel()
+                    .size(px(self.query_result_height))
+                    .size_range(px(QUERY_RESULT_MIN_HEIGHT)..px(QUERY_RESULT_MAX_HEIGHT))
+                    .fixed()
+                    .child(panel);
+                let app = cx.entity().downgrade();
+                let split = v_resizable("query-split")
+                    .on_resize(move |state, _window, cx| {
+                        let Some(height) = state.read(cx).sizes().get(1).copied() else {
+                            return;
+                        };
+                        if let Some(app) = app.upgrade() {
+                            app.update(cx, |this, _| {
+                                this.query_result_height = f32::from(height);
+                            });
+                        }
+                    })
+                    .child(editor_panel)
+                    .child(result_panel);
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .child(split)
+                    .into_any_element()
+            }
         };
 
         div()
@@ -561,7 +583,62 @@ impl AppView {
         if show_arrows {
             bar = bar.child(self.query_result_scroll_button(query_index, false, cx));
         }
+        let maximized = query.result_maximized;
+        bar = bar.child(self.query_result_maximize_button(query_index, maximized, cx));
         bar.child(measure.absolute().inset_0()).into_any_element()
+    }
+
+    /// The result panel's maximize / restore toggle, pinned to the right end of the result tab
+    /// strip. Maximizing hides the editor so the grid takes every pixel of the split area.
+    fn query_result_maximize_button(
+        &self,
+        query_index: usize,
+        maximized: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let label = t!(if maximized {
+            "query.result_restore"
+        } else {
+            "query.result_maximize"
+        })
+        .to_string();
+        div()
+            .id("query-result-maximize")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(20.0))
+            .h(px(20.0))
+            .flex_none()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .text_color(rgb(theme.text_muted))
+            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            .tooltip(ui::text_tooltip(label))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.toggle_query_result_maximize(query_index, cx);
+            }))
+            .child(
+                svg()
+                    .path(if maximized {
+                        "icons/restore.svg"
+                    } else {
+                        "icons/maximize.svg"
+                    })
+                    .w(px(13.0))
+                    .h(px(13.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
+            )
+            .into_any_element()
+    }
+
+    fn toggle_query_result_maximize(&mut self, query_index: usize, cx: &mut Context<'_, Self>) {
+        if let Some(query) = self.queries.get_mut(query_index) {
+            query.result_maximized = !query.result_maximized;
+            cx.notify();
+        }
     }
 
     /// One ◀ / ▶ button of the result tab strip: it pans the tags by about a page.
@@ -1658,4 +1735,17 @@ fn query_modified_text(file: &QueryFileInfo) -> String {
     file.modified
         .map(format_file_time)
         .unwrap_or_else(|| "--".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_query_result_height;
+
+    #[test]
+    fn the_result_panel_opens_at_half_the_window_clamped() {
+        assert_eq!(default_query_result_height(720.0), 360.0);
+        assert_eq!(default_query_result_height(1080.0), 540.0);
+        assert_eq!(default_query_result_height(300.0), 240.0);
+        assert_eq!(default_query_result_height(1600.0), 560.0);
+    }
 }

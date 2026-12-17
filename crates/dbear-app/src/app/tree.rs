@@ -2532,9 +2532,11 @@ impl AppView {
                 } else {
                     grid.update(cx, |grid, cx| grid.apply_reference_filter_now(filters, cx));
                 }
-                if let Some(grid_id) = grid_id {
-                    self.set_grid_sub_tab(grid_id, GridSubTab::Data, cx);
-                }
+            }
+            // Selecting a table in the tree always lands on its Data page (also when the user
+            // left that tab on 属性): the data grid is what the table tab is for.
+            if let Some(grid_id) = grid_id {
+                self.set_grid_sub_tab(grid_id, GridSubTab::Data, cx);
             }
             return;
         }
@@ -2579,7 +2581,6 @@ impl AppView {
             (key_status.is_none() && !documents && !is_view).then(|| connection.clone());
         let reference_database = database.clone();
         let reference_table = table.clone();
-        let has_filters = !filters.is_empty();
         let id = self.next_grid_id;
         self.next_grid_id += 1;
         // For a key grid whose overview was not loaded yet (e.g. a restored session), fetch it
@@ -2655,9 +2656,9 @@ impl AppView {
         // cursor. The tree updates inside it are deferred, so this is safe from a tree row's own
         // listener.
         self.activate_grid(Some(self.grids.len() - 1), cx);
-        if has_filters {
-            self.set_grid_sub_tab(id, GridSubTab::Data, cx);
-        }
+        // A freshly opened table starts on its Data page; 属性 is one click away in the grid
+        // toolbar, not the landing page of a data tab.
+        self.set_grid_sub_tab(id, GridSubTab::Data, cx);
         entity.update(cx, |grid, cx| grid.load_page(cx));
 
         if let Some(connection) = reference_connection {

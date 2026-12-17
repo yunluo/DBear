@@ -744,6 +744,9 @@ pub struct QueryTab {
     pub result_grids: Vec<Option<u64>>,
     /// The bottom result panel's active tab: `0` is 信息, `1..=n` is the `n`-th result set.
     pub active_result: usize,
+    /// Whether the result panel fills the editor/result area (the editor is hidden until
+    /// restored). Keeps the grid at full height while inspecting a wide result set.
+    pub result_maximized: bool,
     /// The result tab strip's scroll state (it pages with ◀ / ▶ when the tabs do not fit).
     pub result_tabs: QueryResultTabs,
     /// The last run's error, if it failed.
@@ -801,6 +804,7 @@ impl QueryTab {
             results: Vec::new(),
             result_grids: Vec::new(),
             active_result: 0,
+            result_maximized: false,
             result_tabs: QueryResultTabs::default(),
             result_error: None,
             last_sql: String::new(),
