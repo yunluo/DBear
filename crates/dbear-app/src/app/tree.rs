@@ -2636,8 +2636,6 @@ impl AppView {
             show_footer: true,
             editable: !key_read_only,
             sort_rules: Vec::new(),
-            sort_open: false,
-            sort_draft: Vec::new(),
             filters,
             filter_expression: String::new(),
             elapsed: None,

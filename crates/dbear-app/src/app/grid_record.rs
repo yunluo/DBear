@@ -1121,7 +1121,7 @@ impl GridView {
     }
 
     /// Render the record view: DBeaver's tall field/value table with the selected records as
-    /// columns. Keeps the grid's toolbar, filter/sort panels, footer, overlays and shortcuts.
+    /// columns. Keeps the grid's toolbar, filter popups, footer, overlays and shortcuts.
     pub(super) fn render_record_view(
         &mut self,
         window: &mut Window,
@@ -1748,13 +1748,6 @@ impl GridView {
         }
         if self.state.show_toolbar {
             root = root.child(self.render_grid_toolbar(cx));
-            if self.state.sort_open {
-                root = root.child(self.render_sort_panel(cx));
-            }
-        }
-        if self.state.show_toolbar && self.state.sort_open && self.sort_field_dropdown.is_some() {
-            root = root.child(self.render_sort_field_backdrop(cx));
-            root = root.child(self.render_sort_field_popup());
         }
         if self.state.show_toolbar && self.field_filter_open {
             root = root.child(self.render_field_filter_backdrop(cx));
@@ -1799,36 +1792,6 @@ impl GridView {
                                 return;
                             }
                             let _ = up_weak.update(cx, |grid, cx| grid.grid_select_end_drag(cx));
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-        if self.sort_drag.is_some() {
-            let drag_weak = self.self_weak.clone();
-            root = root.child(
-                canvas(
-                    |_bounds, _window, _cx| {},
-                    move |_bounds, _hitbox, window, _cx| {
-                        let move_weak = drag_weak.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let pressed = event.pressed_button == Some(MouseButton::Left);
-                            let y = f32::from(event.position.y);
-                            let _ = move_weak.update(cx, |grid, cx| {
-                                grid.sort_rule_pointer_moved(y, pressed, cx)
-                            });
-                        });
-                        let up_weak = drag_weak.clone();
-                        window.on_mouse_event(move |_event: &MouseUpEvent, phase, _window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let _ = up_weak.update(cx, |grid, cx| grid.sort_rule_drag_end(cx));
                         });
                     },
                 )

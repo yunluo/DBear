@@ -1261,10 +1261,6 @@ pub struct GridState {
     pub editable: bool,
     /// The `ORDER BY` applied to the table when pages are fetched.
     pub sort_rules: Vec<SortRule>,
-    /// Whether the sort criteria panel is expanded below the toolbar.
-    pub sort_open: bool,
-    /// The panel's working copy of the rules while it is open; applied on `Apply`.
-    pub sort_draft: Vec<SortRule>,
     /// The `WHERE` tree applied to the table when pages are fetched.
     pub filters: Vec<FilterNode>,
     /// A raw SQL `WHERE` expression typed into the top filter bar (DBeaver's "Enter a SQL

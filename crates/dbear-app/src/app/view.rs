@@ -494,8 +494,6 @@ impl AppView {
                 show_footer: false,
                 editable: false,
                 sort_rules: Vec::new(),
-                sort_open: false,
-                sort_draft: Vec::new(),
                 filters: Vec::new(),
                 filter_expression: String::new(),
                 elapsed: Some(elapsed),

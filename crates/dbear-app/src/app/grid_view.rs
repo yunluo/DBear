@@ -1,7 +1,6 @@
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
 use super::grid_toolbar::make_filter_expression_input;
-use super::grid_toolbar::make_sort_field_search_input;
 use super::grid_value_filter::make_value_filter_search_input;
 use super::sidebar::column_type_icon;
 use super::*;
@@ -79,7 +78,6 @@ impl GridView {
         let page_input = (state.page_index + 1).to_string();
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
-        let sort_field_search_input = make_sort_field_search_input(theme, weak.clone(), cx);
         let value_filter_search_input = make_value_filter_search_input(theme, weak.clone(), cx);
         let filter_expression_input = make_filter_expression_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
@@ -129,14 +127,6 @@ impl GridView {
             inserts: Vec::new(),
             column_resize: None,
             sort_hover: None,
-            sort_field_dropdown: None,
-            sort_field_search: String::new(),
-            sort_field_search_input,
-            sort_field_highlight: 0,
-            sort_field_focus_pending: false,
-            sort_field_anchors: Rc::new(RefCell::new(BTreeMap::new())),
-            sort_direction_combos: BTreeMap::new(),
-            sort_drag: None,
             cell_click_serial: 0,
             cell_click_cell: None,
             clipboard,
@@ -186,11 +176,6 @@ impl GridView {
                 if let Some(input) = self.cell_editor.as_ref().map(|editor| editor.input.clone()) {
                     input.update(cx, |input, cx| input.set_theme(theme, cx));
                 }
-                let combos: Vec<Entity<ComboBox>> =
-                    self.sort_direction_combos.values().cloned().collect();
-                for combo in combos {
-                    combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
-                }
                 self.sync_calc_theme(theme, cx);
             }
             let virtual_structure = app.read(cx).virtual_structure_for_state(&self.state);
@@ -209,11 +194,6 @@ impl GridView {
             self.field_filter_search_input
                 .update(cx, |input, cx| input.focus_state(window, cx));
             self.field_filter_focus_pending = false;
-        }
-        if self.sort_field_focus_pending {
-            self.sort_field_search_input
-                .update(cx, |input, cx| input.focus_state(window, cx));
-            self.sort_field_focus_pending = false;
         }
         if self.value_filter_focus_pending {
             self.value_filter_search_input
@@ -1437,22 +1417,7 @@ impl Render for GridView {
         }
         if !key_page && self.state.show_toolbar {
             root = root.child(self.render_grid_toolbar(cx));
-            if self.state.sort_open {
-                root = root.child(self.render_sort_panel(cx));
-            }
         }
-        // The sort panel's field dropdown floats over the sort panel and grid, anchored under the
-        // row's field trigger; its backdrop dismisses on a click anywhere outside the list.
-        if !key_page
-            && self.state.show_toolbar
-            && self.state.sort_open
-            && self.sort_field_dropdown.is_some()
-        {
-            root = root.child(self.render_sort_field_backdrop(cx));
-            root = root.child(self.render_sort_field_popup());
-        }
-        // The 字段筛选 popup floats over the body (a panel, not a child window), anchored under its
-        // toolbar item; the backdrop behind it dismisses the popup on a click anywhere else.
         // The 字段筛选 popup floats over the body (a panel, not a child window), anchored under its
         // toolbar item; the backdrop behind it dismisses the popup on a click anywhere else.
         if !key_page && self.state.show_toolbar && self.field_filter_open {
@@ -1544,39 +1509,6 @@ impl Render for GridView {
                                 return;
                             }
                             let _ = up_weak.update(cx, |grid, cx| grid.grid_select_end_drag(cx));
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-        // A sort rule drag can leave the compact panel (up over the toolbar or down over the
-        // table): a window-level listener keeps following the pointer and ends the drag on
-        // release, so the row never stays stuck in its dragged state.
-        if self.sort_drag.is_some() {
-            let drag_weak = self.self_weak.clone();
-            root = root.child(
-                canvas(
-                    |_bounds, _window, _cx| {},
-                    move |_bounds, _hitbox, window, _cx| {
-                        let move_weak = drag_weak.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let pressed = event.pressed_button == Some(MouseButton::Left);
-                            let y = f32::from(event.position.y);
-                            let _ = move_weak.update(cx, |grid, cx| {
-                                grid.sort_rule_pointer_moved(y, pressed, cx)
-                            });
-                        });
-                        let up_weak = drag_weak.clone();
-                        window.on_mouse_event(move |_event: &MouseUpEvent, phase, _window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let _ = up_weak.update(cx, |grid, cx| grid.sort_rule_drag_end(cx));
                         });
                     },
                 )

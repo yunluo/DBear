@@ -2213,22 +2213,6 @@ struct GridView {
     column_resize: Option<ColumnResize>,
 
     sort_hover: Option<usize>,
-    /// The sort panel's field dropdown: the draft rule index whose field list is open, its search
-    /// text and shared search box, the highlighted row, and the next-frame focus flag. Each row's
-    /// trigger rectangle is recorded so the popup anchors directly under the dropdown it belongs
-    /// to. The list shows each field's type mark, name and data type like DBeaver's column
-    /// selector.
-    sort_field_dropdown: Option<usize>,
-    sort_field_search: String,
-    sort_field_search_input: Entity<TextInput>,
-    sort_field_highlight: usize,
-    sort_field_focus_pending: bool,
-    sort_field_anchors: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
-    /// The shared 升序/降序 dropdowns of the sort panel, keyed by draft rule index. They are the
-    /// same control as the filter builder's operator dropdown, so the rows read the same.
-    sort_direction_combos: BTreeMap<usize, Entity<ComboBox>>,
-    /// The sort rule row being dragged to a new position, if any.
-    sort_drag: Option<SortRuleDrag>,
     /// Bumped every time a mouse click moves the cell selection, together with the clicked cell
     /// (display row, display column). The info pane observes this grid and focuses that field in
     /// the row form once per click; a plain selection change from a re-render never does.
@@ -2385,19 +2369,6 @@ struct FieldFilterDrag {
     from: usize,
     /// Where it currently sits.
     current: usize,
-    start_y: f32,
-}
-
-/// An in-progress drag of a sort rule row. The rules are a fixed pitch apart, so the target
-/// position comes from how many rows the pointer has travelled from the press; the draft is
-/// reordered live so the row follows the pointer.
-#[derive(Clone, Copy)]
-struct SortRuleDrag {
-    /// The rule's index when the drag started.
-    from: usize,
-    /// Where it currently sits.
-    current: usize,
-    /// Pointer y at the press.
     start_y: f32,
 }
 
@@ -2651,9 +2622,8 @@ enum GridNav {
     Next,
     Last,
     Page(u64),
-    Sort,
-    /// A header-column sort toggle (not expressed through the sort draft): the full new rule
-    /// set — an appended key, a flipped direction, or one rule fewer.
+    /// A header-column sort toggle: the full new rule set — an appended key, a flipped
+    /// direction, or one rule fewer.
     HeaderSort(Vec<SortRule>),
     /// The full filter tree the header funnel's 值清单 popup installs once pending edits are
     /// discarded.
@@ -2729,38 +2699,6 @@ const GRID_HEADER_HEIGHT: f32 = 20.0;
 /// The panel font sizes offered by the 常规 / 数据 pages, and the ladder Ctrl + wheel steps along.
 pub(super) const UI_FONT_SIZES: &[f32] = &[10.0, 11.0, 12.0, 12.5, 13.0, 14.0, 15.0, 16.0];
 const GRID_COLUMN_WIDTH: f32 = 120.0;
-/// Filter-builder metrics, compacted to give the grid more room: 20px controls, a 66px left
-/// rail for the in-group conjunction control, 18px row actions, and a 20px between-groups bar
-/// carrying the floating control with 16px actions in a balanced slot.
-const FILTER_CONTROL_HEIGHT: f32 = 20.0;
-const FILTER_CONTROL_TEXT_SIZE: f32 = 12.0;
-const FILTER_CONTROL_RADIUS: f32 = 6.0;
-const FILTER_RAIL_WIDTH: f32 = 66.0;
-const FILTER_FIELD_WIDTH: f32 = 112.0;
-const FILTER_OPERATOR_WIDTH: f32 = 84.0;
-/// The operator dropdown's menu grows to fit the longest localized label ("Не заканчивается на"
-/// is much wider than the English text and the symbols), capped so it never spans the pane.
-const FILTER_OPERATOR_MAX_WIDTH: f32 = 240.0;
-const FILTER_ROW_ACTION_SIZE: f32 = 18.0;
-const FILTER_ROW_ACTION_RADIUS: f32 = 6.0;
-/// One sort rule row's pitch: the 20px row plus the card's 4px gap. The drag reorder measures the
-/// pointer's travel in these steps.
-const SORT_RULE_ROW_PITCH: f32 = 24.0;
-/// The sort row's field dropdown stretches over the free width up to this cap, so a wide panel
-/// does not end the row in a large blank stretch.
-const SORT_FIELD_MAX_WIDTH: f32 = 320.0;
-/// The sort panel's rule card stops widening here so a wide window does not stretch the rows.
-const SORT_CONTENT_WIDTH_MAX: f32 = 700.0;
-/// The deferred paint priority of the sort panel's field dropdown and its click-away backdrop.
-/// Sits below the toolbar popups (字段筛选 / 值清单) but above the grid body.
-const SORT_FIELD_BACKDROP_PRIORITY: usize = 94;
-const SORT_FIELD_POPUP_PRIORITY: usize = 95;
-/// The popup's width floor/ceiling and row metrics: wide enough for the type mark, name and data
-/// type, capped so a long column name never spans the pane.
-const SORT_FIELD_POPUP_MIN_WIDTH: f32 = 220.0;
-const SORT_FIELD_POPUP_MAX_WIDTH: f32 = 440.0;
-const SORT_FIELD_ROW_HEIGHT: f32 = 22.0;
-const SORT_FIELD_LIST_MAX_HEIGHT: f32 = 320.0;
 /// Clamp for a column dragged to its narrowest/widest.
 const MIN_COLUMN_WIDTH: f32 = 32.0;
 const MAX_COLUMN_WIDTH: f32 = 1200.0;
@@ -6360,27 +6298,6 @@ pub(super) fn parse_tree_scope(selected: &str) -> Option<(usize, usize, Option<S
     let scope = tail.rsplit_once('-').map(|(scope, _)| scope).unwrap_or("");
     let schema = (!scope.is_empty()).then(|| scope.to_string());
     Some((connection_index, database_index, schema))
-}
-
-/// The blue rounded "+" badge used by the sort panel's add bar.
-fn sort_plus_badge(theme: Theme) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(15.0))
-        .h(px(15.0))
-        .flex_none()
-        .rounded_sm()
-        .bg(rgb(theme.primary))
-        .child(
-            svg()
-                .path("icons/plus.svg")
-                .w(px(10.0))
-                .h(px(10.0))
-                .flex_none()
-                .text_color(rgb(0xffffff)),
-        )
 }
 
 /// The built-in SQL editor font, matching VS Code's default monospace family for the platform.
