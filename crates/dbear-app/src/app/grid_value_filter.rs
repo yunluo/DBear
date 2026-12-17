@@ -335,7 +335,7 @@ impl GridView {
             .items_center()
             .justify_between()
             .px_2()
-            .h(px(24.0))
+            .h(px(22.0))
             .flex_none()
             .border_b_1()
             .border_color(rgb(theme.border))
@@ -392,7 +392,7 @@ impl GridView {
             .items_center()
             .gap_1()
             .px_2()
-            .py_1()
+            .py_0p5()
             .flex_none()
             .border_t_1()
             .border_color(rgb(theme.border))
@@ -460,7 +460,7 @@ impl GridView {
             .child(
                 div()
                     .px_2()
-                    .py_1()
+                    .py_0p5()
                     .flex_none()
                     .child(self.value_filter_search_input.clone()),
             )

@@ -314,11 +314,6 @@ const GRID_CONTEXT: &str = "TableGrid";
 /// text fields holds focus.
 const ROW_FORM_CONTEXT: &str = "RowForm";
 
-// The grid status bar's selectable SQL line. `Root` binds `ctrl-c` (copy) and `ctrl-a`
-// (select-all), which would otherwise consume the keystroke before the line sees it; binding our
-// own actions in a deeper context takes precedence, like the backup list above.
-gpui::actions!(gridstatus, [CopyStatusSql, SelectAllStatusSql]);
-
 // The table designer's own actions: 保存 from Ctrl+S, and Tab / Shift+Tab walking the fields grid's
 // cells (`Root` binds `tab` to `focus_next`, and a bound keystroke never reaches an element's own
 // `on_key_down`, so the grid claims it the same way the data grid does).
@@ -425,10 +420,6 @@ const USER_LIST_CONTEXT: &str = "UserList";
 
 /// Key context applied to the Transfer main tab's saved-configuration list.
 const TRANSFER_LIST_CONTEXT: &str = "TransferList";
-
-/// Key context applied to the grid status bar's selectable SQL line, so Ctrl+C / Ctrl+A reach it
-/// instead of the `Root` context's copy/select-all.
-const GRID_STATUS_CONTEXT: &str = "GridStatus";
 
 /// Key context applied to the SQL query editor, so Ctrl+Z / Ctrl+Y / Ctrl+S reach it.
 const QUERY_EDITOR_CONTEXT: &str = "QueryEditor";
@@ -2256,27 +2247,11 @@ struct GridView {
     /// The grid pane's own window-space bounds, so the popup can be clamped inside it.
     grid_pane_bounds: Rc<RefCell<Bounds<Pixels>>>,
 
-    /// The status bar's SQL line is hand-selectable (drag, double-click to select all, Ctrl+C),
-    /// mirroring the database dialog's SQL preview: the laid-out text is kept so a pointer
-    /// position maps to a byte offset.
-    status_sql_focus: FocusHandle,
-    status_sql_layout: TextLayout,
-    status_sql_text: String,
-    status_sql_anchor: usize,
-    status_sql_cursor: usize,
-    status_sql_selecting: bool,
-    /// Horizontal pan (px) of the status bar's SQL line. The statement is usually wider than the
-    /// bar; the text strip is shifted by this, so the whole statement can be read, selected and
-    /// copied instead of being clipped at the bar's edge.
-    status_sql_scroll: f32,
-    /// The SQL line's viewport bounds (window space, recorded on every paint), so the drag's edge
-    /// auto-scroll knows where the visible strip starts and ends.
-    status_sql_view: Rc<RefCell<Bounds<Pixels>>>,
-    /// The pointer's last position during a drag, and whether the edge auto-scroll loop runs:
-    /// holding the pointer past the edge keeps panning (and extending the selection) even though
-    /// no new mouse-move events arrive.
-    status_sql_pointer: Option<Point<Pixels>>,
-    status_sql_autoscrolling: bool,
+    /// DBeaver-style Show SQL popup: open, the generated statement it shows and the cached
+    /// read-only editor (selectable / Ctrl+C / syntax highlighted) that renders it.
+    show_sql_open: bool,
+    show_sql_text: String,
+    show_sql_editor: Option<Entity<ui::SqlEditor>>,
 
     /// A weak handle to this view, used for the pager's field callbacks and the toolbar's
     /// deferred work without forming an `Entity` reference cycle.
@@ -2694,13 +2669,16 @@ pub(super) const QUERY_RESULT_MAX_HEIGHT: f32 = 1000.0;
 /// The query editor keeps at least this height when the result splitter is dragged up.
 pub(super) const QUERY_EDITOR_MIN_HEIGHT: f32 = 80.0;
 const GRID_ROW_HEIGHT: f32 = 24.0;
+/// The data grid's column-header height (before the optional type/comment lines). Kept separate
+/// from `GRID_ROW_HEIGHT` so compacting the chrome never shrinks the visible data rows.
+const GRID_HEADER_HEIGHT: f32 = 22.0;
 /// The panel font sizes offered by the 常规 / 数据 pages, and the ladder Ctrl + wheel steps along.
 pub(super) const UI_FONT_SIZES: &[f32] = &[10.0, 11.0, 12.0, 12.5, 13.0, 14.0, 15.0, 16.0];
 const GRID_COLUMN_WIDTH: f32 = 120.0;
-/// Filter-builder metrics, a compact take on the reference design: 24px controls, a 66px left
-/// rail for the in-group conjunction control, 22px row actions, and a 24px between-groups bar
-/// carrying the floating control with 18px actions in a balanced slot.
-const FILTER_CONTROL_HEIGHT: f32 = 24.0;
+/// Filter-builder metrics, compacted to give the grid more room: 20px controls, a 66px left
+/// rail for the in-group conjunction control, 18px row actions, and a 20px between-groups bar
+/// carrying the floating control with 16px actions in a balanced slot.
+const FILTER_CONTROL_HEIGHT: f32 = 20.0;
 const FILTER_CONTROL_TEXT_SIZE: f32 = 12.0;
 const FILTER_CONTROL_RADIUS: f32 = 6.0;
 const FILTER_RAIL_WIDTH: f32 = 66.0;
@@ -2714,19 +2692,19 @@ const FILTER_OPERATOR_MAX_WIDTH: f32 = 240.0;
 /// to the far edge (a `datetime` string plus the "…" picker button still fits).
 const FILTER_VALUE_WIDTH: f32 = 110.0;
 const FILTER_VALUE_MAX_WIDTH: f32 = 200.0;
-const FILTER_ROW_ACTION_SIZE: f32 = 22.0;
+const FILTER_ROW_ACTION_SIZE: f32 = 18.0;
 const FILTER_ROW_ACTION_RADIUS: f32 = 6.0;
-/// One sort rule row's pitch: the 24px row plus the card's 4px gap. The drag reorder measures the
+/// One sort rule row's pitch: the 20px row plus the card's 4px gap. The drag reorder measures the
 /// pointer's travel in these steps.
-const SORT_RULE_ROW_PITCH: f32 = 28.0;
+const SORT_RULE_ROW_PITCH: f32 = 24.0;
 /// The sort row's field dropdown stretches over the free width up to this cap, so a wide panel
 /// does not end the row in a large blank stretch.
 const SORT_FIELD_MAX_WIDTH: f32 = 320.0;
-const FILTER_BOUNDARY_BAR_HEIGHT: f32 = 24.0;
-const FILTER_BOUNDARY_ACTION_SIZE: f32 = 18.0;
+const FILTER_BOUNDARY_BAR_HEIGHT: f32 = 20.0;
+const FILTER_BOUNDARY_ACTION_SIZE: f32 = 16.0;
 const FILTER_BOUNDARY_ACTION_RADIUS: f32 = 4.0;
-/// One side of the boundary bar's balanced slot (two 18px actions + their 4px gap).
-const FILTER_BOUNDARY_ACTION_SLOT: f32 = 40.0;
+/// One side of the boundary bar's balanced slot (two 16px actions + their 4px gap).
+const FILTER_BOUNDARY_ACTION_SLOT: f32 = 36.0;
 /// The filter content fills the pane (responsive) up to this cap so a very wide window does not
 /// stretch the value field and fling the row actions to the far edge. The divider on the block's
 /// right edge drags a manual width between the min and max; double-clicking it restores auto-fit.
@@ -2769,9 +2747,9 @@ enum OptionsSection {
 }
 
 /// The height of one extra grid-header line: a field's type or comment painted under its name.
-const GRID_HEADER_LINE_HEIGHT: f32 = 14.0;
+const GRID_HEADER_LINE_HEIGHT: f32 = 12.0;
 /// The height of the grid's toolbar row.
-const GRID_TOOLBAR_HEIGHT: f32 = 28.0;
+const GRID_TOOLBAR_HEIGHT: f32 = 24.0;
 /// The deferred paint priority of the 字段筛选 popup and its click-away backdrop. Both are painted
 /// above the grid body; the panel sits above its backdrop.
 const FIELD_FILTER_BACKDROP_PRIORITY: usize = 98;
@@ -2787,7 +2765,7 @@ const FILTER_FIELD_POPUP_PRIORITY: usize = 95;
 /// The width of the 字段筛选 popup panel.
 const FIELD_FILTER_POPUP_WIDTH: f32 = 252.0;
 /// The height of one row of the 字段筛选 popup's field list.
-const FIELD_FILTER_ROW_HEIGHT: f32 = 24.0;
+const FIELD_FILTER_ROW_HEIGHT: f32 = 20.0;
 /// The tallest the 字段筛选 popup's field list grows before it scrolls.
 const FIELD_FILTER_LIST_MAX_HEIGHT: f32 = 620.0;
 /// The popup's fixed chrome (header, search box, footer and the borders between them), reserved
@@ -2801,7 +2779,11 @@ const VALUE_FILTER_POPUP_PRIORITY: usize = 99;
 /// The width of the 值清单 popup panel.
 const VALUE_FILTER_POPUP_WIDTH: f32 = 252.0;
 /// The height of one row of the 值清单 popup's value list.
-const VALUE_FILTER_ROW_HEIGHT: f32 = 24.0;
+const VALUE_FILTER_ROW_HEIGHT: f32 = 20.0;
+/// The deferred paint priority of the Show SQL popup and its click-away backdrop. Sits below the
+/// filter/field/value popups but above the grid body.
+const SQL_POPUP_BACKDROP_PRIORITY: usize = 90;
+const SQL_POPUP_PRIORITY: usize = 91;
 /// The tallest the 值清单 popup's value list grows before it scrolls.
 const VALUE_FILTER_LIST_MAX_HEIGHT: f32 = 420.0;
 /// The popup's fixed chrome (header, search box, footer and the borders between them), reserved
@@ -6850,7 +6832,7 @@ impl Render for AppView {
             .child(self.render_titlebar(cx))
             .child(
                 div()
-                    .h(px(28.0))
+                    .h(px(24.0))
                     .overflow_hidden()
                     .child(self.menu_bar.clone()),
             )

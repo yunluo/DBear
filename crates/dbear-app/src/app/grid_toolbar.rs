@@ -6,12 +6,6 @@ use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::spinner::Spinner;
 
-/// The status bar's SQL line: how close (px) the pointer gets to an edge before a selection drag
-/// starts panning, how far each tick pans, and how often it ticks.
-const STATUS_SQL_EDGE_ZONE: f32 = 24.0;
-const STATUS_SQL_SCROLL_STEP: f32 = 12.0;
-const STATUS_SQL_SCROLL_TICK: Duration = Duration::from_millis(16);
-
 /// The per-row actions of the filter builder.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterAction {
@@ -104,7 +98,7 @@ impl GridView {
             .items_center()
             .gap_1()
             .px_1()
-            .h(px(28.0))
+            .h(px(GRID_TOOLBAR_HEIGHT))
             .flex_none()
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
@@ -259,7 +253,7 @@ impl GridView {
             .items_center()
             .gap_1()
             .px_2()
-            .h(px(24.0))
+            .h(px(20.0))
             .rounded_sm()
             .text_size(px(12.0))
             .text_color(rgb(color))
@@ -304,10 +298,10 @@ impl GridView {
             .flex_col()
             .gap_1()
             .flex_none()
-            .min_h(px(40.0))
+            .min_h(px(32.0))
             .max_h(px(260.0))
             .px_3()
-            .py_1()
+            .py_0p5()
             .overflow_y_scroll();
 
         if self.state.sort_draft.is_empty() {
@@ -319,7 +313,7 @@ impl GridView {
                     .items_center()
                     .gap_2()
                     .px_3()
-                    .h(px(30.0))
+                    .h(px(22.0))
                     .w_full()
                     .flex_none()
                     .rounded(px(8.0))
@@ -347,7 +341,7 @@ impl GridView {
                 .gap_1()
                 .w_full()
                 .max_w(px(FILTER_CONTENT_WIDTH_MAX))
-                .p_2()
+                .p_1p5()
                 .flex_none()
                 .rounded(px(10.0))
                 .bg(rgb(theme.dialog_bg))
@@ -366,7 +360,7 @@ impl GridView {
             .items_center()
             .gap_2()
             .px_3()
-            .h(px(26.0))
+            .h(px(22.0))
             .flex_none()
             .child(self.sort_apply_button(cx))
             .child(self.sort_clear_button(cx));
@@ -613,10 +607,10 @@ impl GridView {
             .flex_col()
             .gap_1()
             .flex_none()
-            .min_h(px(40.0))
+            .min_h(px(32.0))
             .max_h(px(260.0))
             .px_3()
-            .py_1()
+            .py_0p5()
             .overflow_y_scroll();
 
         let content: AnyElement = if self.state.filter_draft.is_empty() {
@@ -627,7 +621,7 @@ impl GridView {
                 .items_center()
                 .gap_2()
                 .px_3()
-                .h(px(30.0))
+                .h(px(22.0))
                 .w_full()
                 .flex_none()
                 .rounded(px(8.0))
@@ -724,7 +718,7 @@ impl GridView {
             .items_center()
             .gap_2()
             .px_3()
-            .h(px(26.0))
+            .h(px(22.0))
             .flex_none()
             .child(self.filter_apply_button(cx))
             .child(self.filter_clear_button(cx));
@@ -930,7 +924,7 @@ impl GridView {
             .justify_center()
             .gap_2()
             .w_full()
-            .py_1()
+            .py_0p5()
             .flex_none()
             .child(self.filter_conjunction_control(
                 SharedString::from(format!("filter-conjunction-{}", filter_path_key(path))),
@@ -1099,7 +1093,7 @@ impl GridView {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .h(px(24.0))
+                .h(px(20.0))
                 .px_2()
                 .flex_none()
                 .rounded_sm()
@@ -1142,7 +1136,7 @@ impl GridView {
         if rows == 0 {
             list = list.child(
                 div()
-                    .h(px(24.0))
+                    .h(px(20.0))
                     .px_2()
                     .flex_none()
                     .text_size(px(12.0))
@@ -1161,7 +1155,7 @@ impl GridView {
             .child(
                 div()
                     .px_2()
-                    .py_1()
+                    .py_0p5()
                     .flex_none()
                     .child(self.filter_field_search_input.clone()),
             )
@@ -1902,45 +1896,7 @@ impl GridView {
                             .whitespace_nowrap()
                             .child(t!("grid.unsaved_count", count = count).to_string()),
                     )
-                })
-                .child(
-                    self.grid_icon_button(
-                        "grid-commit",
-                        "icons/check.svg",
-                        theme.icon_connection,
-                        !self.saving
-                            && !busy
-                            && (self
-                                .cell_editor
-                                .as_ref()
-                                .is_some_and(|editor| !editor.readonly)
-                                || !self.state.edits.is_empty()
-                                || !self.inserts.is_empty()
-                                || !self.state.deletes.is_empty()),
-                        t!("grid.save_changes").to_string(),
-                        None,
-                        cx.listener(|this, _event, _window, cx| this.save_grid(cx)),
-                    ),
-                )
-                .child(
-                    self.grid_icon_button(
-                        "grid-rollback",
-                        "icons/cross.svg",
-                        theme.danger,
-                        !self.saving
-                            && !busy
-                            && (self
-                                .cell_editor
-                                .as_ref()
-                                .is_some_and(|editor| !editor.readonly)
-                                || !self.state.edits.is_empty()
-                                || !self.inserts.is_empty()
-                                || !self.state.deletes.is_empty()),
-                        t!("grid.cancel_changes").to_string(),
-                        None,
-                        cx.listener(|this, _event, _window, cx| this.discard_edits(cx)),
-                    ),
-                );
+                });
         } else {
             actions = actions.child(
                 div()
@@ -1968,16 +1924,65 @@ impl GridView {
             .items_center()
             .gap_1()
             .flex_none()
-            .child(self.grid_icon_button(
+            .child(self.grid_action_button(
                 "grid-refresh",
                 "icons/refresh.svg",
+                t!("grid.refresh").to_string(),
                 active,
+                theme.button_bg,
+                theme.button_border,
                 !busy,
                 t!("grid.refresh").to_string(),
-                Some(&GridRefresh),
                 cx.listener(|this, _event, _window, cx| this.refresh(cx)),
-            ))
-            .child(actions);
+            ));
+        if self.state.editable {
+            let can_save = !self.saving
+                && !busy
+                && (self
+                    .cell_editor
+                    .as_ref()
+                    .is_some_and(|editor| !editor.readonly)
+                    || !self.state.edits.is_empty()
+                    || !self.inserts.is_empty()
+                    || !self.state.deletes.is_empty());
+            let save_fg = if theme.is_dark() {
+                theme.window_bg
+            } else {
+                0xffffff
+            };
+            bar = bar
+                .child(self.grid_action_button(
+                    "grid-commit",
+                    "icons/check.svg",
+                    t!("grid.save_changes").to_string(),
+                    save_fg,
+                    if can_save {
+                        theme.primary
+                    } else {
+                        theme.dialog_face
+                    },
+                    if can_save {
+                        theme.primary
+                    } else {
+                        theme.border
+                    },
+                    can_save,
+                    t!("grid.save_changes").to_string(),
+                    cx.listener(|this, _event, _window, cx| this.save_grid(cx)),
+                ))
+                .child(self.grid_action_button(
+                    "grid-rollback",
+                    "icons/cross.svg",
+                    t!("grid.cancel_changes").to_string(),
+                    theme.danger,
+                    theme.dialog_face,
+                    theme.danger,
+                    can_save,
+                    t!("grid.cancel_changes").to_string(),
+                    cx.listener(|this, _event, _window, cx| this.discard_edits(cx)),
+                ));
+        }
+        bar = bar.child(divider()).child(actions);
 
         let pager = self.state.sql.is_none().then(|| {
             div()
@@ -2124,6 +2129,33 @@ impl GridView {
         if (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar {
             bar = bar.child(self.render_loading_spinner());
         }
+        // DBeaver's Show SQL: the generated statement in a popup instead of a permanent strip,
+        // leaving the grid body to take the full height.
+        if !self.state.documents && (!self.state.sql().is_empty() || self.state.editable) {
+            bar = bar.child(self.grid_action_button(
+                "grid-show-sql",
+                "icons/code.svg",
+                t!("grid.show_sql").to_string(),
+                if self.show_sql_open {
+                    theme.brand
+                } else {
+                    muted
+                },
+                if self.show_sql_open {
+                    theme.brand_muted
+                } else {
+                    theme.button_bg
+                },
+                if self.show_sql_open {
+                    theme.brand
+                } else {
+                    theme.button_border
+                },
+                true,
+                t!("grid.show_sql").to_string(),
+                cx.listener(|this, _event, _window, cx| this.toggle_show_sql(cx)),
+            ));
+        }
         // The fetch status fills the rest of the row — DBeaver's status label.
         let status = if self.state.rows.is_empty() {
             if self.state.all_columns.is_empty() {
@@ -2148,7 +2180,7 @@ impl GridView {
             .items_center()
             .gap_2()
             .px_2()
-            .h(px(28.0))
+            .h(px(26.0))
             .flex_none()
             .overflow_hidden()
             .bg(rgb(theme.toolbar_bg))
@@ -2165,6 +2197,261 @@ impl GridView {
                         .child(status),
                 ),
             )
+    }
+
+    /// A prominent labeled footer action (刷新 / 保存修改 / 取消修改): a bordered pill with an
+    /// icon and text so the grid's primary actions stand apart from the plain icon buttons.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn grid_action_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: String,
+        color: u32,
+        bg: u32,
+        border: u32,
+        enabled: bool,
+        tooltip: String,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let theme = self.theme;
+        let tint = if enabled { color } else { theme.text_muted };
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h(px(22.0))
+            .flex_none()
+            .rounded_sm()
+            .border_1()
+            .border_color(rgb(if enabled { border } else { theme.border }))
+            .bg(rgb(if enabled { bg } else { theme.dialog_face }))
+            .text_size(px(12.0))
+            .text_color(rgb(tint))
+            .whitespace_nowrap()
+            .tooltip(ui::text_tooltip(tooltip))
+            .when(enabled, move |style| {
+                style
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .when(!enabled, |this| this.opacity(0.5))
+            .child(
+                svg()
+                    .path(icon)
+                    .w(px(13.0))
+                    .h(px(13.0))
+                    .flex_none()
+                    .text_color(rgb(tint)),
+            )
+            .child(label)
+            .when(enabled, |this| this.on_click(on_click))
+    }
+
+    /// Toggle the DBeaver-style Show SQL popup. The statement is recomputed whenever the popup
+    /// opens or the pending edits change, so it previews the UPDATE/DELETE about to run.
+    pub(super) fn toggle_show_sql(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_sql_open = !self.show_sql_open;
+        if self.show_sql_open {
+            self.refresh_show_sql_text(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_show_sql(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_sql_open = false;
+        cx.notify();
+    }
+
+    fn show_sql_statement(&self) -> String {
+        self.pending_update_sql()
+            .or_else(|| self.pending_delete_sql())
+            .unwrap_or_else(|| self.state.sql())
+    }
+
+    fn refresh_show_sql_text(&mut self, cx: &mut Context<'_, Self>) {
+        let sql = self.show_sql_statement();
+        if sql.is_empty() {
+            return;
+        }
+        if self.show_sql_text != sql {
+            self.show_sql_text = sql.clone();
+            if let Some(editor) = self.show_sql_editor.clone() {
+                editor.update(cx, |editor, cx| editor.set_text(sql, cx));
+            }
+        }
+    }
+
+    fn ensure_show_sql_editor(&mut self, cx: &mut Context<'_, Self>) -> Entity<ui::SqlEditor> {
+        if let Some(editor) = self.show_sql_editor.clone() {
+            return editor;
+        }
+        let (font, size) = self
+            .app
+            .upgrade()
+            .map(|app| {
+                let app = app.read(cx);
+                (app.editor_font(), app.editor_font_size())
+            })
+            .unwrap_or_else(|| ("Consolas".to_string(), 12.0));
+        let editor = cx.new(|cx| {
+            ui::SqlEditor::new(cx)
+                .options(ui::SqlEditorOptions {
+                    language: "sql".into(),
+                    font_family: font.into(),
+                    font_size: size,
+                    line_number: false,
+                    readonly: true,
+                })
+                .word_wrap(true)
+        });
+        self.show_sql_editor = Some(editor.clone());
+        editor
+    }
+
+    pub(super) fn render_show_sql_backdrop(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        deferred(
+            div()
+                .id("show-sql-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| this.close_show_sql(cx)),
+                ),
+        )
+        .with_priority(SQL_POPUP_BACKDROP_PRIORITY)
+        .into_any_element()
+    }
+
+    pub(super) fn render_show_sql_popup(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let pane = *self.grid_pane_bounds.borrow();
+        let pane_w = f32::from(pane.size.width);
+        let pane_h = f32::from(pane.size.height);
+        let width = (pane_w - 32.0).clamp(280.0, 720.0);
+        let height = (pane_h - 32.0).clamp(160.0, 360.0);
+        let left = ((pane_w - width) / 2.0).max(8.0);
+        let top = (GRID_TOOLBAR_HEIGHT + 8.0).min((pane_h - height - 8.0).max(8.0));
+
+        // Recompute on every frame while open so pending edits show the UPDATE/DELETE.
+        self.refresh_show_sql_text(cx);
+        let sql = self.show_sql_text.clone();
+        let editor = self.ensure_show_sql_editor(cx);
+        if editor.read(cx).text() != sql {
+            editor.update(cx, |editor, cx| editor.set_text(sql, cx));
+        }
+
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .h(px(24.0))
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.text))
+                    .child(t!("grid.show_sql").to_string()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("show-sql-copy")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .h(px(18.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme.text))
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                if !this.show_sql_text.is_empty() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        this.show_sql_text.clone(),
+                                    ));
+                                }
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/copy.svg")
+                                    .w(px(11.0))
+                                    .h(px(11.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.text_muted)),
+                            )
+                            .child(t!("grid.copy").to_string()),
+                    )
+                    .child(
+                        div()
+                            .id("show-sql-close")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.close_show_sql(cx);
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/close.svg")
+                                    .w(px(10.0))
+                                    .h(px(10.0))
+                                    .text_color(rgb(theme.text_muted)),
+                            ),
+                    ),
+            );
+
+        let panel = ui::popup_panel(theme)
+            .id("show-sql-popup")
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .h(px(height))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_show_sql(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .p_1()
+                    .child(editor),
+            );
+
+        deferred(panel)
+            .with_priority(SQL_POPUP_PRIORITY)
+            .beyond_window()
+            .into_any_element()
     }
 
     /// The footer's 编辑表单 toggle, right of the page-size gear. It only lights up (and is only
@@ -2286,7 +2573,7 @@ impl GridView {
             .justify_end()
             .gap_2()
             .px_2()
-            .h(px(28.0))
+            .h(px(24.0))
             .flex_none()
             .w_full()
             .bg(rgb(theme.toolbar_bg))
@@ -2427,65 +2714,6 @@ impl GridView {
         total.render()
     }
 
-    pub(super) fn render_grid_status(&mut self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.theme;
-        // The SQL the grid ran: a hand-selectable line (drag, double-click to select all, Ctrl+C)
-        // so the user can copy the exact statement from the status bar. It stays visible while
-        // cells are selected — a freshly loaded page selects its first record, which used to hide
-        // the statement for the whole life of the page. A document store speaks no SQL, so its
-        // line stays empty.
-        // Pending cell edits preview the `UPDATE` they will run, staged deletes the `DELETE`,
-        // so the line reflects the statement the grid is actually about to send rather than the
-        // page's `SELECT`.
-        let sql = if self.state.documents {
-            String::new()
-        } else {
-            flatten_status_sql(
-                &self
-                    .pending_update_sql()
-                    .or_else(|| self.pending_delete_sql())
-                    .unwrap_or_else(|| self.state.sql()),
-            )
-        };
-        let message: AnyElement = if sql.is_empty() {
-            div().into_any_element()
-        } else {
-            self.render_status_sql(sql, cx)
-        };
-        // The line's viewport bounds are needed by the drag auto-scroll; the wrapper's only child
-        // is the line itself.
-        let view = self.status_sql_view.clone();
-
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .px_2()
-            .h(px(24.0))
-            .flex_none()
-            .bg(rgb(theme.toolbar_bg))
-            .border_t_1()
-            .border_color(rgb(theme.border))
-            .text_size(px(12.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .on_children_prepainted(move |children, _window, _cx| {
-                        if let Some(bounds) = children.first() {
-                            *view.borrow_mut() = *bounds;
-                        }
-                    })
-                    .child(message),
-            )
-    }
-
     /// DBeaver's selection stats: `行数: X, 列数: Y, 单元格数: Z` for the current selection.
     fn selection_info_text(&self) -> Option<String> {
         let selection = if let Some(view) = self.record_view.as_ref() {
@@ -2507,307 +2735,12 @@ impl GridView {
         ))
     }
 
-    /// The status bar's SQL line, hand-selectable: drag to select, double-click to select the whole
-    /// statement, Ctrl+A / Ctrl+C as usual. The layout is cached so a pointer position maps back to
-    /// a byte offset in the flattened text. The statement is usually wider than the bar, so the
-    /// strip pans with the wheel (or a trackpad swipe) and a selection drag held past an edge keeps
-    /// panning until the pointer comes back.
-    fn render_status_sql(&mut self, sql: String, cx: &mut Context<'_, Self>) -> AnyElement {
-        let theme = self.theme;
-        // A different statement (a reload) invalidates any previous selection and pan.
-        if self.status_sql_text != sql {
-            self.status_sql_text = sql.clone();
-            self.status_sql_anchor = 0;
-            self.status_sql_cursor = 0;
-            self.status_sql_selecting = false;
-            self.status_sql_pointer = None;
-            self.status_sql_scroll = 0.0;
-        } else {
-            // The window may have grown or the statement shrunk: never stay panned past the end.
-            let max = self.status_sql_max_scroll();
-            self.status_sql_scroll = self.status_sql_scroll.clamp(0.0, max);
-        }
-        let (start, end) = self.status_sql_range();
-        let mut styled = StyledText::new(sql);
-        if start < end {
-            styled = styled.with_highlights(vec![(
-                start..end,
-                HighlightStyle {
-                    background_color: Some(rgb(theme.grid_selection_bg).into()),
-                    ..Default::default()
-                },
-            )]);
-        }
-        self.status_sql_layout = styled.layout().clone();
-        let scroll = self.status_sql_scroll;
-        div()
-            .id("grid-status-sql")
-            .relative()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_1()
-            .min_w(px(0.0))
-            .h(px(20.0))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .track_focus(&self.status_sql_focus)
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.focus(&this.status_sql_focus, cx);
-                    if event.click_count >= 2 {
-                        this.status_sql_anchor = 0;
-                        this.status_sql_cursor = this.status_sql_text.len();
-                        this.status_sql_selecting = false;
-                        this.status_sql_pointer = None;
-                    } else {
-                        let index = this.status_sql_index_for_position(event.position);
-                        this.status_sql_anchor = index;
-                        this.status_sql_cursor = index;
-                        this.status_sql_selecting = true;
-                        this.status_sql_pointer = Some(event.position);
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                let pressed = event.pressed_button == Some(MouseButton::Left);
-                this.status_sql_pointer_moved(event.position, pressed, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
-                    this.status_sql_end_drag(cx);
-                }),
-            )
-            // A wheel (or a horizontal trackpad swipe) pans the statement. Without this the
-            // clipped tail of a long statement could only be reached by drag-selecting it.
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
-                // Positive x / negative y scroll toward the end of the line, so the wheel reveals
-                // the clipped tail; the opposite gesture reveals the beginning.
-                let delta = match event.delta {
-                    ScrollDelta::Lines(delta) => (delta.x - delta.y) * 24.0,
-                    ScrollDelta::Pixels(delta) => f32::from(delta.x) - f32::from(delta.y),
-                };
-                if this.status_sql_scroll_by(delta) {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .key_context(GRID_STATUS_CONTEXT)
-            .on_action(cx.listener(|this, _: &CopyStatusSql, _window, cx| this.status_sql_copy(cx)))
-            .on_action(cx.listener(|this, _: &SelectAllStatusSql, _window, cx| {
-                this.status_sql_select_all(cx);
-            }))
-            .child(
-                // The statement strip, shifted left by the pan; the viewport clips it.
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(-scroll))
-                    .h_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(styled),
-            )
-            .into_any_element()
-    }
-
-    /// The pointer moved during a possible SQL-line selection drag: extend the selection, end the
-    /// drag on a released button, and start the edge auto-scroll when it is held past an edge.
-    pub(super) fn status_sql_pointer_moved(
-        &mut self,
-        position: Point<Pixels>,
-        pressed: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if !self.status_sql_selecting {
-            return;
-        }
-        if !pressed {
-            self.status_sql_end_drag(cx);
-            return;
-        }
-        self.status_sql_pointer = Some(position);
-        let index = self.status_sql_index_for_position(position);
-        if index != self.status_sql_cursor {
-            self.status_sql_cursor = index;
-            cx.notify();
-        }
-        self.status_sql_maybe_autoscroll(cx);
-    }
-
-    pub(super) fn status_sql_end_drag(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.status_sql_selecting {
-            return;
-        }
-        self.status_sql_selecting = false;
-        self.status_sql_pointer = None;
-        cx.notify();
-    }
-
-    /// How far the statement can pan: its laid-out width minus the visible strip.
-    fn status_sql_max_scroll(&self) -> f32 {
-        let text_width = self
-            .status_sql_layout
-            .line_layouts()
-            .first()
-            .map(|line| f32::from(line.width()))
-            .unwrap_or(0.0);
-        let view_width = f32::from(self.status_sql_view.borrow().size.width);
-        (text_width - view_width).max(0.0)
-    }
-
-    fn status_sql_scroll_by(&mut self, delta: f32) -> bool {
-        if delta == 0.0 {
-            return false;
-        }
-        let max = self.status_sql_max_scroll();
-        let next = (self.status_sql_scroll + delta).clamp(0.0, max);
-        if (next - self.status_sql_scroll).abs() < 0.5 {
-            return false;
-        }
-        self.status_sql_scroll = next;
-        true
-    }
-
-    /// `-1`/`1` while the pointer sits in the left/right edge zone of the strip, `0` inside.
-    fn status_sql_edge_direction(&self, pointer: Point<Pixels>) -> f32 {
-        let view = *self.status_sql_view.borrow();
-        let width = f32::from(view.size.width);
-        if width <= 0.0 {
-            return 0.0;
-        }
-        let zone = STATUS_SQL_EDGE_ZONE.min(width / 2.0);
-        let x = f32::from(pointer.x - view.origin.x);
-        if x >= width - zone {
-            1.0
-        } else if x <= zone {
-            -1.0
-        } else {
-            0.0
-        }
-    }
-
-    /// Start the edge auto-scroll loop when a drag holds the pointer past an edge and it is not
-    /// already running. The loop pans — and so keeps extending the selection under the pointer —
-    /// until the pointer leaves the zone, the pan reaches its limit, or the drag ends.
-    fn status_sql_maybe_autoscroll(&mut self, cx: &mut Context<'_, Self>) {
-        if self.status_sql_autoscrolling || !self.status_sql_selecting {
-            return;
-        }
-        let Some(pointer) = self.status_sql_pointer else {
-            return;
-        };
-        if self.status_sql_edge_direction(pointer) == 0.0 {
-            return;
-        }
-        self.status_sql_autoscrolling = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(STATUS_SQL_SCROLL_TICK).await;
-                let keep = this
-                    .update(cx, |grid, cx| grid.status_sql_autoscroll_tick(cx))
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn status_sql_autoscroll_tick(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        let keep = if self.status_sql_selecting {
-            if let Some(pointer) = self.status_sql_pointer {
-                let direction = self.status_sql_edge_direction(pointer);
-                direction != 0.0 && self.status_sql_scroll_by(direction * STATUS_SQL_SCROLL_STEP)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !keep {
-            self.status_sql_autoscrolling = false;
-            return false;
-        }
-        // The strip moved, so the text under the stationary pointer changed: extend the
-        // selection to it. The layout updates on the repaint this tick schedules.
-        if let Some(pointer) = self.status_sql_pointer {
-            let index = self.status_sql_index_for_position(pointer);
-            if index != self.status_sql_cursor {
-                self.status_sql_cursor = index;
-            }
-        }
-        cx.notify();
-        true
-    }
-
-    fn status_sql_index_for_position(&self, position: Point<Pixels>) -> usize {
-        // The line's hitbox is taller than its text, so a click in the bar's small padding above
-        // or below the glyphs still maps onto the statement instead of snapping to the first/last
-        // byte.
-        let bounds = self.status_sql_layout.bounds();
-        let y = f32::from(position.y).clamp(
-            f32::from(bounds.top()),
-            (f32::from(bounds.bottom()) - 0.5).max(f32::from(bounds.top())),
-        );
-        match self
-            .status_sql_layout
-            .index_for_position(Point::new(position.x, px(y)))
-        {
-            Ok(index) | Err(index) => index,
-        }
-    }
-
-    /// The selected byte range of the status SQL, clamped to the text and snapped to character
-    /// boundaries (a stale selection from a longer previous statement must not panic the layout).
-    fn status_sql_range(&self) -> (usize, usize) {
-        let len = self.status_sql_text.len();
-        let mut start = self.status_sql_anchor.min(self.status_sql_cursor).min(len);
-        let mut end = self.status_sql_anchor.max(self.status_sql_cursor).min(len);
-        while start > 0 && !self.status_sql_text.is_char_boundary(start) {
-            start -= 1;
-        }
-        while end > 0 && !self.status_sql_text.is_char_boundary(end) {
-            end -= 1;
-        }
-        (start, end)
-    }
-
-    fn status_sql_copy(&mut self, cx: &mut Context<'_, Self>) {
-        let (start, end) = self.status_sql_range();
-        if start < end {
-            let selected = self.status_sql_text[start..end].to_string();
-            cx.write_to_clipboard(ClipboardItem::new_string(selected));
-        }
-    }
-
-    fn status_sql_select_all(&mut self, cx: &mut Context<'_, Self>) {
-        self.status_sql_anchor = 0;
-        self.status_sql_cursor = self.status_sql_text.len();
-        cx.notify();
-    }
-
     pub(super) fn limit_records(&self, cx: &Context<'_, Self>) -> bool {
         self.app
             .upgrade()
             .map(|app| app.read(cx).limit_records)
             .unwrap_or(true)
     }
-}
-
-/// Collapse a statement into the single-line preview the 24px status bar can show.
-///
-/// A query grid's `sql` keeps its author's newlines and indentation. gpui shapes every `\n` as a
-/// line break even under `whitespace_nowrap`, so the raw text would lay out as a block far taller
-/// than the bar and spill over the result rows above it.
-pub(super) fn flatten_status_sql(sql: &str) -> String {
-    sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// One numeric value lifted out of a cell for the status bar's aggregate. Integers keep their
@@ -2905,21 +2838,7 @@ pub(super) fn format_numeric_sum(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        NumericCell, NumericSum, flatten_status_sql, format_numeric_sum, parse_numeric_text,
-    };
-
-    #[test]
-    fn status_sql_flattens_newlines_and_indentation() {
-        let sql = "SELECT DISTINCT\n  loc.positive_aisle_no\nFROM\n  wes_location loc\nLEFT JOIN wes_capacity capacity ON capacity.id = loc.capacity_id\n";
-        assert_eq!(
-            flatten_status_sql(sql),
-            "SELECT DISTINCT loc.positive_aisle_no FROM wes_location loc \
-             LEFT JOIN wes_capacity capacity ON capacity.id = loc.capacity_id"
-        );
-        assert_eq!(flatten_status_sql("  "), "");
-        assert_eq!(flatten_status_sql(""), "");
-    }
+    use super::*;
 
     #[test]
     fn numeric_text_accepts_numbers_only() {

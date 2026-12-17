@@ -172,16 +172,9 @@ impl GridView {
             value_filter_focus_pending: false,
             value_filter_anchors: Rc::new(RefCell::new(BTreeMap::new())),
             grid_pane_bounds: Rc::new(RefCell::new(Bounds::default())),
-            status_sql_focus: cx.focus_handle(),
-            status_sql_layout: TextLayout::default(),
-            status_sql_text: String::new(),
-            status_sql_anchor: 0,
-            status_sql_cursor: 0,
-            status_sql_selecting: false,
-            status_sql_scroll: 0.0,
-            status_sql_view: Rc::new(RefCell::new(Bounds::default())),
-            status_sql_pointer: None,
-            status_sql_autoscrolling: false,
+            show_sql_open: false,
+            show_sql_text: String::new(),
+            show_sql_editor: None,
             self_weak: cx.weak_entity(),
             sum_cache: RefCell::new(None),
         }
@@ -276,12 +269,12 @@ impl GridView {
                 .any(|column| !column.data_type.is_empty())
     }
 
-    /// The header's height: one line plus 14px for each of the field's type and comment lines the
-    /// 数据 options paint under the name.
+    /// The header's height: one compact line plus the extra height for each of the field's type
+    /// and comment lines the 数据 options paint under the name.
     pub(super) fn header_height(&self, cx: &Context<'_, Self>) -> f32 {
         let extra_lines =
             usize::from(self.show_column_types(cx)) + usize::from(self.show_column_comments(cx));
-        GRID_ROW_HEIGHT + extra_lines as f32 * GRID_HEADER_LINE_HEIGHT
+        GRID_HEADER_HEIGHT + extra_lines as f32 * GRID_HEADER_LINE_HEIGHT
     }
 
     /// Whether a fetch or a write is running, so the body shows the loading card.
@@ -321,7 +314,7 @@ impl Render for GridView {
             self.layout_key_page_columns();
         }
         let header_height = if key_page {
-            GRID_ROW_HEIGHT
+            GRID_HEADER_HEIGHT
         } else {
             self.header_height(cx)
         };
@@ -1456,6 +1449,11 @@ impl Render for GridView {
             root = root.child(self.render_value_filter_backdrop(cx));
             root = root.child(self.render_value_filter_popup(cx));
         }
+        // DBeaver's Show SQL: statement popup opened from the footer's Show SQL button.
+        if !key_page && self.show_sql_open {
+            root = root.child(self.render_show_sql_backdrop(cx));
+            root = root.child(self.render_show_sql_popup(cx));
+        }
         // The filter builder's field dropdown: anchored under its condition row's field trigger.
         if !key_page && self.state.filter_open && self.filter_field_dropdown.is_some() {
             root = root.child(self.render_filter_field_backdrop(cx));
@@ -1505,40 +1503,6 @@ impl Render for GridView {
                             let _ = up_weak.update(cx, |grid, cx| {
                                 grid.finish_fill_drag(cx);
                             });
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-        // The status bar's SQL selection drag gets the same treatment: the pointer may leave the
-        // line (it can even sit past the window edge) while the text is selected, and the release
-        // must still end the drag. The zero-height status strip is outside the grid's row list, so
-        // this is the only place that sees those moves.
-        if self.status_sql_selecting {
-            let sql_weak = self.self_weak.clone();
-            root = root.child(
-                canvas(
-                    |_bounds, _window, _cx| {},
-                    move |_bounds, _hitbox, window, _cx| {
-                        let move_weak = sql_weak.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let pressed = event.pressed_button == Some(MouseButton::Left);
-                            let position = event.position;
-                            let _ = move_weak.update(cx, |grid, cx| {
-                                grid.status_sql_pointer_moved(position, pressed, cx);
-                            });
-                        });
-                        let up_weak = sql_weak.clone();
-                        window.on_mouse_event(move |_event: &MouseUpEvent, phase, _window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let _ = up_weak.update(cx, |grid, cx| grid.status_sql_end_drag(cx));
                         });
                     },
                 )
@@ -1834,10 +1798,6 @@ impl Render for GridView {
             root = root.child(self.render_key_page_footer(theme, cx));
         } else if self.state.show_footer {
             root = root.child(self.render_grid_controls(cx));
-            // The SQL strip is a query-result-only row; table grids keep a single footer row.
-            if !self.state.sql().is_empty() {
-                root = root.child(self.render_grid_status(cx));
-            }
         }
 
         root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {

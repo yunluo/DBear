@@ -1759,6 +1759,10 @@ impl GridView {
             root = root.child(self.render_field_filter_backdrop(cx));
             root = root.child(self.render_field_filter_popup(cx));
         }
+        if self.show_sql_open {
+            root = root.child(self.render_show_sql_backdrop(cx));
+            root = root.child(self.render_show_sql_popup(cx));
+        }
         if self.state.filter_open && self.filter_field_dropdown.is_some() {
             root = root.child(self.render_filter_field_backdrop(cx));
             root = root.child(self.render_filter_field_popup(cx));
@@ -2017,9 +2021,6 @@ impl GridView {
         }
         if self.state.show_footer {
             root = root.child(self.render_grid_controls(cx));
-            if !self.state.sql().is_empty() {
-                root = root.child(self.render_grid_status(cx));
-            }
         }
 
         root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {

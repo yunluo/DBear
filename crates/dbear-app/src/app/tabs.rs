@@ -286,7 +286,7 @@ impl AppView {
             // not rebuild every tab; `tab_revision` notifies it when its own inputs or the
             // strip's width change, and a tab drop notifies it directly.
             content = content.child(self.tab_bar.clone().cached(cached_style(|d| {
-                d.flex().flex_row().h(px(30.0)).flex_none().w_full()
+                d.flex().flex_row().h(px(24.0)).flex_none().w_full()
             })));
         }
         let mut body_frame = div()
@@ -363,7 +363,7 @@ impl AppView {
             .flex_row()
             .items_stretch()
             .flex_none()
-            .h(px(26.0))
+            .h(px(22.0))
             .bg(rgb(theme.header_bg))
             .border_b_1()
             .border_color(rgb(theme.border));
@@ -3691,7 +3691,7 @@ impl Render for TabBar {
             .flex_row()
             .items_end()
             .gap_1()
-            .pt_1()
+            .pt_0p5()
             .h_full()
             .flex_1()
             .min_w(px(0.0))
@@ -3747,7 +3747,7 @@ impl Render for TabBar {
             .flex_row()
             .items_end()
             .gap_1()
-            .h(px(30.0))
+            .h(px(24.0))
             .w_full()
             .flex_none()
             .bg(rgb(theme.toolbar_bg));
