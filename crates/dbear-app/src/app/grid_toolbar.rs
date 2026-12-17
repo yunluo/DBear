@@ -305,16 +305,6 @@ impl GridView {
         bar = bar.child(divider());
 
         bar.child(self.grid_tool_button(
-            "grid-filter",
-            "icons/filter.svg",
-            t!("grid.filter").to_string(),
-            theme.text,
-            !key_value && self.state.sql.is_none(),
-            self.state.filter_open,
-            false,
-            cx.listener(|this, _event, _window, cx| this.toggle_filter_panel(cx)),
-        ))
-        .child(self.grid_tool_button(
             "grid-sort",
             "icons/sort.svg",
             t!("grid.sort").to_string(),

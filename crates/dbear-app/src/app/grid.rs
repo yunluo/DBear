@@ -1404,33 +1404,9 @@ impl GridView {
         self.load_page(cx);
     }
 
-    pub(super) fn toggle_filter_panel(&mut self, cx: &mut Context<'_, Self>) {
-        if self.state.filter_open {
-            self.state.filter_open = false;
-            // Keep the draft and its inputs: toggling the panel must not throw away conditions or
-            // values the user has typed but not applied yet. Reopening shows the same state.
-            self.filter_date_picker = None;
-            self.filter_field_dropdown = None;
-            self.filter_field_focus_pending = false;
-        } else {
-            if self.state.sql.is_some() {
-                return;
-            }
-            self.state.filter_open = true;
-            self.filter_date_picker = None;
-            if self.state.filter_draft.is_empty() {
-                self.state.filter_draft = self.state.filters.clone();
-                if self.state.filter_draft.is_empty() {
-                    self.filter_draft_start();
-                }
-            }
-        }
-        cx.notify();
-    }
-
     /// Open the 筛选 panel and add a condition on `column` (the header's context menu). The
-    /// applied filters seed the draft exactly like the toolbar's 筛选 button, then the clicked
-    /// field is appended to the last group so the panel opens ready to take a value.
+    /// applied filters seed the draft, then the clicked field is appended to the last group so the
+    /// panel opens ready to take a value.
     pub(super) fn filter_column(&mut self, column: usize, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some() {
             return;
