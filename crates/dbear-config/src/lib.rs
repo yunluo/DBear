@@ -11,13 +11,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dbear_core::{ConnectionProfile, SavedBackup, SavedQuery, SavedTransfer};
+use dbear_core::{
+    ConnectionProfile, FilterNode, SavedBackup, SavedQuery, SavedTransfer, SortColumn,
+};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 24;
+const SETTINGS_VERSION: u32 = 25;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -390,6 +392,29 @@ impl GridVirtualStructure {
     }
 }
 
+/// The filter/order settings saved as one table's default (DBeaver's Save as default filter): the
+/// structured `WHERE` tree, the raw filter-bar expression and the `ORDER BY` columns, reapplied
+/// every time the table is opened. Stored per connection/database/table in settings, like the
+/// field layout; a default that holds nothing at all is dropped instead of kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSavedFilter {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<FilterNode>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub filter_expression: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort_columns: Vec<SortColumn>,
+}
+
+impl GridSavedFilter {
+    /// Whether the default would change nothing when the table opens.
+    pub fn is_empty(&self) -> bool {
+        self.filters.is_empty()
+            && self.filter_expression.trim().is_empty()
+            && self.sort_columns.is_empty()
+    }
+}
+
 /// One group in the connection tree. Groups nest: a group's `children` may hold both nested groups
 /// and connections (referenced by their `ConnectionProfile::id`). Group names are not required to be
 /// unique, so the numeric `id` is what identifies a group.
@@ -513,6 +538,10 @@ struct SettingsFile {
     /// connection/database/table.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     grid_virtual_structures: BTreeMap<String, GridVirtualStructure>,
+    /// The saved default filter/order settings (保存过滤设置) per table, keyed by
+    /// connection/database/table.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    grid_saved_filters: BTreeMap<String, GridSavedFilter>,
     /// Whether the grid header shows each column's comment under its name.
     #[serde(default)]
     grid_show_comments: bool,
@@ -718,6 +747,9 @@ pub struct AppSettings {
     /// The client-side virtual structures (虚拟唯一键/虚拟外键) per table, keyed by
     /// connection/database/table.
     pub grid_virtual_structures: BTreeMap<String, GridVirtualStructure>,
+    /// The saved default filter/order settings (保存过滤设置) per table, keyed by
+    /// connection/database/table.
+    pub grid_saved_filters: BTreeMap<String, GridSavedFilter>,
     /// Whether the grid header shows each column's comment under its name.
     pub grid_show_comments: bool,
     /// Whether the grid header shows each column's data type between its name and comment.
@@ -780,6 +812,7 @@ impl Default for AppSettings {
             grid_field_layouts: BTreeMap::new(),
             grid_color_rules: BTreeMap::new(),
             grid_virtual_structures: BTreeMap::new(),
+            grid_saved_filters: BTreeMap::new(),
             grid_show_comments: false,
             grid_show_types: false,
             sync_hide_same: true,
@@ -1251,6 +1284,7 @@ impl ConfigStore {
             grid_field_layouts: file.grid_field_layouts,
             grid_color_rules: file.grid_color_rules,
             grid_virtual_structures: file.grid_virtual_structures,
+            grid_saved_filters: file.grid_saved_filters,
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
             sync_hide_same: file.sync_hide_same,
@@ -1304,6 +1338,7 @@ impl ConfigStore {
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
             grid_virtual_structures: settings.grid_virtual_structures.clone(),
+            grid_saved_filters: settings.grid_saved_filters.clone(),
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             sync_hide_same: settings.sync_hide_same,
@@ -2049,6 +2084,55 @@ mod tests {
         assert_eq!(minimal.unique_keys.len(), 1);
         assert!(minimal.unique_keys[0].columns.is_empty());
         assert!(minimal.foreign_keys.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grid_saved_filters_default_empty_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 24 }"#).expect("parse v24");
+        assert!(older.grid_saved_filters.is_empty());
+
+        let root = temp_dir("grid-saved-filters");
+        let store = ConfigStore::with_root(&root);
+        let mut settings = AppSettings::default();
+        store.save_settings(&settings).expect("save empty");
+        let empty_json = fs::read_to_string(store.settings_path()).expect("read empty");
+        assert!(!empty_json.contains("grid_saved_filters"));
+
+        let saved = GridSavedFilter {
+            filters: vec![FilterNode::Condition(dbear_core::FilterCondition {
+                column: "course_id".to_string(),
+                operator: dbear_core::FilterOperator::GreaterThan,
+                value: "100".to_string(),
+                value2: String::new(),
+                conjunction: dbear_core::FilterConjunction::And,
+                enabled: true,
+            })],
+            filter_expression: "title LIKE 'a%'".to_string(),
+            sort_columns: vec![SortColumn {
+                column: "title".to_string(),
+                descending: true,
+            }],
+        };
+        settings
+            .grid_saved_filters
+            .insert("conn\u{1f}db\u{1f}courses".to_string(), saved.clone());
+        store.save_settings(&settings).expect("save with filters");
+        let loaded = store.load_settings().expect("load with filters");
+        assert_eq!(
+            loaded.grid_saved_filters.get("conn\u{1f}db\u{1f}courses"),
+            Some(&saved)
+        );
+        // A default written by hand with only a sort keeps the other two parts empty.
+        let minimal: GridSavedFilter = serde_json::from_str(
+            r#"{ "sort_columns": [{ "column": "id", "descending": false }] }"#,
+        )
+        .expect("parse minimal saved filter");
+        assert!(minimal.filters.is_empty());
+        assert!(minimal.filter_expression.is_empty());
+        assert_eq!(minimal.sort_columns.len(), 1);
+        assert!(!minimal.is_empty());
+        assert!(GridSavedFilter::default().is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }

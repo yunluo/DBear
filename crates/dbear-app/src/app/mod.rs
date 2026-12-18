@@ -8,7 +8,8 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use dbear_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout,
-    GridColorRule, GridVirtualStructure, GroupEntry, LanguageSetting, ThemeSetting,
+    GridColorRule, GridSavedFilter, GridVirtualStructure, GroupEntry, LanguageSetting,
+    ThemeSetting,
 };
 use dbear_core::{
     AccountKind, BackupObjectKind, CatalogKind, CatalogList, CellValue, CollectionDefinition,
@@ -377,6 +378,10 @@ gpui::actions!(
         GridEditValue,
         GridCalcPanel,
         GridRecordView,
+        /// F11: the selected column's funnel menu (DBeaver's filter menu).
+        GridColumnMenu,
+        /// Ctrl+F11: the selected column's 值清单 popup (DBeaver's Filter by value).
+        GridFilterByValue,
         GridPageUp,
         GridPageDown,
         GridSelectPageUp,
@@ -637,6 +642,27 @@ struct CreateTableDialog {
     /// `TableDesignView::id` of the designer that requested the name.
     design_id: u64,
     name: String,
+    error: Option<String>,
+}
+
+/// State of the column menu's 过滤值 prompt (one of its 自定义 rows): the comparison being
+/// completed and the value typed for it.
+struct GridFilterValueDialog {
+    grid_id: u64,
+    column: String,
+    filter: grid_column_menu::ColumnFilter,
+    value: String,
+    input: Entity<TextInput>,
+}
+
+/// State of the 排序/过滤设置 dialog (the column menu's 自定义过滤): the grid it edits, its
+/// `WHERE` and `ORDER BY` fields, and an inline validation error.
+struct GridFilterSettingsDialog {
+    grid_id: u64,
+    where_text: String,
+    order_by: String,
+    where_input: Entity<TextInput>,
+    order_input: Entity<TextInput>,
     error: Option<String>,
 }
 
@@ -1777,6 +1803,11 @@ enum ContextTarget {
         grid_id: u64,
         column: usize,
     },
+    /// A grid column header's funnel menu (left-click → 排序 / 按数值过滤 / 单元格的值 / ...).
+    GridColumnMenu {
+        grid_id: u64,
+        column: usize,
+    },
     /// A node of the bottom resources tree (bookmark / dashboard / folder, by its global id).
     ResourceNode {
         id: u64,
@@ -2287,6 +2318,9 @@ struct GridView {
     /// and recorded each frame, so the 值清单 popup opens directly under the column whose funnel
     /// was clicked (following horizontal panning, frozen columns and the open filter panel).
     value_filter_anchors: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
+    /// The column whose menu was opened last. A reload drops the cell selection, so F11 /
+    /// Ctrl+F11 fall back to this column rather than jumping back to the first one.
+    column_menu_index: Option<usize>,
     /// The grid pane's own window-space bounds, so the popup can be clamped inside it.
     grid_pane_bounds: Rc<RefCell<Bounds<Pixels>>>,
 
@@ -2561,6 +2595,10 @@ enum DialogKind {
     VirtualKeys,
     /// The 虚拟外键 modal.
     VirtualForeignKey,
+    /// The column menu's 过滤值 prompt.
+    GridFilterValue,
+    /// The column menu's 排序/过滤设置 editor.
+    GridFilterSettings,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2628,12 +2666,21 @@ enum GridNav {
     /// A header-column sort toggle: the full new rule set — an appended key, a flipped
     /// direction, or one rule fewer.
     HeaderSort(Vec<SortRule>),
-    /// The full filter tree the header funnel's 值清单 popup installs once pending edits are
+    /// The full filter tree the 值清单 popup or the column menu installs once pending edits are
     /// discarded.
     ValueFilter(Vec<FilterNode>),
     /// The raw SQL `WHERE` expression from the top filter bar, applied once pending edits are
     /// discarded.
     FilterExpression(String),
+    /// The 排序/过滤设置 dialog's fields: the filter bar expression and the whole `ORDER BY`,
+    /// applied once pending edits are discarded.
+    CustomFilter {
+        expression: String,
+        rules: Vec<SortRule>,
+    },
+    /// 移除所有过滤/排序: every filter and the whole ordering, dropped once pending edits are
+    /// discarded.
+    ClearFilters,
     Refresh,
     /// The page size to apply once the user confirms discarding pending edits.
     PageSize(u64),
@@ -2961,6 +3008,9 @@ pub struct AppView {
     /// The 虚拟唯一键 / 虚拟外键 modals.
     virtual_key_dialog: Option<VirtualKeysDialog>,
     virtual_fk_dialog: Option<VirtualForeignKeyDialog>,
+    /// The column menu's 过滤值 prompt / 排序/过滤设置 editor, open while editing one grid.
+    grid_filter_value_dialog: Option<GridFilterValueDialog>,
+    grid_filter_settings_dialog: Option<GridFilterSettingsDialog>,
     /// Generation counter for SQL 优化 scans and executions.
     next_optimize_token: u64,
     /// The save-query dialog's connection and database pickers.
@@ -3153,6 +3203,9 @@ pub struct AppView {
     /// The client-side virtual structures (虚拟唯一键/虚拟外键) per table, keyed by
     /// connection/database/table.
     grid_virtual_structures: BTreeMap<String, GridVirtualStructure>,
+    /// The saved default filter/order settings (保存过滤设置) per table, keyed by
+    /// connection/database/table; a table opens with them applied.
+    grid_saved_filters: BTreeMap<String, GridSavedFilter>,
     /// The user's keymap overrides (command id -> keystrokes), edited on the Options window's
     /// 快捷键 page; see [`keymap`].
     shortcuts: BTreeMap<String, Vec<String>>,
@@ -3623,6 +3676,7 @@ mod grid;
 mod grid_calc;
 mod grid_cell;
 mod grid_colors;
+mod grid_column_menu;
 mod grid_commit;
 mod grid_document;
 mod grid_fields;
@@ -4158,6 +4212,8 @@ impl AppView {
             next_references_token: 0,
             virtual_key_dialog: None,
             virtual_fk_dialog: None,
+            grid_filter_value_dialog: None,
+            grid_filter_settings_dialog: None,
             next_optimize_token: 0,
             save_connection_combo: None,
             save_database_combo: None,
@@ -4266,6 +4322,7 @@ impl AppView {
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
             grid_virtual_structures: settings.grid_virtual_structures.clone(),
+            grid_saved_filters: settings.grid_saved_filters.clone(),
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
             restore_session: settings.restore_session,
@@ -5223,6 +5280,7 @@ impl AppView {
             grid_field_layouts: self.grid_field_layouts.clone(),
             grid_color_rules: self.grid_color_rules.clone(),
             grid_virtual_structures: self.grid_virtual_structures.clone(),
+            grid_saved_filters: self.grid_saved_filters.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
             sync_hide_same: self.sync.hide_same,

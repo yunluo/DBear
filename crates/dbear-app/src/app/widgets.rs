@@ -2,17 +2,18 @@ use super::query::GenSqlKind;
 use super::*;
 use gpui::{ElementId, Focusable as _};
 use gpui_kit::base::SelectableText;
+use gpui_kit::component::Icon;
 
 /// The ordered rows of a context menu before they are handed to the kit's `PopupMenu`. Keeping a
 /// `child`/builder shape lets the target match below read like the old hand-drawn `div` chain.
-struct MenuItemList(Vec<PopupMenuItem>);
+pub(super) struct MenuItemList(Vec<PopupMenuItem>);
 
 impl MenuItemList {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(Vec::new())
     }
 
-    fn child(mut self, item: PopupMenuItem) -> Self {
+    pub(super) fn child(mut self, item: PopupMenuItem) -> Self {
         self.0.push(item);
         self
     }
@@ -1851,6 +1852,10 @@ impl AppView {
                         ));
                 }
             }
+            ContextTarget::GridColumnMenu { grid_id, column } => {
+                // DBeaver's column menu (the header funnel): built from a snapshot of the column.
+                items = self.grid_column_menu_items(*grid_id, *column, cx);
+            }
             ContextTarget::GridHeader { grid_id, column } => {
                 let grid_id = *grid_id;
                 let column = *column;
@@ -2243,6 +2248,19 @@ impl AppView {
             return;
         }
         let items = self.context_menu_items(&menu.target, menu.position, window, cx);
+        // A grid's menu hands the keyboard back to the grid when it closes: the kit returns the
+        // focus to the menu's action context (unless the picked row already moved it elsewhere,
+        // e.g. into a dialog), so the arrow keys and F11 work right after a row was picked.
+        let grid_focus = match &menu.target {
+            ContextTarget::Grid { grid_id, .. }
+            | ContextTarget::GridHeader { grid_id, .. }
+            | ContextTarget::GridColumnMenu { grid_id, .. } => self
+                .grids
+                .iter()
+                .find(|grid| grid.read(cx).state.id == *grid_id)
+                .map(|grid| grid.read(cx).focus.clone()),
+            _ => None,
+        };
         let view = PopupMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu
                 .min_w(px(170.0))
@@ -2252,7 +2270,10 @@ impl AppView {
             for item in items {
                 menu = menu.item(item);
             }
-            menu
+            match grid_focus {
+                Some(handle) => menu.action_context(handle),
+                None => menu,
+            }
         });
         view.focus_handle(cx).focus(window, cx);
         let subscription = cx.subscribe(&view, |this, _, _: &DismissEvent, cx| {
@@ -2498,6 +2519,31 @@ impl AppView {
         label: String,
     ) -> PopupMenuItem {
         PopupMenuItem::new(label).disabled(true)
+    }
+
+    /// [`AppView::context_item`] with an icon in front of the label (the column menu's icon rows).
+    pub(super) fn context_item_icon(
+        &self,
+        _id: impl Into<ElementId>,
+        label: String,
+        icon: &'static str,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> PopupMenuItem {
+        PopupMenuItem::new(label)
+            .icon(Icon::default().path(icon))
+            .on_click(on_click)
+    }
+
+    /// [`AppView::context_item_icon`] for an action that does not apply right now.
+    pub(super) fn context_item_icon_disabled(
+        &self,
+        _id: impl Into<ElementId>,
+        label: String,
+        icon: &'static str,
+    ) -> PopupMenuItem {
+        PopupMenuItem::new(label)
+            .icon(Icon::default().path(icon))
+            .disabled(true)
     }
 
     /// The 转储 SQL 文件 submenu: the dump modes, each starting a `.sql` dump of the database,

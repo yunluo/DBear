@@ -22,19 +22,19 @@ use super::{
     CopyBackupFile, CopyQueryFile, DESIGNER_CONTEXT, DeleteTransferConfig, DesignerCopy,
     DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow, DesignerMoveDown,
     DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines, ExplainQuery, GRID_CONTEXT,
-    GridCalcPanel, GridDuplicateRow, GridEditValue, GridFirstCell, GridInsertRow, GridLastCell,
-    GridNextCell, GridPageDown, GridPageUp, GridPrevCell, GridRecordView, GridRefresh, GridRowEnd,
-    GridRowStart, GridSelectPageDown, GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab,
-    NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
-    ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp,
-    OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
-    QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage,
-    RenameBackupFile, RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign,
-    SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
-    SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment,
-    TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown,
-    TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch,
-    WORKSPACE_CONTEXT,
+    GridCalcPanel, GridColumnMenu, GridDuplicateRow, GridEditValue, GridFilterByValue,
+    GridFirstCell, GridInsertRow, GridLastCell, GridNextCell, GridPageDown, GridPageUp,
+    GridPrevCell, GridRecordView, GridRefresh, GridRowEnd, GridRowStart, GridSelectPageDown,
+    GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
+    ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown,
+    ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenTransferConfig,
+    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
+    QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
+    RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign, SaveQuery, SaveRowForm,
+    SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllTransfers, SwapLineUp,
+    TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment, TreeCollapse, TreeDown, TreeEnd,
+    TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename,
+    TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -358,6 +358,19 @@ pub(super) const COMMANDS: &[Command] = &[
         "keymap.grid.record_view",
         &["ctrl-alt-f7"],
         GridRecordView
+    ),
+    // DBeaver's F11 / Ctrl+F11: the selected column's filter menu and its Filter by value popup.
+    grid_command!(
+        "grid.column_menu",
+        "keymap.grid.column_menu",
+        &["f11"],
+        GridColumnMenu
+    ),
+    grid_command!(
+        "grid.filter_by_value",
+        "keymap.grid.filter_by_value",
+        &["ctrl-f11"],
+        GridFilterByValue
     ),
     grid_command!("grid.refresh", "keymap.grid.refresh", &["f5"], GridRefresh),
     grid_command!(

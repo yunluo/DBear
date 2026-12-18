@@ -1,10 +1,10 @@
-//! The grid's 值清单 filter popup, opened from a header column's funnel button (DBeaver's column
-//! filter menu → distinct values). It lists the distinct values the grid currently holds for the
-//! column — plus whatever values an existing `IN` filter on the same column already keeps, so the
-//! user can un-check them — with a search box over the list. 确定 translates the checked values
-//! into a server-side `column IN (...)` condition (the engine quotes them, exactly like the filter
-//! builder's IN row); 清除过滤 drops that column's list conditions. The popup is transient chrome
-//! like the 字段筛选 panel: the grid keeps no popup state across a close.
+//! The grid's 值清单 filter popup (DBeaver's Filter by value): opened from its column menu row or
+//! Ctrl+F11, it lists the distinct values the grid currently holds for the column — plus whatever
+//! values an existing `IN` filter on the same column already keeps, so the user can un-check them —
+//! with a search box over the list. 确定 translates the checked values into a server-side
+//! `column IN (...)` condition (the engine quotes them, exactly like the filter builder's IN row);
+//! 清除过滤 drops that column's list conditions. The popup is transient chrome like the 字段筛选
+//! panel: the grid keeps no popup state across a close.
 
 use super::*;
 
@@ -43,8 +43,8 @@ pub(super) fn make_value_filter_search_input(
 }
 
 impl GridView {
-    /// Whether the column carries a list condition (`IN`/`NOT IN`), which colours its header
-    /// funnel and seeds the popup's checked state.
+    /// Whether the column carries a list condition (`IN`/`NOT IN`), which seeds the popup's
+    /// checked state.
     pub(super) fn column_in_list_values(&self, column: &str) -> Option<Vec<String>> {
         fn walk(nodes: &[FilterNode], column: &str, out: &mut Vec<String>) {
             for node in nodes {
@@ -73,14 +73,9 @@ impl GridView {
         }
     }
 
-    /// Whether the column carries any list condition at all (the funnel's active colour).
-    pub(super) fn column_has_list_filter(&self, column: &str) -> bool {
-        self.column_in_list_values(column).is_some()
-    }
-
-    /// Open the popup on a column (or close it when the same column's funnel is clicked again).
-    /// The list is rebuilt from the grid's current rows plus the column's existing filter values,
-    /// and the checked draft starts from that filter (so it can be edited, not just re-applied).
+    /// Open the popup on a column (or close it when the same column's popup is open already). The
+    /// list is rebuilt from the grid's current rows plus the column's existing filter values, and
+    /// the checked draft starts from that filter (so it can be edited, not just re-applied).
     pub(super) fn toggle_value_filter(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         if self.value_filter_open && self.value_filter_column_index == Some(index) {
             self.close_value_filter(cx);
@@ -215,13 +210,7 @@ impl GridView {
         if nodes == self.state.filters {
             return;
         }
-        if self.guard_pending(GridNav::ValueFilter(nodes.clone()), cx) {
-            return;
-        }
-        self.state.filters = nodes;
-        self.state.page_index = 0;
-        self.sync_page_input(cx);
-        self.load_page(cx);
+        self.apply_filter_nodes(nodes, cx);
     }
 
     /// The value-list popup itself: an anchored, non-modal panel under the header row.
@@ -501,20 +490,32 @@ impl GridView {
 /// The column's filter tree without its list conditions (`IN`/`NOT IN`); groups that end up empty
 /// disappear, so a tree that held nothing else collapses to `[]`.
 pub(super) fn remove_column_list_conditions(nodes: &[FilterNode], column: &str) -> Vec<FilterNode> {
+    remove_column_conditions(nodes, column, &|condition| {
+        matches!(
+            condition.operator,
+            FilterOperator::InList | FilterOperator::NotInList
+        )
+    })
+}
+
+/// The filter tree without the conditions on `column` that `matching` selects; groups left empty
+/// disappear. The column menu removes every condition of its column this way, the 值清单 popup
+/// only the list ones.
+pub(super) fn remove_column_conditions(
+    nodes: &[FilterNode],
+    column: &str,
+    matching: &impl Fn(&FilterCondition) -> bool,
+) -> Vec<FilterNode> {
     let mut out = Vec::new();
     for node in nodes {
         match node {
             FilterNode::Condition(condition)
-                if condition.column == column
-                    && matches!(
-                        condition.operator,
-                        FilterOperator::InList | FilterOperator::NotInList
-                    ) => {}
+                if condition.column == column && matching(condition) => {}
             FilterNode::Condition(_) | FilterNode::Expression(_) => out.push(node.clone()),
             FilterNode::Group(group) => {
-                let children = remove_column_list_conditions(&group.children, column);
+                let children = remove_column_conditions(&group.children, column, matching);
                 if children.is_empty() {
-                    // A group whose list conditions were its only content drops out entirely.
+                    // A group whose removed conditions were its only content drops out entirely.
                 } else {
                     let mut kept = group.clone();
                     kept.children = children;

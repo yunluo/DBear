@@ -415,14 +415,14 @@ impl CellValue {
 }
 
 /// One column of an `ORDER BY` clause. `descending` selects `DESC` vs `ASC`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SortColumn {
     pub column: String,
     pub descending: bool,
 }
 
 /// A comparison operator available in the filter builder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterOperator {
     Equal,
     NotEqual,
@@ -515,7 +515,7 @@ impl FilterOperator {
 }
 
 /// How a filter condition joins to the condition before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FilterConjunction {
     #[default]
     And,
@@ -540,7 +540,7 @@ impl FilterConjunction {
 
 /// One row of the filter builder: a column, a comparison and up to two values. Engine-agnostic;
 /// each driver translates it into its own `WHERE` syntax.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterCondition {
     pub column: String,
     pub operator: FilterOperator,
@@ -582,7 +582,7 @@ impl Default for FilterCondition {
 /// A raw SQL `WHERE` expression typed into the result filter bar (DBeaver's "Enter a SQL
 /// expression to filter results"). Unlike [`FilterCondition`] it is engine-specific text: each
 /// driver embeds the expression verbatim, parenthesized, with no bound parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterExpression {
     pub expression: String,
     pub conjunction: FilterConjunction,
@@ -610,7 +610,7 @@ impl FilterExpression {
 /// expression typed into the result filter bar. Siblings are combined by each node's own
 /// conjunction (so a group may mix `AND` and `OR`), and a group renders as `( ... )` in the
 /// `WHERE` clause.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterNode {
     Condition(FilterCondition),
     Group(FilterGroup),
@@ -687,7 +687,7 @@ pub fn filter_is_effective(filter: &[FilterNode]) -> bool {
 
 /// A parenthesized set of filter nodes. `conjunction` joins the group to its previous sibling;
 /// the children are joined with each child's own conjunction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterGroup {
     pub conjunction: FilterConjunction,
     pub enabled: bool,

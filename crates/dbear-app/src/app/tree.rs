@@ -2591,6 +2591,27 @@ impl AppView {
         let status_database = database.clone();
         let status_table = table.clone();
 
+        // 保存过滤设置: a table opens with its saved default filter and ordering, the way DBeaver
+        // reapplies a saved data filter. A caller that brings its own filters (reference
+        // navigation) replaces them instead of being narrowed by the default.
+        let (saved_filters, saved_expression, saved_sort): (
+            Vec<FilterNode>,
+            String,
+            Vec<dbear_core::SortColumn>,
+        ) = filters
+            .is_empty()
+            .then(|| {
+                self.grid_saved_filters
+                    .get(&field_layout_key(&connection_id, &database, &table))
+                    .cloned()
+            })
+            .flatten()
+            .map_or_else(Default::default, |saved| {
+                (saved.filters, saved.filter_expression, saved.sort_columns)
+            });
+        let has_saved_filter =
+            !saved_filters.is_empty() || !saved_expression.is_empty() || !saved_sort.is_empty();
+
         let state = GridState {
             id,
             connection,
@@ -2635,9 +2656,20 @@ impl AppView {
             show_toolbar: true,
             show_footer: true,
             editable: !key_read_only,
-            sort_rules: Vec::new(),
-            filters,
-            filter_expression: String::new(),
+            sort_rules: saved_sort
+                .into_iter()
+                .map(|sort| SortRule {
+                    column: sort.column,
+                    descending: sort.descending,
+                    enabled: true,
+                })
+                .collect(),
+            filters: if has_saved_filter {
+                saved_filters
+            } else {
+                filters
+            },
+            filter_expression: saved_expression,
             elapsed: None,
         };
         let app = cx.weak_entity();
@@ -2645,6 +2677,8 @@ impl AppView {
         let theme = self.theme;
         let clipboard = self.grid_clipboard.clone();
         let entity = cx.new(|cx| GridView::new(state, app, runtime, theme, clipboard, cx));
+        // A saved default expression is already applied; show it in the filter bar's field too.
+        entity.update(cx, |grid, cx| grid.sync_filter_expression_input(cx));
         self.grids.push(entity.clone());
         // Switch to the new grid through the same path a tab click takes: it clears the other
         // active tab targets (a designer or query left active would keep the content pane while

@@ -1058,10 +1058,54 @@ impl GridView {
                 }
             }
         }
+        self.apply_sort_rules(rules, cx);
+    }
+
+    /// Install a new `ORDER BY` (the header's sort badge or the column menu) and reload the first
+    /// page, behind the unsaved-changes confirmation.
+    pub(super) fn apply_sort_rules(&mut self, rules: Vec<SortRule>, cx: &mut Context<'_, Self>) {
+        if rules == self.state.sort_rules {
+            return;
+        }
         if self.guard_pending(GridNav::HeaderSort(rules.clone()), cx) {
             return;
         }
+        self.apply_sort_rules_now(rules, cx);
+    }
+
+    pub(super) fn apply_sort_rules_now(
+        &mut self,
+        rules: Vec<SortRule>,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.state.sort_rules = rules;
+        self.state.page_index = 0;
+        self.sync_page_input(cx);
+        self.load_page(cx);
+    }
+
+    /// Install a new filter tree (the 值清单 popup or the column menu) and reload the first page,
+    /// behind the unsaved-changes confirmation.
+    pub(super) fn apply_filter_nodes(
+        &mut self,
+        nodes: Vec<FilterNode>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if nodes == self.state.filters {
+            return;
+        }
+        if self.guard_pending(GridNav::ValueFilter(nodes.clone()), cx) {
+            return;
+        }
+        self.apply_filter_nodes_now(nodes, cx);
+    }
+
+    pub(super) fn apply_filter_nodes_now(
+        &mut self,
+        nodes: Vec<FilterNode>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.state.filters = nodes;
         self.state.page_index = 0;
         self.sync_page_input(cx);
         self.load_page(cx);
@@ -1116,8 +1160,9 @@ impl GridView {
     }
 
     /// Push the applied expression into the top filter bar's field without echoing it back as an
-    /// edit.
-    fn sync_filter_expression_input(&mut self, cx: &mut Context<'_, Self>) {
+    /// edit. `pub(super)` because a table that opens with its saved default filter (tree.rs) syncs
+    /// the field the same way.
+    pub(super) fn sync_filter_expression_input(&mut self, cx: &mut Context<'_, Self>) {
         let text = self.state.filter_expression.clone();
         self.filter_expression_text = text.clone();
         self.filter_expression_input
@@ -1475,22 +1520,16 @@ impl GridView {
                 self.sync_page_input(cx);
                 self.load_page(cx);
             }
-            GridNav::HeaderSort(rules) => {
-                self.state.sort_rules = rules;
-                self.state.page_index = 0;
-                self.sync_page_input(cx);
-                self.load_page(cx);
-            }
-            GridNav::ValueFilter(nodes) => {
-                self.state.filters = nodes;
-                self.state.page_index = 0;
-                self.sync_page_input(cx);
-                self.load_page(cx);
-            }
+            GridNav::HeaderSort(rules) => self.apply_sort_rules_now(rules, cx),
+            GridNav::ValueFilter(nodes) => self.apply_filter_nodes_now(nodes, cx),
             GridNav::SetFilters(filters) => self.apply_reference_filter_now(filters, cx),
             GridNav::FilterExpression(expression) => {
                 self.apply_filter_expression_now(expression, cx)
             }
+            GridNav::CustomFilter { expression, rules } => {
+                self.apply_filter_settings_now(expression, rules, cx)
+            }
+            GridNav::ClearFilters => self.clear_all_filters_and_sorts_now(cx),
             GridNav::Refresh => self.refresh_now(cx),
             GridNav::PageSize(size) => self.page_size_apply_now(size, cx),
         }

@@ -914,9 +914,9 @@ pub enum RunScope {
 /// (`None` means there was no pending edit for that cell).
 pub type EditAction = Vec<((usize, usize), Option<Option<String>>)>;
 
-/// One row of the sort criteria panel: which column, which direction, and whether it is
-/// currently part of the query's `ORDER BY`.
-#[derive(Clone, PartialEq, Eq)]
+/// One key of a grid's `ORDER BY`: which column, which direction, and whether it is currently
+/// part of the ordering.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortRule {
     pub column: String,
     pub descending: bool,
@@ -1504,7 +1504,12 @@ fn filter_display_clause(filter: &[FilterNode], dialect: DriverDialect) -> Strin
     }
 }
 
-fn filter_display_fragment(filter: &[FilterNode], dialect: DriverDialect) -> Option<String> {
+/// The filter as one SQL `WHERE` body in `dialect`'s own spelling, values inlined; `None` when
+/// nothing effective remains. The status line and the 排序/过滤设置 dialog both show it.
+pub(crate) fn filter_display_fragment(
+    filter: &[FilterNode],
+    dialect: DriverDialect,
+) -> Option<String> {
     let mut clauses: Vec<String> = Vec::new();
     for node in filter {
         let piece = match node {

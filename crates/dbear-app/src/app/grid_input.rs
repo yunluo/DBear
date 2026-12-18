@@ -137,6 +137,7 @@ impl GridView {
                 .as_ref()
                 .map(CellSelection::active_cursor);
             if selected_after != selected_before {
+                self.column_menu_index = None;
                 self.cell_click_serial = self.cell_click_serial.wrapping_add(1);
                 self.cell_click_cell = Some((row, col));
             }
@@ -1634,6 +1635,8 @@ impl GridView {
         anchor: Option<(usize, usize)>,
         cx: &mut Context<'_, Self>,
     ) {
+        // An explicit selection supersedes the column whose menu was opened last (F11).
+        self.column_menu_index = None;
         self.state.selection = Some(CellSelection::single(
             anchor.unwrap_or((row, col)),
             (row, col),

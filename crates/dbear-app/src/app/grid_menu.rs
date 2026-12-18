@@ -49,6 +49,7 @@ impl GridView {
         }
         let rows = self.display_row_count();
         if rows > 0 && column < self.state.visible_columns {
+            self.column_menu_index = None;
             self.state.selection = Some(CellSelection::single((rows - 1, column), (0, column)));
         }
         self.selecting_cells = false;

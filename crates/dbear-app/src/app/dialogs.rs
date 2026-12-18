@@ -34,6 +34,29 @@ pub(super) fn take_dialog_focus(done: &mut bool) -> bool {
     }
 }
 
+/// Read a dialog body off `AppView`. `Root` re-runs a dialog's builder every frame, so the body is
+/// read through the entity on each frame, never captured when the dialog opens.
+fn app_body(
+    app: &Entity<AppView>,
+    cx: &mut App,
+    body: impl FnOnce(&mut AppView, &mut Context<'_, AppView>) -> AnyElement,
+) -> AnyElement {
+    app.update(cx, body)
+}
+
+/// Give a dialog's first field the focus on its first frame (see [`take_dialog_focus`]).
+fn focus_dialog_field(
+    app: &Entity<AppView>,
+    input: Option<Entity<TextInput>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let first_frame = app.update(cx, |app, _cx| take_dialog_focus(&mut app.dialog_focus_done));
+    if first_frame && let Some(input) = input {
+        input.update(cx, |input, cx| input.focus_state(window, cx));
+    }
+}
+
 impl AppView {
     /// Reconciles AppView dialog state with the `Root`-owned dialog stack. Called every render.
     pub(super) fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -62,6 +85,10 @@ impl AppView {
                 Some(DialogKind::VirtualKeys)
             } else if self.virtual_fk_dialog.is_some() {
                 Some(DialogKind::VirtualForeignKey)
+            } else if self.grid_filter_value_dialog.is_some() {
+                Some(DialogKind::GridFilterValue)
+            } else if self.grid_filter_settings_dialog.is_some() {
+                Some(DialogKind::GridFilterSettings)
             } else if self.schema_dialog.is_some() {
                 Some(DialogKind::Schema)
             } else if self.create_table_dialog.is_some() {
@@ -112,6 +139,10 @@ impl AppView {
             Some(DialogKind::References) => self.open_references_dialog(window, cx),
             Some(DialogKind::VirtualKeys) => self.open_virtual_keys_dialog(window, cx),
             Some(DialogKind::VirtualForeignKey) => self.open_virtual_fk_dialog(window, cx),
+            Some(DialogKind::GridFilterValue) => self.open_grid_filter_value_modal(window, cx),
+            Some(DialogKind::GridFilterSettings) => {
+                self.open_grid_filter_settings_modal(window, cx)
+            }
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),
@@ -2109,6 +2140,54 @@ impl AppView {
             ))
     }
 
+    fn grid_filter_value_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .w_full()
+            .gap_2()
+            .h(px(46.0))
+            .child(self.dialog_button(
+                "grid-filter-value-cancel",
+                t!("form.cancel").to_string(),
+                false,
+                cx.listener(|this, _event, _window, cx| this.cancel_grid_filter_value(cx)),
+            ))
+            .child(self.dialog_button(
+                "grid-filter-value-ok",
+                t!("form.ok").to_string(),
+                true,
+                cx.listener(|this, _event, _window, cx| this.submit_grid_filter_value(cx)),
+            ))
+    }
+
+    fn grid_filter_settings_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .w_full()
+            .gap_2()
+            .h(px(46.0))
+            .child(self.dialog_button(
+                "grid-filter-settings-cancel",
+                t!("form.cancel").to_string(),
+                false,
+                cx.listener(|this, _event, _window, cx| this.cancel_grid_filter_settings(cx)),
+            ))
+            .child(self.dialog_button(
+                "grid-filter-settings-ok",
+                t!("form.ok").to_string(),
+                true,
+                cx.listener(|this, _event, _window, cx| {
+                    this.submit_grid_filter_settings(cx);
+                }),
+            ))
+    }
+
     pub(super) fn cancel_create_table(&mut self, cx: &mut Context<'_, Self>) {
         self.create_table_dialog = None;
         self.create_table_input = None;
@@ -2141,6 +2220,115 @@ impl AppView {
             design.update(cx, |design, cx| design.save_new(name, cx));
         }
         cx.notify();
+    }
+
+    /// The column menu's 过滤值 prompt (a 自定义 row): one field, pre-filled with the cell's value.
+    fn open_grid_filter_value_modal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (title, footer) = app.update(cx, |app, cx| {
+                (
+                    t!("grid.column_menu.value_title").to_string(),
+                    app.grid_filter_value_footer(cx).into_any_element(),
+                )
+            });
+            let on_close = app.downgrade();
+            let ok_app = app.downgrade();
+            let cancel_app = app.downgrade();
+            let content_app = app.clone();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .w(px(420.0))
+                .centered()
+                .content(move |content, window, cx| {
+                    let body = app_body(&content_app, cx, |app, cx| {
+                        app.grid_filter_value_body(cx).into_any_element()
+                    });
+                    let input = content_app
+                        .read(cx)
+                        .grid_filter_value_dialog
+                        .as_ref()
+                        .map(|dialog| dialog.input.clone());
+                    focus_dialog_field(&content_app, input, window, cx);
+                    content.child(body)
+                })
+                .footer(footer)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.ok").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = ok_app.update(cx, |app, cx| app.submit_grid_filter_value(cx));
+                            false
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ =
+                                cancel_app.update(cx, |app, cx| app.cancel_grid_filter_value(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_grid_filter_value(cx));
+                })
+        });
+    }
+
+    /// The column menu's 排序/过滤设置 editor (DBeaver's Customize filters): the `WHERE` text area
+    /// and the ordering field.
+    fn open_grid_filter_settings_modal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (title, footer) = app.update(cx, |app, cx| {
+                (
+                    t!("grid.column_menu.settings_title").to_string(),
+                    app.grid_filter_settings_footer(cx).into_any_element(),
+                )
+            });
+            let on_close = app.downgrade();
+            let ok_app = app.downgrade();
+            let cancel_app = app.downgrade();
+            let content_app = app.clone();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .w(px(520.0))
+                .centered()
+                .content(move |content, window, cx| {
+                    let body = app_body(&content_app, cx, |app, cx| {
+                        app.grid_filter_settings_body(cx).into_any_element()
+                    });
+                    let input = content_app
+                        .read(cx)
+                        .grid_filter_settings_dialog
+                        .as_ref()
+                        .map(|dialog| dialog.where_input.clone());
+                    focus_dialog_field(&content_app, input, window, cx);
+                    content.child(body)
+                })
+                .footer(footer)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.ok").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            // The dialog closes through AppView's state: a bad ordering keeps it open.
+                            let _ =
+                                ok_app.update(cx, |app, cx| app.submit_grid_filter_settings(cx));
+                            false
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = cancel_app
+                                .update(cx, |app, cx| app.cancel_grid_filter_settings(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_grid_filter_settings(cx));
+                })
+        });
     }
 
     /// Start the in-place "rename table" editor for one row, pre-filled with its current name and

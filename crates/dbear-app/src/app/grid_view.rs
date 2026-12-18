@@ -158,6 +158,7 @@ impl GridView {
             value_filter_search_input,
             value_filter_focus_pending: false,
             value_filter_anchors: Rc::new(RefCell::new(BTreeMap::new())),
+            column_menu_index: None,
             grid_pane_bounds: Rc::new(RefCell::new(Bounds::default())),
             show_sql_open: false,
             show_sql_text: String::new(),
@@ -511,17 +512,18 @@ impl Render for GridView {
                 )
                 .when(!key_page, |head| head.child(slot))
                 .when(!key_page, |head| {
-                    // The header funnel (DBeaver's column filter): opens the 值清单 popup with the
-                    // column's distinct values. Revealed together with the sort badge; coloured
-                    // while the column carries a list filter. Structurally identical to the sort
-                    // badge (id on the clickable div, revealed on hover).
-                    let has_list_filter = self.column_has_list_filter(&column.name);
-                    let funnel_color = if has_list_filter {
+                    // The header funnel (DBeaver's column filter icon, always in the header): a
+                    // click opens the column menu (排序 / 按数值过滤 / 单元格的值 / ...). Coloured
+                    // while the column carries a filter of its own, and absent where filters do
+                    // not apply (a query result, a key's detail grid). It keeps its slot in the
+                    // hidden state too, like the sort badge, so the name never shifts.
+                    let has_filter = self.column_has_filter(&column.name);
+                    let funnel_color = if has_filter {
                         theme.primary
                     } else {
                         theme.text_muted
                     };
-                    let show_funnel = self.state.sql.is_none() && (revealed || has_list_filter);
+                    let show_funnel = self.state.sql.is_none() && self.state.key_status.is_none();
                     let mut funnel = div()
                         .id(SharedString::from(format!(
                             "grid-value-filter-{}-{}",
@@ -539,9 +541,10 @@ impl Render for GridView {
                             .cursor_pointer()
                             .rounded_sm()
                             .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                            .tooltip(ui::text_tooltip(t!("grid.column_menu.hint").to_string()))
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.toggle_value_filter(index, cx);
+                                this.open_column_menu(index, event.position(), window, cx);
                             }))
                             .child(
                                 svg()
@@ -550,7 +553,7 @@ impl Render for GridView {
                                     .h(px(11.0))
                                     .flex_none()
                                     .text_color(rgb(funnel_color))
-                                    .opacity(if has_list_filter { 1.0 } else { 0.5 }),
+                                    .opacity(if has_filter { 1.0 } else { 0.55 }),
                             );
                     }
                     head.child(funnel)
@@ -1569,6 +1572,12 @@ impl Render for GridView {
                 }))
                 .on_action(cx.listener(|this, _: &GridRecordView, window, cx| {
                     this.toggle_record_view(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GridColumnMenu, window, cx| {
+                    this.open_column_menu_for_selection(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GridFilterByValue, _window, cx| {
+                    this.open_value_filter_for_selection(cx)
                 }))
                 .on_action(cx.listener(|this, _: &GridPageUp, _window, cx| {
                     this.grid_jump(super::grid_input::GridJump::PageUp, false, cx)
