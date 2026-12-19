@@ -2905,9 +2905,9 @@ pub struct AppView {
     dashboard_sql_draft: String,
     /// The 管理/系统信息 catalog page open in the main area (PostgreSQL connections), if any.
     catalog_page: Option<catalog::CatalogPageState>,
-    /// Tree folder rows the user collapsed (数据库/模式/管理/系统信息). Folders start expanded;
-    /// in-memory only, like the resource pane's roots.
-    tree_folder_collapsed: BTreeSet<String>,
+    /// Tree folder rows the user expanded (数据库/模式/管理/系统信息). Folders start collapsed;
+    /// the set is persisted in settings so the next launch restores what was open.
+    tree_folders_open: BTreeSet<String>,
     /// Open Oracle catalog folders (DBeaver-style schema/connection folders). They start collapsed
     /// and load their read-only rows lazily on the first open.
     oracle_tree_open: BTreeSet<String>,
@@ -4138,7 +4138,7 @@ impl AppView {
             dashboard_name_draft: String::new(),
             dashboard_sql_draft: String::new(),
             catalog_page: None,
-            tree_folder_collapsed: BTreeSet::new(),
+            tree_folders_open: settings.tree_folders_open.iter().cloned().collect(),
             oracle_tree_open: BTreeSet::new(),
             oracle_tree_catalogs: BTreeMap::new(),
             saved_query_selected: None,
@@ -5293,6 +5293,7 @@ impl AppView {
             editor_ctrl_wheel_zoom: self.editor_ctrl_wheel_zoom,
             expanded_connections,
             expanded_databases,
+            tree_folders_open: self.tree_folders_open.iter().cloned().collect(),
             groups: self.tree_layout.clone(),
             connection_colors: self.connection_colors.clone(),
             database_remarks: self.database_remarks.clone(),

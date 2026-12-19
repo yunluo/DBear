@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 25;
+const SETTINGS_VERSION: u32 = 26;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -506,6 +506,10 @@ struct SettingsFile {
     /// Expanded database names per connection-profile id, for restoring the tree.
     #[serde(default)]
     expanded_databases: BTreeMap<String, Vec<String>>,
+    /// The connection tree's folder rows (数据库/模式/管理/系统信息) the user expanded, by folder
+    /// id. Folders start collapsed; this remembers the opened ones for the next launch.
+    #[serde(default)]
+    tree_folders_open: Vec<String>,
     /// The connection tree's layout: nested groups (and the connections they hold), in display
     /// order. Connections are stored by profile id so the layout survives reordering the profiles.
     #[serde(default)]
@@ -722,6 +726,8 @@ pub struct AppSettings {
     pub expanded_connections: Vec<String>,
     /// Expanded database names per connection-profile id.
     pub expanded_databases: BTreeMap<String, Vec<String>>,
+    /// The tree's folder rows the user expanded (数据库/模式/管理/系统信息), by folder id.
+    pub tree_folders_open: Vec<String>,
     /// The connection tree's layout (nested groups and their connections).
     pub groups: Vec<GroupEntry>,
     /// The per-connection environment colour, keyed by connection-profile id. The value is a
@@ -799,6 +805,7 @@ impl Default for AppSettings {
             editor_ctrl_wheel_zoom: true,
             expanded_connections: Vec::new(),
             expanded_databases: BTreeMap::new(),
+            tree_folders_open: Vec::new(),
             groups: Vec::new(),
             connection_colors: BTreeMap::new(),
             database_remarks: BTreeMap::new(),
@@ -1270,6 +1277,7 @@ impl ConfigStore {
             editor_ctrl_wheel_zoom: file.editor_ctrl_wheel_zoom,
             expanded_connections: file.expanded_connections,
             expanded_databases: file.expanded_databases,
+            tree_folders_open: file.tree_folders_open,
             groups: file.groups,
             connection_colors: file.connection_colors,
             database_remarks: file.database_remarks,
@@ -1323,6 +1331,7 @@ impl ConfigStore {
             editor_ctrl_wheel_zoom: settings.editor_ctrl_wheel_zoom,
             expanded_connections: settings.expanded_connections.clone(),
             expanded_databases: settings.expanded_databases.clone(),
+            tree_folders_open: settings.tree_folders_open.clone(),
             groups: settings.groups.clone(),
             connection_colors: settings.connection_colors.clone(),
             database_remarks: settings.database_remarks.clone(),
@@ -1834,6 +1843,27 @@ mod tests {
             serde_json::from_str(r#"{ "version": 16, "single_click_open": true }"#)
                 .expect("parse v16");
         assert!(chosen.single_click_open);
+    }
+
+    #[test]
+    fn tree_folders_open_default_collapsed_and_round_trips() {
+        // Folder rows (数据库/模式/管理/系统信息) start collapsed: the default is empty.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 16 }"#).expect("parse v16");
+        assert!(older.tree_folders_open.is_empty());
+
+        let chosen: SettingsFile = serde_json::from_str(
+            r#"{ "version": 26, "tree_folders_open": ["dbfolder-0", "schemafolder-0-0"] }"#,
+        )
+        .expect("parse");
+        assert_eq!(chosen.tree_folders_open.len(), 2);
+
+        let round: SettingsFile =
+            serde_json::from_str(&serde_json::to_string(&chosen).expect("serialize"))
+                .expect("round trip");
+        assert_eq!(
+            round.tree_folders_open,
+            vec!["dbfolder-0".to_string(), "schemafolder-0-0".to_string()]
+        );
     }
 
     fn temp_dir(name: &str) -> PathBuf {

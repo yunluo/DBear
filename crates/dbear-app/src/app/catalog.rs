@@ -430,17 +430,18 @@ pub(super) enum CatalogData {
 }
 
 impl AppView {
-    /// Whether a tree folder row (数据库/模式/管理/系统信息) is expanded. Folders start
-    /// expanded; the set holds the ones the user collapsed. In-memory only — like the resource
-    /// pane's roots, the state resets on the next launch.
+    /// Whether a tree folder row (数据库/模式/管理/系统信息) is expanded. Folders start collapsed
+    /// and the set holds the ones the user opened; it is persisted in settings
+    /// (`tree_folders_open`), so the next launch restores the tree as it was left.
     pub(super) fn tree_folder_open(&self, id: &str) -> bool {
-        !self.tree_folder_collapsed.contains(id)
+        self.tree_folders_open.contains(id)
     }
 
     pub(super) fn toggle_tree_folder(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        if !self.tree_folder_collapsed.remove(id) {
-            self.tree_folder_collapsed.insert(id.to_string());
+        if !self.tree_folders_open.remove(id) {
+            self.tree_folders_open.insert(id.to_string());
         }
+        self.schedule_settings_save(cx);
         cx.notify();
     }
 

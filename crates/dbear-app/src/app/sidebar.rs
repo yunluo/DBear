@@ -1062,6 +1062,7 @@ impl TreePane {
         folder_id: &str,
         label_key: &'static str,
         icon: &'static str,
+        indent: f32,
         force_open: bool,
         children: Div,
         cx: &mut Context<'_, Self>,
@@ -1083,7 +1084,7 @@ impl TreePane {
             .gap_1()
             .w_full()
             .h(px(22.0))
-            .pl(px(18.0))
+            .pl(px(indent))
             .pr_2()
             .rounded_sm()
             .cursor_pointer()
@@ -1143,6 +1144,7 @@ impl TreePane {
         row_id: &str,
         label_key: &'static str,
         icon: &'static str,
+        indent: f32,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let theme = self.theme;
@@ -1157,7 +1159,7 @@ impl TreePane {
             .gap_1()
             .w_full()
             .h(px(22.0))
-            .pl(px(36.0))
+            .pl(px(indent))
             .pr_2()
             .rounded_sm()
             .cursor_pointer()
@@ -1960,6 +1962,7 @@ impl TreePane {
                     &format!("dbfolder-{index}"),
                     "catalog.folder.databases",
                     "icons/dbeaver/folder_database.svg",
+                    18.0,
                     searching,
                     databases_body,
                     cx,
@@ -1971,12 +1974,14 @@ impl TreePane {
                             &format!("catalog-{index}-c-sessions"),
                             "catalog.sessions",
                             "icons/monitor.svg",
+                            36.0,
                             cx,
                         ));
                         rows = rows.child(self.render_catalog_leaf(
                             &format!("catalog-{index}-c-locks"),
                             "catalog.locks",
                             "icons/lock.svg",
+                            36.0,
                             cx,
                         ));
                         rows
@@ -1985,6 +1990,7 @@ impl TreePane {
                         &format!("admin-{index}"),
                         "catalog.folder.admin",
                         "icons/dbeaver/folder.svg",
+                        18.0,
                         false,
                         admin,
                         cx,
@@ -2002,6 +2008,7 @@ impl TreePane {
                                 &format!("catalog-{index}-c-{}", view.id()),
                                 view.tree_label_key(),
                                 view.icon(),
+                                36.0,
                                 cx,
                             ));
                         }
@@ -2011,6 +2018,7 @@ impl TreePane {
                         &format!("sysinfo-{index}"),
                         "catalog.folder.system",
                         "icons/dbeaver/folder_info.svg",
+                        18.0,
                         false,
                         sysinfo,
                         cx,
@@ -2541,6 +2549,9 @@ impl TreePane {
         let open_app = self.app.clone();
         let chevron_app = self.app.clone();
         let menu_app = self.app.clone();
+        // Catalog engines (PostgreSQL) nest their databases under a 数据库 folder, so a database
+        // row sits one level deeper than a schema-less engine's (MySQL/SQLite).
+        let indent = if supports_catalog { 36.0 } else { 18.0 };
         let row = div()
             .id(SharedString::from(db_id.clone()))
             .flex()
@@ -2549,7 +2560,7 @@ impl TreePane {
             .gap_1()
             .w_full()
             .h(px(22.0))
-            .pl(px(18.0))
+            .pl(px(indent))
             .pr_2()
             .rounded_sm()
             .cursor_pointer()
@@ -2752,6 +2763,9 @@ impl TreePane {
                                     backups,
                                     supports_documents,
                                     supports_key_value,
+                                    // A catalog engine's database row sits one level deeper, so
+                                    // its flat category list follows it.
+                                    if supports_catalog { 54.0 } else { 36.0 },
                                     cx,
                                 ));
                             }
@@ -2783,6 +2797,7 @@ impl TreePane {
                                 &format!("schemafolder-{connection_index}-{database_index}"),
                                 "catalog.folder.schemas",
                                 "icons/dbeaver/folder_schema.svg",
+                                54.0,
                                 database.searching,
                                 schemas,
                                 cx,
@@ -2803,6 +2818,7 @@ impl TreePane {
                                             ),
                                             view.tree_label_key(),
                                             view.icon(),
+                                            54.0,
                                             cx,
                                         ));
                                     }
@@ -2812,6 +2828,7 @@ impl TreePane {
                                         ),
                                         "catalog.kind.roles",
                                         "icons/dbeaver/user.svg",
+                                        54.0,
                                         cx,
                                     ));
                                     rows
@@ -3022,7 +3039,9 @@ impl TreePane {
             .gap_1()
             .w_full()
             .h(px(22.0))
-            .pl(px(36.0))
+            // Catalog engines (PostgreSQL) show schemas under the database's 模式 folder, one
+            // level deeper than SQL Server's plain schema rows (and Oracle's).
+            .pl(px(if supports_catalog { 72.0 } else { 36.0 }))
             .pr_2()
             .rounded_sm()
             .cursor_pointer()
@@ -3157,6 +3176,7 @@ impl TreePane {
                                 backups,
                                 false,
                                 false,
+                                54.0,
                                 cx,
                             ));
                         }
@@ -3172,6 +3192,7 @@ impl TreePane {
                                 backups,
                                 false,
                                 false,
+                                54.0,
                                 cx,
                             ));
                         }
@@ -3249,6 +3270,7 @@ impl TreePane {
                             backups,
                             false,
                             false,
+                            54.0,
                             cx,
                         ));
                     }
@@ -3286,6 +3308,8 @@ impl TreePane {
                             backups,
                             false,
                             false,
+                            // Catalog engines nest one level deeper (schema at 72px).
+                            if supports_catalog { 90.0 } else { 54.0 },
                             cx,
                         ));
                     }
@@ -3309,6 +3333,7 @@ impl TreePane {
         backups: &[TreeBackup],
         documents: bool,
         key_value: bool,
+        indent: f32,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -3319,8 +3344,6 @@ impl TreePane {
             category.id()
         );
         let selected = self.selected.as_deref() == Some(cat_id.as_str());
-        // Under a schema the category sits one level deeper.
-        let indent = if schema.is_some() { 54.0 } else { 36.0 };
         let label = if documents && category == Category::Tables {
             t!("common.collections").to_string()
         } else {
