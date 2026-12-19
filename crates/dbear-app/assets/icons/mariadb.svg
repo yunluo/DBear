@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <circle cx="15.4" cy="6.6" r="3" fill="#000"/>
-  <path d="M17.6 6.1 21.3 5 18.8 8.1Z" fill="#000"/>
-  <path d="M14.2 9.4C11.6 9 9.2 10.8 8.6 13.4c-.5 2.1.4 4.3 2.2 5.5" fill="none" stroke="#000" stroke-width="2.8" stroke-linecap="round"/>
-  <path d="M10.8 18.9c-.2 2 1.4 3.6 3.3 3.4 1.7-.2 3-1.7 2.8-3.4-.2-1.4-1.4-2.5-2.8-2.3" fill="none" stroke="#000" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><image width="16" height="16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAFfKj/FAAAAgVBMVEUAAACCgoKCgoKXfnWCgoKne2qCgoKXfnW2eGGUf3edfXGCgoKxeWSXfnWremeIgX6tembAdlqCgoKZfnOke2y1eGHAdlqCgoKHgX+jfGy7d12zeWO3eGCbfXK0eGK4eF+CgoKGgYCdfXGle2ype2mtemexeWS0eGK4eF+8d13AdlpUHQFMAAAAIHRSTlMAECAwQFBgYGBwcICAj4+fn5+vr6+vv8/Pz8/f3+/v7+4o3p0AAABtSURBVBgZBcEFAoIAAASwgS12dyNy/3+gGwgUgThaAFBzDhtTACWwTEmRJE8AAAAMgF4zAFLDJMkcp6T9drl1+QEAAAAAMHu/XwAoLskYQDm8JLkCnXuSJPn0sd3dm3VVrfa/9vBYAWBUAgAA/q29CPeB8cBSAAAAAElFTkSuQmCC"/></svg>
