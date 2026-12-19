@@ -205,11 +205,13 @@ impl AppView {
             )
         });
 
-        // DBeaver's transaction group mirrors the active query tab's manual-commit session.
-        let (tx_supported, tx_manual, tx_open, tx_busy) = self
-            .active_query
-            .map(|index| self.tx_state(index))
-            .unwrap_or((false, false, false, false));
+        // DBeaver's transaction group mirrors the active query tab's manual-commit session. With
+        // no query tab active it falls back to the context connection's manual default, so the
+        // toggle also works from a data-grid or object tab.
+        let (tx_supported, tx_manual, tx_open, tx_busy) = match self.active_query {
+            Some(index) => self.tx_state(index),
+            None => self.tx_state_without_query(cx),
+        };
         let query_running = self
             .active_query
             .and_then(|index| self.queries.get(index))

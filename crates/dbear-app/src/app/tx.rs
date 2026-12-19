@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use dbear_core::{DriverCapability, DriverDialect, ScriptSession};
-use gpui::Context;
+use gpui::{App, Context};
 
 use super::runsql::ScriptSessionGuard;
 use super::{AppView, ToastKind};
@@ -50,6 +50,35 @@ impl AppView {
         )
     }
 
+    /// The transaction-mode state when no query tab is active (a data-grid or object tab): the
+    /// context connection's manual default, with no transaction of its own.
+    pub(super) fn tx_state_without_query(&self, cx: &App) -> (bool, bool, bool, bool) {
+        let Some(connection) = self.tx_context_connection(cx) else {
+            return (false, false, false, false);
+        };
+        let supported = self.driver_supports(connection, DriverCapability::Transactions);
+        let manual = self
+            .tx_manual_default
+            .get(&connection)
+            .copied()
+            .unwrap_or(false);
+        (supported, manual, false, false)
+    }
+
+    /// The connection the transaction-mode toggle acts on when no query tab is active: the
+    /// active data grid's, else the object pane's.
+    fn tx_context_connection(&self, cx: &App) -> Option<usize> {
+        if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index)) {
+            let state = &grid.read(cx).state;
+            if let Some(connection) = self.connection_index_of(&state.connection) {
+                return Some(connection);
+            }
+        }
+        self.object_pane
+            .as_ref()
+            .map(|pane| pane.read(cx).connection_index)
+    }
+
     /// Whether the tab's connection advertises [`DriverCapability::Transactions`].
     pub(super) fn tx_supported(&self, index: usize) -> bool {
         self.queries
@@ -60,9 +89,30 @@ impl AppView {
             })
     }
 
-    /// Toggle 自动提交/手动提交 on the active query tab.
+    /// Toggle 自动提交/手动提交 on the active query tab. With no query tab active (the user is on
+    /// a grid or an object tab), the toggle flips the connection's default instead: the mode a
+    /// new query tab on that connection opens in, applied to the connection's idle tabs at once.
     pub(super) fn tx_toggle_mode(&mut self, cx: &mut Context<'_, Self>) {
         let Some(index) = self.active_query else {
+            let Some(connection) = self.tx_context_connection(cx) else {
+                return;
+            };
+            if !self.driver_supports(connection, DriverCapability::Transactions) {
+                self.toast(ToastKind::Info, t!("tx.unsupported").to_string(), cx);
+                return;
+            }
+            let manual = !self
+                .tx_manual_default
+                .get(&connection)
+                .copied()
+                .unwrap_or(false);
+            self.tx_manual_default.insert(connection, manual);
+            for tab in &mut self.queries {
+                if tab.connection_index == Some(connection) && tab.tx.is_none() {
+                    tab.tx_manual = manual;
+                }
+            }
+            cx.notify();
             return;
         };
         if !self.tx_supported(index) {
@@ -78,6 +128,10 @@ impl AppView {
             return;
         }
         tab.tx_manual = !tab.tx_manual;
+        // The mode is remembered per connection, so the next query tab opens in it too.
+        if let Some(connection) = tab.connection_index {
+            self.tx_manual_default.insert(connection, tab.tx_manual);
+        }
         cx.notify();
     }
 

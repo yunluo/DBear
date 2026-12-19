@@ -439,7 +439,6 @@ impl AppView {
         self.options_editor_word_wrap = self.editor_word_wrap;
         self.options_editor_ctrl_wheel_zoom = self.editor_ctrl_wheel_zoom;
         self.options_grid_show_comments = self.grid_show_comments;
-        self.options_grid_show_types = self.grid_show_types;
         self.options_shortcuts = self.shortcuts.clone();
         self.options_preserve_object_search = self.preserve_object_search;
         self.options_restore_session = self.restore_session;
@@ -1208,7 +1207,6 @@ impl AppView {
         self.editor_word_wrap = self.options_editor_word_wrap;
         self.editor_ctrl_wheel_zoom = self.options_editor_ctrl_wheel_zoom;
         self.grid_show_comments = self.options_grid_show_comments;
-        self.grid_show_types = self.options_grid_show_types;
         self.shortcuts = self.options_shortcuts.clone();
         self.preserve_object_search = self.options_preserve_object_search;
         self.restore_session = self.options_restore_session;
@@ -2647,24 +2645,6 @@ impl AppView {
                         this.options_grid_show_comments = !this.options_grid_show_comments;
                         cx.notify();
                     })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-types",
-                        t!("options.grid.show_types").to_string(),
-                        Some(t!("options.grid.show_types_hint").to_string()),
-                        self.options_grid_show_types,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.show_types").to_string(), cx),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_types = !this.options_grid_show_types;
-                        cx.notify();
-                    })),
                 ),
         )
     }
@@ -3168,7 +3148,6 @@ impl AppView {
             || self.options_editor_word_wrap != self.editor_word_wrap
             || self.options_editor_ctrl_wheel_zoom != self.editor_ctrl_wheel_zoom
             || self.options_grid_show_comments != self.grid_show_comments
-            || self.options_grid_show_types != self.grid_show_types
             || self.options_shortcuts != self.shortcuts
             || self.options_preserve_object_search != self.preserve_object_search
             || self.options_restore_session != self.restore_session
@@ -3238,7 +3217,6 @@ impl AppView {
                     this.options_ui_ctrl_wheel_zoom = true;
                     this.options_compact_layout = false;
                     this.options_grid_show_comments = false;
-                    this.options_grid_show_types = false;
                     this.options_shortcuts.clear();
                     this.options_preserve_object_search = true;
                     this.options_restore_session = true;

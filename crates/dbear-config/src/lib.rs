@@ -545,9 +545,6 @@ struct SettingsFile {
     /// Whether the grid header shows each column's comment under its name.
     #[serde(default)]
     grid_show_comments: bool,
-    /// Whether the grid header shows each column's data type between its name and comment.
-    #[serde(default)]
-    grid_show_types: bool,
     /// Hide the transfer table rows whose comparison found no difference (on by default).
     #[serde(default = "default_true")]
     sync_hide_same: bool,
@@ -752,8 +749,6 @@ pub struct AppSettings {
     pub grid_saved_filters: BTreeMap<String, GridSavedFilter>,
     /// Whether the grid header shows each column's comment under its name.
     pub grid_show_comments: bool,
-    /// Whether the grid header shows each column's data type between its name and comment.
-    pub grid_show_types: bool,
     /// Hide the transfer table rows whose comparison found no difference.
     pub sync_hide_same: bool,
     /// The keymap overrides edited on the Options window's 快捷键 page: command id -> gpui
@@ -814,7 +809,6 @@ impl Default for AppSettings {
             grid_virtual_structures: BTreeMap::new(),
             grid_saved_filters: BTreeMap::new(),
             grid_show_comments: false,
-            grid_show_types: false,
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
             preserve_object_search: true,
@@ -1286,7 +1280,6 @@ impl ConfigStore {
             grid_virtual_structures: file.grid_virtual_structures,
             grid_saved_filters: file.grid_saved_filters,
             grid_show_comments: file.grid_show_comments,
-            grid_show_types: file.grid_show_types,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
                 file.shortcuts,
@@ -1340,7 +1333,6 @@ impl ConfigStore {
             grid_virtual_structures: settings.grid_virtual_structures.clone(),
             grid_saved_filters: settings.grid_saved_filters.clone(),
             grid_show_comments: settings.grid_show_comments,
-            grid_show_types: settings.grid_show_types,
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,

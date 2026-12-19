@@ -2265,6 +2265,9 @@ struct GridView {
     count_epoch: u64,
     /// Whether the row-count label's on-demand `COUNT(*)` is running.
     count_loading: bool,
+    /// Set by clicking 末页 while the total is unknown: the on-demand count lands first, then the
+    /// grid jumps to the last page it revealed.
+    pending_jump_last: bool,
     /// The last page index whose rows were installed. When a request past the end comes back
     /// empty while the total is unknown, this tells a sequential Next from a page jump so the
     /// grid can recover onto the last real page.
@@ -2785,10 +2788,12 @@ enum OptionsSection {
     About,
 }
 
-/// The height of one extra grid-header line: a field's type or comment painted under its name.
+/// The height of one extra grid-header line: a field's comment painted under its name.
 const GRID_HEADER_LINE_HEIGHT: f32 = 12.0;
-/// The height of the grid's toolbar row.
-const GRID_TOOLBAR_HEIGHT: f32 = 24.0;
+/// The height of the grid's toolbar row (the filter bar). DBeaver's result-set filter row keeps a
+/// little breathing room above the 22px controls it hosts, so 24px boxes and 20px inputs read as
+/// one row instead of a cramped strip.
+const GRID_TOOLBAR_HEIGHT: f32 = 28.0;
 /// The deferred paint priority of the 字段筛选 popup and its click-away backdrop. Both are painted
 /// above the grid body; the panel sits above its backdrop.
 const FIELD_FILTER_BACKDROP_PRIORITY: usize = 98;
@@ -3196,9 +3201,9 @@ pub struct AppView {
     /// Whether the grid header shows each column's comment under its name. Set from the 数据 page
     /// of the Options window; off by default.
     grid_show_comments: bool,
-    /// Whether the grid header shows each column's data type between its name and comment. Set from
-    /// the 数据 page of the Options window; off by default.
-    grid_show_types: bool,
+    /// The manual-commit default (DBeaver's 手动提交) per connection index: the transaction-mode
+    /// toggle on the main toolbar flips it, and a new query tab on that connection opens in it.
+    tx_manual_default: std::collections::HashMap<usize, bool>,
     /// The remembered field layout (字段筛选) per table grid, keyed by connection/database/table,
     /// persisted in settings.
     grid_field_layouts: BTreeMap<String, FieldLayout>,
@@ -3370,8 +3375,6 @@ pub struct AppView {
     options_editor_ctrl_wheel_zoom: bool,
     /// The staged 数据 page toggle (grid field comments), applied on OK.
     options_grid_show_comments: bool,
-    /// The staged 数据 page toggle (grid field types), applied on OK.
-    options_grid_show_types: bool,
     /// The staged 常规 page toggle (keep the object search across tab switches), applied on OK.
     options_preserve_object_search: bool,
     /// The staged 常规 page toggle (restore the session at the next start), applied on OK.
@@ -4324,7 +4327,7 @@ impl AppView {
             page_size: DEFAULT_PAGE_SIZE,
             limit_records: true,
             grid_show_comments: settings.grid_show_comments,
-            grid_show_types: settings.grid_show_types,
+            tx_manual_default: std::collections::HashMap::new(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
             grid_virtual_structures: settings.grid_virtual_structures.clone(),
@@ -4485,7 +4488,6 @@ impl AppView {
             options_editor_word_wrap: settings.editor_word_wrap,
             options_editor_ctrl_wheel_zoom: settings.editor_ctrl_wheel_zoom,
             options_grid_show_comments: settings.grid_show_comments,
-            options_grid_show_types: settings.grid_show_types,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
@@ -5288,7 +5290,6 @@ impl AppView {
             grid_virtual_structures: self.grid_virtual_structures.clone(),
             grid_saved_filters: self.grid_saved_filters.clone(),
             grid_show_comments: self.grid_show_comments,
-            grid_show_types: self.grid_show_types,
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
             preserve_object_search: self.preserve_object_search,
@@ -5333,11 +5334,6 @@ impl AppView {
     /// Whether the grid header shows each column's comment under its name.
     pub(super) fn show_column_comments(&self) -> bool {
         self.grid_show_comments
-    }
-
-    /// Whether the grid header shows each column's data type between its name and comment.
-    pub(super) fn show_column_types(&self) -> bool {
-        self.grid_show_types
     }
 
     /// The persisted field layout for one table grid, if the user has configured one.

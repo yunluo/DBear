@@ -695,10 +695,14 @@ impl GridView {
     pub(super) fn calculate_row_count(&mut self, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some()
             || self.state.loading
-            || self.count_loading
             || self.state.total_rows.is_some()
             || self.state.rows.is_empty()
         {
+            self.pending_jump_last = false;
+            return;
+        }
+        if self.count_loading {
+            // A count is already running: 末页's jump happens when that count lands.
             return;
         }
         let connection = self.state.connection.clone();
@@ -728,9 +732,18 @@ impl GridView {
                     Ok(Some(total)) => {
                         grid.state.total_rows = Some(total);
                         grid.total_filter = Some(counted_filter);
+                        // 末页 clicked while the total was unknown: jump to the page the count
+                        // just revealed.
+                        if grid.pending_jump_last {
+                            grid.pending_jump_last = false;
+                            grid.jump_to_last_page(cx);
+                        }
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        grid.pending_jump_last = false;
+                    }
                     Err(error) => {
+                        grid.pending_jump_last = false;
                         grid.show_refresh_toast(
                             ToastKind::Error,
                             format!("{}: {error}", t!("grid.row_count_failed")),
@@ -940,9 +953,22 @@ impl GridView {
     }
 
     pub(super) fn last_page_now(&mut self, cx: &mut Context<'_, Self>) {
+        if self.state.last_page().is_none() {
+            // No known total yet: run the on-demand count (the same one the row-count label
+            // runs) and jump to the last page it reveals once it lands. An empty page already
+            // sits on the last one.
+            if self.state.rows.is_empty() {
+                return;
+            }
+            self.pending_jump_last = true;
+            self.calculate_row_count(cx);
+            return;
+        }
+        self.jump_to_last_page(cx);
+    }
+
+    fn jump_to_last_page(&mut self, cx: &mut Context<'_, Self>) {
         let Some(last) = self.state.last_page() else {
-            // Without a total there is no known last page; clicking the row count or paging to a
-            // short page establishes it first.
             return;
         };
         self.state.page_index = last;

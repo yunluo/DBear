@@ -118,7 +118,7 @@ impl GridView {
                     .items_center()
                     .gap_1()
                     .px_1()
-                    .h(px(20.0))
+                    .h(px(24.0))
                     .flex_none()
                     .rounded_sm()
                     .cursor_pointer()
@@ -151,7 +151,7 @@ impl GridView {
             .items_center()
             .flex_1()
             .min_w(px(140.0))
-            .h(px(20.0))
+            .h(px(24.0))
             .rounded_sm()
             .bg(rgb(theme.input_bg))
             .border_1()
@@ -177,8 +177,8 @@ impl GridView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(20.0))
-                    .h(px(20.0))
+                    .w(px(24.0))
+                    .h(px(24.0))
                     .flex_none()
                     .rounded_sm()
                     .cursor_pointer()
@@ -203,8 +203,8 @@ impl GridView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(20.0))
-                        .h(px(20.0))
+                        .w(px(24.0))
+                        .h(px(24.0))
                         .flex_none()
                         .rounded_sm()
                         .cursor_pointer()
@@ -447,8 +447,9 @@ impl GridView {
             Some(last) => self.state.page_index >= last,
             None => !self.state.has_next(),
         };
-        // The last page needs a known total: without one there is nowhere specific to jump.
-        let can_last = last.is_some_and(|last| self.state.page_index < last);
+        // The last page stays reachable without a known total: clicking it counts the table on
+        // demand first (the same count the row-count click runs) and then jumps.
+        let can_last = !at_last;
         let active = theme.text;
         let muted = theme.text_muted;
         // Hover shades keep each action's own color family: the filled Save button must stay
@@ -654,6 +655,18 @@ impl GridView {
                     cx.listener(|this, _event, _window, cx| this.prev_page(cx)),
                 ))
                 .child(self.render_page_input())
+                // DBeaver's "/ N" total beside the page box. Hidden while the total is unknown —
+                // clicking 末页 counts the table on demand and fills it in.
+                .when_some(last, |row, last| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .text_color(rgb(muted))
+                            .whitespace_nowrap()
+                            .child(format!("/ {}", last + 1)),
+                    )
+                })
                 .child(self.grid_icon_button(
                     "grid-next",
                     "icons/next.svg",
@@ -1257,8 +1270,8 @@ impl GridView {
             .relative()
             .flex()
             .items_center()
-            .justify_start()
-            .w(px(52.0))
+            .justify_center()
+            .w(px(56.0))
             .h(px(22.0))
             .pl(px(2.0))
             .pr(px(2.0))

@@ -327,6 +327,11 @@ impl AppView {
         tab.connection_index = connection_index;
         tab.database = database;
         tab.schema = schema;
+        // A fresh tab opens in the connection's transaction-mode default (the main toolbar's
+        // toggle remembers it per connection).
+        tab.tx_manual = connection_index
+            .and_then(|index| self.tx_manual_default.get(&index).copied())
+            .unwrap_or(false);
         self.queries.push(tab);
         self.active_query = Some(self.queries.len() - 1);
         self.active_grid = None;

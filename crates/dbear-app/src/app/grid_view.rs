@@ -134,6 +134,7 @@ impl GridView {
             total_filter: None,
             count_epoch: 0,
             count_loading: false,
+            pending_jump_last: false,
             loaded_page: None,
             load_epoch: 0,
             filter_expression_input,
@@ -229,24 +230,11 @@ impl GridView {
                 .any(|column| !column.comment.is_empty())
     }
 
-    /// Whether the grid header paints each field's data type between its name and comment: the
-    /// 数据 option is on *and* this grid actually has a typed column (query results may not).
-    pub(super) fn show_column_types(&self, cx: &Context<'_, Self>) -> bool {
-        self.app
-            .upgrade()
-            .is_some_and(|app| app.read(cx).show_column_types())
-            && self
-                .state
-                .columns
-                .iter()
-                .any(|column| !column.data_type.is_empty())
-    }
-
-    /// The header's height: one compact line plus the extra height for each of the field's type
-    /// and comment lines the 数据 options paint under the name.
+    /// The header's height: one compact line plus the extra height for the field's comment line
+    /// the 数据 option paints under the name (the data type itself lives in the header's type
+    /// icon and the header tooltip, not in a second line).
     pub(super) fn header_height(&self, cx: &Context<'_, Self>) -> f32 {
-        let extra_lines =
-            usize::from(self.show_column_types(cx)) + usize::from(self.show_column_comments(cx));
+        let extra_lines = usize::from(self.show_column_comments(cx));
         GRID_HEADER_HEIGHT + extra_lines as f32 * GRID_HEADER_LINE_HEIGHT
     }
 
@@ -291,7 +279,6 @@ impl Render for GridView {
         } else {
             self.header_height(cx)
         };
-        let show_types = !key_page && self.show_column_types(cx);
         let show_comments = !key_page && self.show_column_comments(cx);
         // The hidden fields are kept at the tail of `columns`/`column_widths`, so only the leading
         // `visible_columns` entries are drawn.
@@ -490,7 +477,6 @@ impl Render for GridView {
                         SharedString::from(format!("grid-head-text-{}-{}", self.state.id, index)),
                         column,
                         width,
-                        show_types,
                         show_comments,
                         align,
                         theme,
@@ -1811,14 +1797,14 @@ fn source_cell<'a>(
     rows.get(row)?.get(source)
 }
 
-/// One grid header cell's text: the field name, with the field's data type and comment under it
-/// when the 数据 options are on (the type sits between the name and the comment). Every line is
-/// clipped to the column, and a line that is too long to fit is shown in full in a hover tooltip.
+/// One grid header cell's text: the field name, with the field's comment under it when the 数据
+/// option is on (the data type itself stays in the header's type icon and the tooltip). Every line
+/// is clipped to the column, and hovering always offers the full details — name, type and comment —
+/// so a narrow column never hides the field's annotation.
 fn header_cell_text(
     id: SharedString,
     column: &dbear_core::ColumnInfo,
     width: f32,
-    show_types: bool,
     show_comments: bool,
     align: GridColumnAlign,
     theme: Theme,
@@ -1826,32 +1812,25 @@ fn header_cell_text(
     let name = column.name.clone();
     let data_type = column.data_type.clone();
     let comment = column.comment.clone();
-    // The type and comment lines are only painted when the 数据 options are on, but a field name
-    // that does not fit is always worth a tooltip. The header's type icon, sort badge and filter
-    // funnel sit beside the name, so subtract the same chrome the width fitting reserves.
+    // The comment line is only painted when the 数据 option is on. The header's type icon, sort
+    // badge and filter funnel sit beside the name, so subtract the same chrome the width fitting
+    // reserves.
     let text_width = (width - crate::session::header_chrome_width(column)).max(16.0);
     let name_cut = ui::approx_text_width(&name) > text_width;
-    let type_shown = show_types && !data_type.is_empty();
     let comment_shown = show_comments && !comment.is_empty();
-    let type_cut = type_shown && ui::approx_text_width(&data_type) > text_width;
     let comment_cut = comment_shown && ui::approx_text_width(&comment) > text_width;
-    // A clipped name shows the whole header (name, type and comment) in the tooltip; otherwise only
-    // the line that does not fit needs one.
-    let tooltip = if name_cut {
+    // The hover tooltip always carries the full details (name, type, comment) so a column narrow
+    // enough to clip anything still shows them all without being resized.
+    let tooltip = {
         let mut lines = vec![name.clone()];
-        if type_shown {
+        if !data_type.is_empty() {
             lines.push(data_type.clone());
         }
-        if comment_shown {
+        if !comment.is_empty() {
             lines.push(comment.clone());
         }
-        Some(lines.join("\n"))
-    } else if type_cut {
-        Some(data_type.clone())
-    } else if comment_cut {
-        Some(comment.clone())
-    } else {
-        None
+        let tooltip = lines.join("\n");
+        (name_cut || comment_cut || lines.len() > 1).then_some(tooltip)
     };
 
     let mut container = div()
@@ -1863,7 +1842,7 @@ fn header_cell_text(
     if let Some(tooltip) = tooltip {
         container = container.tooltip(ui::text_tooltip(tooltip));
     }
-    let text = if type_shown || comment_shown {
+    let text = if comment_shown {
         let mut lines = div()
             .flex()
             .flex_col()
@@ -1882,15 +1861,6 @@ fn header_cell_text(
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             );
-        if type_shown {
-            lines = lines.child(
-                div()
-                    .truncate()
-                    .text_size(px(10.0))
-                    .text_color(rgb(theme.text_muted))
-                    .child(data_type),
-            );
-        }
         if comment_shown {
             lines = lines.child(
                 div()

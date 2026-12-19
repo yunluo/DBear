@@ -888,9 +888,9 @@ impl InfoPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let (theme, show_types, show_comments) = {
+        let (theme, show_comments) = {
             let app = app_entity.read(cx);
-            (app.theme, app.grid_show_types, app.grid_show_comments)
+            (app.theme, app.grid_show_comments)
         };
         let (documents, table, dirty) = {
             let view = grid.entity.read(cx);
@@ -905,16 +905,7 @@ impl InfoPane {
             self.form_mode = FormMode::Fields;
         }
         if documents && self.form_mode == FormMode::Json {
-            return self.json_form_body(
-                app_entity,
-                grid,
-                row,
-                theme,
-                show_types,
-                show_comments,
-                dirty,
-                cx,
-            );
+            return self.json_form_body(app_entity, grid, row, theme, show_comments, dirty, cx);
         }
         // Read the grid's current data into owned values and drop the entity borrow before the
         // form's editors are touched: staging an un-flushed keystroke updates the grid, and a
@@ -1128,7 +1119,6 @@ impl InfoPane {
             theme,
             table: &table,
             width: self.width,
-            show_types,
             show_comments,
             dirty,
             documents,
@@ -1155,7 +1145,6 @@ impl InfoPane {
         grid: &FormGrid,
         row: usize,
         theme: Theme,
-        show_types: bool,
         show_comments: bool,
         dirty: bool,
         cx: &mut Context<'_, Self>,
@@ -1195,7 +1184,6 @@ impl InfoPane {
             theme,
             table: &table,
             width: self.width,
-            show_types,
             show_comments,
             dirty,
             documents: true,
@@ -2973,7 +2961,6 @@ struct FormStyle<'a> {
     theme: Theme,
     table: &'a str,
     width: f32,
-    show_types: bool,
     show_comments: bool,
     /// Whether the grid has something to save or discard; the header's buttons colour up while
     /// it does.
@@ -3280,9 +3267,9 @@ fn render_row_form(
         .into_any_element()
 }
 
-/// One field of the row form: the `字段 · 类型 · 注释` line above its value editor. Each segment is
-/// clipped with an ellipsis when the pane is too narrow, and shows its full text in a hover
-/// tooltip in that case. Type and comment only appear while the 表格 options are on.
+/// One field of the row form: the field-name line (plus its comment while the 表格 option is on)
+/// above its value editor. The data type itself lives in the hover tooltip, together with the
+/// comment, so a narrow pane never hides the field's annotation.
 #[allow(clippy::too_many_arguments)]
 fn render_form_field(
     style: &FormStyle<'_>,
@@ -3298,11 +3285,18 @@ fn render_form_field(
     // The pane's own padding (p_3 on both the header and the list) and the divider.
     let content_width = (style.width - 24.0).max(80.0);
     let name_max = content_width * 0.55;
-    let type_shown = style.show_types && !field.data_type.is_empty();
     let comment_shown = style.show_comments && !field.comment.is_empty();
-    let type_max = content_width * 0.35;
 
     let name_cut = ui::approx_text_width(&field.name) > name_max;
+    // The hover tooltip always carries the full details (name, type, comment), like the grid
+    // header's.
+    let mut details = vec![field.name.clone()];
+    if !field.data_type.is_empty() {
+        details.push(field.data_type.clone());
+    }
+    if !field.comment.is_empty() {
+        details.push(field.comment.clone());
+    }
     let mut name = div()
         .id(SharedString::from(format!("info-form-name-{index}")))
         .flex_none()
@@ -3311,8 +3305,8 @@ fn render_form_field(
         .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.text));
-    if name_cut {
-        name = name.tooltip(ui::text_tooltip(field.name.clone()));
+    if name_cut || details.len() > 1 {
+        name = name.tooltip(ui::text_tooltip(details.join("\n")));
     }
     let mut header = div()
         .flex()
@@ -3332,24 +3326,7 @@ fn render_form_field(
             .child("·")
     };
 
-    let mut used = ui::approx_text_width(&field.name).min(name_max);
-    if type_shown {
-        let type_cut = ui::approx_text_width(&field.data_type) > type_max;
-        let mut data_type = div()
-            .id(SharedString::from(format!("info-form-type-{index}")))
-            .flex_none()
-            .max_w(px(type_max))
-            .truncate()
-            .text_size(px(11.0))
-            .text_color(rgb(theme.brand));
-        if type_cut {
-            data_type = data_type.tooltip(ui::text_tooltip(field.data_type.clone()));
-        }
-        header = header
-            .child(separator())
-            .child(data_type.child(field.data_type.clone()));
-        used += ui::approx_text_width(&field.data_type).min(type_max) + 10.0;
-    }
+    let used = ui::approx_text_width(&field.name).min(name_max);
     if comment_shown {
         // The comment takes the room that is left; narrower than its text means it is cut.
         let comment_max = (content_width - used - 10.0).max(20.0);
