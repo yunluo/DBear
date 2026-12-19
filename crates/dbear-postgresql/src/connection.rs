@@ -360,6 +360,22 @@ impl Connection for PostgresConnection {
             .collect()
     }
 
+    /// The user schemas' sequences as `schema.name` (`pg_sequences`), the tree's 序列 leaves.
+    async fn list_sequences(&self, database: &str) -> Result<Vec<String>> {
+        let pool = self.pool(Some(database)).await?;
+        let rows = sqlx::query(
+            "SELECT schemaname || '.' || sequencename FROM pg_sequences \
+             WHERE schemaname NOT LIKE 'pg\\_%' AND schemaname <> 'information_schema' \
+             ORDER BY schemaname, sequencename",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(map_query_error)?;
+        rows.iter()
+            .map(|row| row.try_get(0).map_err(map_query_error))
+            .collect()
+    }
+
     async fn create_schema(&self, database: &str, schema: &str) -> Result<()> {
         let sql = format!("CREATE SCHEMA {}", quote_identifier(schema));
         self.run_text(Some(database), &sql).await.map(|_| ())
@@ -415,6 +431,9 @@ impl Connection for PostgresConnection {
                 "v" | "m" | "f" => ObjectKind::View,
                 _ => ObjectKind::Table,
             };
+            // DBeaver keeps materialized views in their own folder; a foreign table (`f`) stays
+            // among the plain views.
+            let materialized = relkind == "m";
             // Only a partitioned parent (`relkind = 'p'`) makes this row a partition;
             // traditional-inheritance children remain standalone tables.
             let partition_of = if parent_relkind == "p" {
@@ -426,6 +445,7 @@ impl Connection for PostgresConnection {
                 name: format!("{schema}.{name}"),
                 kind,
                 updatable: kind == ObjectKind::View && updatable.eq_ignore_ascii_case("YES"),
+                materialized,
                 partitioned: relkind == "p",
                 partition_of,
             });

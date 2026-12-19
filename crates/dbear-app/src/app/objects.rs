@@ -38,7 +38,7 @@ fn routine_selection(
 fn view_page_for_category(category: Category) -> &'static str {
     match category {
         Category::Tables => VIEW_PAGE_TABLES,
-        Category::Views => VIEW_PAGE_VIEWS,
+        Category::Views | Category::MaterializedViews | Category::Sequences => VIEW_PAGE_VIEWS,
         Category::Functions => VIEW_PAGE_FUNCTIONS,
         Category::Queries => VIEW_PAGE_QUERIES,
         Category::Backups => VIEW_PAGE_BACKUPS,

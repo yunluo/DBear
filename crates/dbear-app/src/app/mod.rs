@@ -2105,6 +2105,14 @@ struct TreePane {
     search_query: Option<String>,
     /// Bumped by every keyboard move; the deferred app-wide refresh runs only for the latest.
     nav_generation: u64,
+    /// The last built connection-tree snapshot, cached between renders. Rebuilding it deep-copies
+    /// every connection/database/table of the tree, so a tree redraw during a spinner animation
+    /// or a selection change would pay it again and again; it is only rebuilt when either key
+    /// changes (`snapshot_epoch` bumps on every data change through `redraw_tree`, the revision
+    /// hash covers the view state the tree reads).
+    snapshot: Rc<Vec<sidebar::TreeConnection>>,
+    snapshot_epoch: u64,
+    snapshot_revision: u64,
 }
 
 /// The app-wide cell clipboard: the last block copied from any grid, with the SQL `NULL`s the OS
@@ -3436,6 +3444,10 @@ pub struct AppView {
     /// what they read from `AppView` actually changed (they are embedded with `.cached`, which
     /// otherwise freezes them until they are explicitly notified).
     tree_revision: u64,
+    /// Bumped by every [`Self::redraw_tree`]: tree data can change through paths the revision
+    /// hash does not cover (per-table column branches, Oracle folders, the sequence list), so
+    /// the tree's snapshot cache keys on this too.
+    tree_epoch: u64,
     /// A cheap revision of everything [`TabBar`] reads, including the content width the panes
     /// leave it (a cached bar must be notified when that changes, e.g. a pane drag or toggle).
     tab_revision: u64,
@@ -4523,6 +4535,7 @@ impl AppView {
             options_window: None,
             options_focus: cx.focus_handle(),
             tree_revision: 0,
+            tree_epoch: 0,
             tab_revision: 0,
             tree_layout,
             connection_colors: settings.connection_colors.clone(),

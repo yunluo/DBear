@@ -44,6 +44,9 @@ pub struct DatabaseNode {
     /// The database's stored routines (functions and procedures), loaded lazily when the Functions
     /// tab or the connection tree's Functions category needs them.
     pub routines: Loadable<Vec<RoutineInfo>>,
+    /// The database's sequences (`schema.name`), loaded lazily when the connection tree's 序列
+    /// category first expands (PostgreSQL only).
+    pub sequences: Loadable<Vec<String>>,
     pub opened: bool,
     pub expanded: bool,
     pub categories: CategoryExpansion,
@@ -96,15 +99,19 @@ pub struct TableFolderState {
 pub enum Category {
     Tables,
     Views,
+    MaterializedViews,
+    Sequences,
     Functions,
     Queries,
     Backups,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [
+    pub const ALL: [Category; 7] = [
         Category::Tables,
         Category::Views,
+        Category::MaterializedViews,
+        Category::Sequences,
         Category::Functions,
         Category::Queries,
         Category::Backups,
@@ -114,6 +121,8 @@ impl Category {
         match self {
             Category::Tables => "common.tables",
             Category::Views => "common.views",
+            Category::MaterializedViews => "common.materialized_views",
+            Category::Sequences => "common.sequences",
             Category::Functions => "common.functions",
             Category::Queries => "common.queries",
             Category::Backups => "common.backups",
@@ -124,6 +133,8 @@ impl Category {
         match self {
             Category::Tables => "t",
             Category::Views => "v",
+            Category::MaterializedViews => "mv",
+            Category::Sequences => "sq",
             Category::Functions => "f",
             Category::Queries => "q",
             Category::Backups => "b",
@@ -133,7 +144,8 @@ impl Category {
     pub fn icon_path(self) -> &'static str {
         match self {
             Category::Tables => "icons/tables.svg",
-            Category::Views => "icons/views.svg",
+            Category::Views | Category::MaterializedViews => "icons/views.svg",
+            Category::Sequences => "icons/queries.svg",
             Category::Functions => "icons/functions.svg",
             Category::Queries => "icons/queries.svg",
             Category::Backups => "icons/backups.svg",
@@ -146,7 +158,8 @@ impl Category {
     pub fn dbeaver_icon_path(self) -> Option<&'static str> {
         match self {
             Category::Tables => Some("icons/dbeaver/folder_table.svg"),
-            Category::Views => Some("icons/dbeaver/folder_view.svg"),
+            Category::Views | Category::MaterializedViews => Some("icons/dbeaver/folder_view.svg"),
+            Category::Sequences => Some("icons/dbeaver/sequence.svg"),
             Category::Functions => Some("icons/dbeaver/folder.svg"),
             Category::Queries | Category::Backups => None,
         }
@@ -157,6 +170,8 @@ impl Category {
 pub struct CategoryExpansion {
     pub tables: bool,
     pub views: bool,
+    pub materialized_views: bool,
+    pub sequences: bool,
     pub functions: bool,
     pub queries: bool,
     pub backups: bool,
@@ -167,6 +182,8 @@ impl CategoryExpansion {
         match category {
             Category::Tables => self.tables,
             Category::Views => self.views,
+            Category::MaterializedViews => self.materialized_views,
+            Category::Sequences => self.sequences,
             Category::Functions => self.functions,
             Category::Queries => self.queries,
             Category::Backups => self.backups,
@@ -177,6 +194,8 @@ impl CategoryExpansion {
         let slot = match category {
             Category::Tables => &mut self.tables,
             Category::Views => &mut self.views,
+            Category::MaterializedViews => &mut self.materialized_views,
+            Category::Sequences => &mut self.sequences,
             Category::Functions => &mut self.functions,
             Category::Queries => &mut self.queries,
             Category::Backups => &mut self.backups,

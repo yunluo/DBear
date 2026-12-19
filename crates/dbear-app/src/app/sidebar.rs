@@ -17,7 +17,7 @@ enum TreeStatus {
 
 /// A lightweight, owned snapshot of one connection for rendering the tree. `AppView` keeps the
 /// real `ConnectionNode`; the snapshot only clones names and flags, never passwords.
-struct TreeConnection {
+pub(super) struct TreeConnection {
     index: usize,
     /// The connection profile's id, used to place the row in the persisted tree layout.
     id: String,
@@ -72,6 +72,8 @@ struct TreeDatabase {
     schema_categories: BTreeMap<String, CategoryExpansion>,
     tables: Loadable<Vec<TreeTable>>,
     routines: Loadable<Vec<RoutineInfo>>,
+    /// The database's sequences (`schema.name`), loaded lazily for the 序列 category.
+    sequences: Loadable<Vec<String>>,
     /// Schema names derived from the object names (`dbo`, `sales`, ...). Empty for engines whose
     /// objects are not schema-qualified (MySQL/SQLite), which then render categories directly.
     schemas: Vec<String>,
@@ -87,6 +89,8 @@ struct TreeDatabase {
 const NO_CATEGORIES: CategoryExpansion = CategoryExpansion {
     tables: false,
     views: false,
+    materialized_views: false,
+    sequences: false,
     functions: false,
     queries: false,
     backups: false,
@@ -110,14 +114,16 @@ impl TreeDatabase {
         if !self.searching {
             return true;
         }
-        let want_view = match category {
-            Category::Tables => false,
-            Category::Views => true,
+        let (want_view, want_materialized) = match category {
+            Category::Tables => (false, false),
+            Category::Views => (true, false),
+            Category::MaterializedViews => (true, true),
             _ => return false,
         };
         match &self.tables {
             Loadable::Loaded(tables) => tables.iter().any(|table| {
                 table.is_view == want_view
+                    && table.materialized == want_materialized
                     && !table.is_partition
                     && schema.is_none_or(|scope| table.schema.as_deref() == Some(scope))
             }),
@@ -133,6 +139,9 @@ struct TreeTable {
     /// schema-qualified (`users` for `dbo.users`), so it is not redundant under a schema node.
     display: String,
     is_view: bool,
+    /// For a view, whether it is materialized (PostgreSQL): these rows live in the tree's own
+    /// 物化视图 folder (DBeaver's Materialized Views) instead of the plain 视图 one.
+    materialized: bool,
     /// The schema prefix of `name` (`dbo` in `dbo.users`), when present.
     schema: Option<String>,
     /// The table's user remark (设置备注), shown muted beside the tree row.
@@ -254,6 +263,7 @@ fn tree_table(
         name: table.name.clone(),
         display: object,
         is_view: matches!(table.kind, dbear_core::ObjectKind::View),
+        materialized: table.materialized,
         schema,
         remark: remark.map(str::to_string),
         expanded: details.is_some_and(|details| details.expanded),
@@ -727,6 +737,17 @@ fn snapshot_database(
     } else {
         Loadable::Idle
     };
+    // Sequence leaves are read like the routines: the 序列 category's own expand loads them.
+    let sequences = if database.expanded {
+        match &database.sequences {
+            Loadable::Idle => Loadable::Idle,
+            Loadable::Loading => Loadable::Loading,
+            Loadable::Failed(error) => Loadable::Failed(error.clone()),
+            Loadable::Loaded(sequences) => Loadable::Loaded(sequences.clone()),
+        }
+    } else {
+        Loadable::Idle
+    };
     let mut schemas = if database.opened || database.expanded {
         database_schemas(database)
     } else {
@@ -791,12 +812,13 @@ fn snapshot_database(
     } else {
         database.expanded_schemas.clone()
     };
-    // Only 表/视图 are drawn while searching (see `shows_category`), and those open straight onto
-    // their matches.
+    // Only 表/视图(含物化视图) are drawn while searching (see `shows_category`), and those open
+    // straight onto their matches.
     let categories = if searching {
         CategoryExpansion {
             tables: true,
             views: true,
+            materialized_views: true,
             ..database.categories
         }
     } else {
@@ -814,6 +836,7 @@ fn snapshot_database(
                     CategoryExpansion {
                         tables: true,
                         views: true,
+                        materialized_views: true,
                         ..*expansion
                     },
                 )
@@ -833,6 +856,7 @@ fn snapshot_database(
         schema_categories,
         tables,
         routines,
+        sequences,
         schemas,
         expanded_schemas,
         namespaces,
@@ -962,6 +986,9 @@ impl TreePane {
             searching: false,
             search_query: None,
             nav_generation: 0,
+            snapshot: Rc::new(Vec::new()),
+            snapshot_epoch: 0,
+            snapshot_revision: 0,
         }
     }
 
@@ -1076,12 +1103,10 @@ impl TreePane {
                 // The second click of a double-click is ignored (like the connection and
                 // database rows), so double-clicking a folder toggles it once instead of
                 // opening and immediately closing it again, and a leaf is not re-opened.
-                let click_count = event.click_count();
-                let plain = this
-                    .app
-                    .upgrade()
-                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
-                if plain {
+                // Only the first click of a double-click activates: double-clicking a folder
+                // must toggle it once, not open and immediately close it again (the second
+                // click event would toggle the just-toggled state back).
+                if event.click_count() == 1 {
                     this.activate_tree_id(&route_id.clone(), cx);
                 }
                 cx.notify();
@@ -1152,12 +1177,10 @@ impl TreePane {
                 // The second click of a double-click is ignored (like the connection and
                 // database rows), so double-clicking a folder toggles it once instead of
                 // opening and immediately closing it again, and a leaf is not re-opened.
-                let click_count = event.click_count();
-                let plain = this
-                    .app
-                    .upgrade()
-                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
-                if plain {
+                // Only the first click of a double-click activates: double-clicking a folder
+                // must toggle it once, not open and immediately close it again (the second
+                // click event would toggle the just-toggled state back).
+                if event.click_count() == 1 {
                     this.activate_tree_id(&route_id.clone(), cx);
                 }
                 cx.notify();
@@ -2067,6 +2090,7 @@ impl TreePane {
                                 &connection.backups,
                                 connection.supports_routines,
                                 connection.supports_backups,
+                                false,
                                 Some(connection),
                                 cx,
                             ));
@@ -2210,12 +2234,10 @@ impl TreePane {
                 this.selected_table = None;
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
-                let click_count = event.click_count();
-                let plain = this
-                    .app
-                    .upgrade()
-                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
-                if plain {
+                // Only the first click of a double-click activates: double-clicking a folder
+                // must toggle it once, not open and immediately close it again (the second
+                // click event would toggle the just-toggled state back).
+                if event.click_count() == 1 {
                     this.activate_tree_id(&route_id.clone(), cx);
                 }
                 cx.notify();
@@ -2296,12 +2318,10 @@ impl TreePane {
                 this.selected_table = None;
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
-                let click_count = event.click_count();
-                let plain = this
-                    .app
-                    .upgrade()
-                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
-                if plain {
+                // Only the first click of a double-click activates: double-clicking a folder
+                // must toggle it once, not open and immediately close it again (the second
+                // click event would toggle the just-toggled state back).
+                if event.click_count() == 1 {
                     this.activate_tree_id(&route_id.clone(), cx);
                 }
                 cx.notify();
@@ -2552,13 +2572,16 @@ impl TreePane {
                         cx.notify();
                     });
                 }
-                // A plain click shows an already-open database's objects for the active main tab; a
-                // closed database is only highlighted (unless 单击模式 is on).
+                // DBeaver's tree: a plain click also expands the branch — a closed database loads
+                // and expands on its first click, an open one keeps its expansion (folding stays
+                // on the chevron). The double-click does the same plus nothing extra, so it can
+                // never collapse.
                 let click_count = event.click_count();
                 let _ = open_app.update(cx, |app, cx| {
                     if app.click_opens(click_count, event.modifiers()) {
                         app.open_database(connection_index, database_index, cx);
                     } else if app.click_is_plain(click_count) {
+                        app.open_database(connection_index, database_index, cx);
                         if app.driver_supports(connection_index, DriverCapability::KeyValue) {
                             app.set_object_namespace(connection_index, database_index, None, cx);
                         }
@@ -2596,7 +2619,7 @@ impl TreePane {
                     .cursor_pointer()
                     .on_click(cx.listener(move |_this, _event, _window, cx| {
                         let _ = chevron_app.update(cx, |app, cx| {
-                            app.open_database(connection_index, database_index, cx);
+                            app.toggle_database_expanded(connection_index, database_index, cx);
                         });
                     }))
                     .child(tree_chevron(database.expanded, theme.chevron))
@@ -2711,6 +2734,14 @@ impl TreePane {
                                 if category == Category::Backups && !supports_backups {
                                     continue;
                                 }
+                                // 物化视图/序列 are catalog-engine (PostgreSQL) categories.
+                                if matches!(
+                                    category,
+                                    Category::MaterializedViews | Category::Sequences
+                                ) && !supports_catalog
+                                {
+                                    continue;
+                                }
                                 sub = sub.child(self.render_category(
                                     connection_index,
                                     database_index,
@@ -2741,6 +2772,7 @@ impl TreePane {
                                         backups,
                                         supports_routines,
                                         supports_backups,
+                                        supports_catalog,
                                         None,
                                         cx,
                                     ));
@@ -2797,6 +2829,7 @@ impl TreePane {
                                     backups,
                                     supports_routines,
                                     supports_backups,
+                                    false,
                                     None,
                                     cx,
                                 ));
@@ -2965,6 +2998,7 @@ impl TreePane {
         backups: &[TreeBackup],
         supports_routines: bool,
         supports_backups: bool,
+        supports_catalog: bool,
         oracle_connection: Option<&TreeConnection>,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
@@ -3005,14 +3039,21 @@ impl TreePane {
                 this.selected_table = None;
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
-                // A plain click shows an already-open schema's objects for the active main tab; a
-                // closed schema is only highlighted (unless 单击模式 is on).
+                // DBeaver's tree: a plain click also expands the schema's branch (a closed schema
+                // opens on its first click; an open one never collapses from its row). The plain
+                // click still shows the schema's objects for the active main tab.
                 let click_count = event.click_count();
                 let name = click_name.clone();
                 let _ = app.update(cx, |app, cx| {
                     if app.click_opens(click_count, event.modifiers()) {
                         app.select_schema(connection_index, database_index, name, cx);
                     } else if app.click_is_plain(click_count) {
+                        app.ensure_schema_expanded(
+                            connection_index,
+                            database_index,
+                            name.clone(),
+                            cx,
+                        );
                         app.show_schema_objects(connection_index, database_index, name, cx);
                     }
                 });
@@ -3228,6 +3269,13 @@ impl TreePane {
                         if category == Category::Backups && !supports_backups {
                             continue;
                         }
+                        // 物化视图/序列 are catalog-engine (PostgreSQL) categories; other
+                        // schema engines have no source for them.
+                        if matches!(category, Category::MaterializedViews | Category::Sequences)
+                            && !supports_catalog
+                        {
+                            continue;
+                        }
                         sub = sub.child(self.render_category(
                             connection_index,
                             database_index,
@@ -3280,7 +3328,8 @@ impl TreePane {
         };
         let icon_color = match category {
             Category::Tables => theme.icon_tables,
-            Category::Views => theme.icon_views,
+            Category::Views | Category::MaterializedViews => theme.icon_views,
+            Category::Sequences => theme.icon_views,
             Category::Functions => theme.icon_functions,
             Category::Queries => theme.icon_queries,
             Category::Backups => theme.icon_backups,
@@ -3290,10 +3339,14 @@ impl TreePane {
         let app = self.app.clone();
         let menu_app = self.app.clone();
         let menu_schema = schema.map(str::to_string);
-        // 函数 loads its routines when the category expands; its own row spins while they arrive.
+        // 函数 loads its routines when the category expands; 序列 loads its names the same way.
+        // Their own row spins while the data arrives.
         let routines_busy = category == Category::Functions
             && expanded
             && matches!(database.routines, Loadable::Idle | Loadable::Loading);
+        let sequences_busy = category == Category::Sequences
+            && expanded
+            && matches!(database.sequences, Loadable::Idle | Loadable::Loading);
 
         let row = div()
             .id(SharedString::from(cat_id))
@@ -3380,7 +3433,7 @@ impl TreePane {
                     .whitespace_nowrap()
                     .child(label.clone()),
             )
-            .when(routines_busy, |row| {
+            .when(routines_busy || sequences_busy, |row| {
                 row.child(tree_loading_spinner(
                     SharedString::from(format!(
                         "cat-loading-{connection_index}-{database_index}-{scope}-{}",
@@ -3416,12 +3469,17 @@ impl TreePane {
         self.nav_depth.set(depth + 1);
         if expanded {
             match category {
-                Category::Tables | Category::Views => {
+                Category::Tables | Category::Views | Category::MaterializedViews => {
                     if let Loadable::Loaded(tables) = &database.tables {
-                        let want_view = category == Category::Views;
+                        let (want_view, want_materialized) = match category {
+                            Category::Views => (true, false),
+                            Category::MaterializedViews => (true, true),
+                            _ => (false, false),
+                        };
                         let mut leaf_index = 0usize;
                         for table in tables.iter() {
-                            if table.is_view != want_view {
+                            if table.is_view != want_view || table.materialized != want_materialized
+                            {
                                 continue;
                             }
                             if let Some(schema) = schema
@@ -3554,6 +3612,29 @@ impl TreePane {
                         }
                     }
                 },
+                Category::Sequences => match &database.sequences {
+                    Loadable::Idle | Loadable::Loading => {}
+                    Loadable::Failed(error) => {
+                        sub = sub.child(tree_message(error.clone(), 52.0, theme.danger));
+                    }
+                    Loadable::Loaded(sequences) => {
+                        for (index, name) in sequences.iter().enumerate() {
+                            let element = self.render_sequence_leaf(
+                                connection_index,
+                                database_index,
+                                index,
+                                name,
+                                indent + 18.0,
+                                cx,
+                            );
+                            let nav = NavRow::new(
+                                format!("seq-{connection_index}-{database_index}-{name}"),
+                                name.clone(),
+                            );
+                            sub = sub.child(self.nav_row(element, nav));
+                        }
+                    }
+                },
                 Category::Queries => {
                     for query in saved_queries.iter().filter(|query| {
                         query.database == database.name
@@ -3611,6 +3692,57 @@ impl TreePane {
         self.nav_depth.set(depth);
 
         div().flex().flex_col().w_full().child(row).child(sub)
+    }
+
+    /// One sequence leaf under the connection tree's 序列 category (PostgreSQL). A sequence has
+    /// no editor yet — the row just selects, like a catalog leaf.
+    fn render_sequence_leaf(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        index: usize,
+        name: &str,
+        indent: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let _ = index;
+        let theme = self.theme;
+        let row_id = format!("seq-{connection_index}-{database_index}-{name}");
+        let selected = self.selected.as_deref() == Some(row_id.as_str());
+        let click_id = row_id.clone();
+        let display = split_schema(name).map_or(name.to_string(), |(_, object)| object.to_string());
+        let row = div()
+            .id(SharedString::from(row_id))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(20.0))
+            .pl(px(indent))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .overflow_hidden()
+            .when(selected, move |style| {
+                style
+                    .bg(rgb(theme.tree_active_bg))
+                    .text_color(rgb(theme.tree_active_text))
+            })
+            .when(!selected, move |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.commit_pending_rename(cx);
+                this.selected_table = None;
+                window.focus(&this.focus, cx);
+                this.selected = Some(click_id.clone());
+                cx.notify();
+            }))
+            .child(chevron_spacer())
+            .child(tree_img("icons/dbeaver/sequence.svg"))
+            .child(div().flex_none().whitespace_nowrap().child(display));
+        row.into_any_element()
     }
 
     /// One stored routine leaf under the connection tree's Functions category.
@@ -3751,6 +3883,7 @@ impl TreePane {
         let database_name = database_name.to_string();
         let click_id = table_id.clone();
         let menu_id = table_id.clone();
+        let table_expanded = table.expanded;
         let app = self.app.clone();
         let menu_app = self.app.clone();
         let menu_name = table.name.clone();
@@ -3830,6 +3963,16 @@ impl TreePane {
                         // A plain click only selects the table (and updates the info pane);
                         // opening its data grid takes a double-click unless 单击模式 is on.
                         app.set_info_table(connection_index, database_index, table_name.clone());
+                        // DBeaver: the first click also expands the table's folder rows (the
+                        // 列 branch) — collapsing stays on the chevron.
+                        if !table_expanded && click_count == 1 {
+                            app.toggle_table_branch(
+                                connection_index,
+                                database_index,
+                                table_name.clone(),
+                                cx,
+                            );
+                        }
                     }
                 });
                 cx.notify();
@@ -4014,38 +4157,19 @@ impl TreePane {
             ));
         }
 
-        if table.partitioned {
-            let partitions_open = folder_open("partitions");
-            sub = sub.child(self.render_tree_folder(
-                connection_index,
-                database_index,
-                &table.name,
-                "partitions",
-                "icons/dbeaver/partition.svg",
-                indent,
-                Some(table.partitions.len()),
-                partitions_open,
-                cx,
-            ));
-            if partitions_open {
-                sub = sub.child(self.render_tree_partitions(
-                    connection_index,
-                    database_index,
-                    database_name,
-                    table,
-                    content_indent,
-                ));
-            }
-        }
-
         // The metadata folders share one `table_schema` fetch; DBeaver puts a table's primary
-        // and unique keys in 约束, with plain indexes kept in 索引.
+        // and unique keys in 约束, with plain indexes kept in 索引. The folder order follows
+        // DBeaver's tree: 列 → 约束 → 外键 → 索引 → 分区 → 触发器.
         for (id, icon) in [
             ("constraints", "icons/dbeaver/folder_constraint.svg"),
             ("foreign_keys", "icons/dbeaver/folder_link.svg"),
             ("indexes", "icons/dbeaver/folder.svg"),
+            ("partitions", "icons/dbeaver/partition.svg"),
             ("triggers", "icons/dbeaver/folder.svg"),
         ] {
+            if id == "partitions" && !table.partitioned {
+                continue;
+            }
             let open = folder_open(id);
             let count = match (&table.table_schema, id) {
                 (Some(Loadable::Loaded(schema)), "constraints") => Some(
@@ -4058,6 +4182,7 @@ impl TreePane {
                 (Some(Loadable::Loaded(schema)), "indexes") => {
                     Some(schema.indexes.iter().filter(|index| !index.primary).count())
                 }
+                (_, "partitions") => Some(table.partitions.len()),
                 (Some(Loadable::Loaded(schema)), "triggers") => Some(schema.triggers.len()),
                 _ => None,
             };
@@ -4073,13 +4198,23 @@ impl TreePane {
                 cx,
             ));
             if open {
-                sub = sub.child(self.render_tree_folder_items(
-                    connection_index,
-                    database_index,
-                    table,
-                    id,
-                    content_indent,
-                ));
+                if id == "partitions" {
+                    sub = sub.child(self.render_tree_partitions(
+                        connection_index,
+                        database_index,
+                        database_name,
+                        table,
+                        content_indent,
+                    ));
+                } else {
+                    sub = sub.child(self.render_tree_folder_items(
+                        connection_index,
+                        database_index,
+                        table,
+                        id,
+                        content_indent,
+                    ));
+                }
             }
         }
         sub.into_any_element()
@@ -4129,15 +4264,11 @@ impl TreePane {
             .cursor_pointer()
             .overflow_hidden()
             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+            .on_click(cx.listener(move |_this, event: &ClickEvent, _window, cx| {
                 // Ignore the second click of a double-click, so a folder toggles once per
-                // gesture instead of opening and immediately closing again.
-                let click_count = event.click_count();
-                let plain = this
-                    .app
-                    .upgrade()
-                    .is_some_and(|app| app.read(cx).click_is_plain(click_count));
-                if !plain {
+                // gesture instead of opening and immediately closing again. A plain click
+                // (count == 1) toggles in both click modes.
+                if event.click_count() > 1 {
                     return;
                 }
                 let _ = toggle_app.update(cx, |app, cx| {
@@ -4883,12 +5014,26 @@ impl Render for TreePane {
             };
             let app = app.read(cx);
             let search_query = tree_search_query(&app.tree_search);
+            // The snapshot is a deep copy of the whole connection tree; only rebuild it when one
+            // of its inputs changed. The revision hash covers the view state (layout, search,
+            // selection, remarks…), the epoch every data change (a redraw_tree call bumps it —
+            // it also covers paths the hash skips, like a table's column branch). This keeps a
+            // redraw that only moved the selection, or re-ran during a spinner animation, from
+            // copying hundreds of tables again.
+            let epoch = app.tree_epoch;
+            let revision = app.tree_revision();
+            if self.snapshot_epoch != epoch || self.snapshot_revision != revision {
+                self.snapshot = Rc::new(snapshot_connections(app, search_query.as_deref()));
+                self.snapshot_epoch = epoch;
+                self.snapshot_revision = revision;
+            }
+            let connections = Rc::clone(&self.snapshot);
             (
                 app.theme,
                 app.nav_font(),
                 app.nav_font_size(),
                 app.ui_ctrl_wheel_zoom,
-                snapshot_connections(app, search_query.as_deref()),
+                connections,
                 app.tree_layout.clone(),
                 app.rename_row(RowPane::Tree),
                 app.group_rename
@@ -5277,6 +5422,7 @@ mod nav_tests {
             tables: Loadable::Loaded(tables),
             table_statuses: Loadable::Idle,
             routines: Loadable::Idle,
+            sequences: Loadable::Idle,
             opened: true,
             expanded: false,
             categories: CategoryExpansion::default(),
@@ -5477,6 +5623,7 @@ mod nav_tests {
             name: "ORDER.ORDER_INFO".into(),
             display: "ORDER_INFO".into(),
             is_view: false,
+            materialized: false,
             schema: Some("ORDER".into()),
             remark: None,
             expanded: false,
@@ -5507,6 +5654,7 @@ mod nav_tests {
             name: "users".into(),
             display: "users".into(),
             is_view: false,
+            materialized: false,
             schema: None,
             remark: None,
             expanded: false,

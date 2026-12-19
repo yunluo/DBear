@@ -1081,6 +1081,15 @@ pub trait Connection: Send + Sync {
     // Drivers without an equivalent capability keep the defaults, which report the feature as
     // unsupported rather than silently succeeding.
 
+    /// List a database's sequences as `schema.name`, ordered by name. Only engines with sequence
+    /// objects (PostgreSQL) implement it; the connection tree's 序列 category stays hidden for
+    /// the others.
+    async fn list_sequences(&self, _database: &str) -> Result<Vec<String>> {
+        Err(Error::Query(
+            "sequences are not supported by this driver".to_string(),
+        ))
+    }
+
     /// List a database's stored routines (functions and procedures), ordered by name, with the
     /// metadata the routine list and the editor's 信息 tab show.
     async fn list_routine_infos(&self, _database: &str) -> Result<Vec<RoutineInfo>> {

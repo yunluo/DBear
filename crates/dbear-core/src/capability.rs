@@ -31,6 +31,9 @@ pub enum DriverCapability {
     /// it to hide the SQL-only categories (views/routines/backups) and to switch the query editor
     /// to the document language, while the data grid, filter and row form stay the table ones.
     Documents,
+    /// Sequence objects (PostgreSQL): the connection tree shows a 序列 category whose names come
+    /// from [`crate::Connection::list_sequences`].
+    Sequences,
 }
 
 /// The set of capabilities an engine supports.

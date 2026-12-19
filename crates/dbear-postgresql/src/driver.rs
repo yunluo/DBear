@@ -201,6 +201,7 @@ impl Driver for PostgresDriver {
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)
                 .with(DriverCapability::Schemas)
+                .with(DriverCapability::Sequences)
                 .with(DriverCapability::Transactions),
             database_editor: self.database_editor(),
             // Do not mirror libpq's downgrade-prone `sslmode=prefer` default. Require an

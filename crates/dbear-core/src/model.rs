@@ -240,6 +240,10 @@ pub struct TableInfo {
     /// For a view, whether it is updatable (`IS_UPDATABLE = YES`); always `false` for a table.
     #[serde(default)]
     pub updatable: bool,
+    /// For a view, whether it is materialized (PostgreSQL `relkind = 'm'`): the navigator keeps
+    /// these in their own 物化视图 folder, like DBeaver's Materialized Views.
+    #[serde(default)]
+    pub materialized: bool,
     /// Whether the table is itself partitioned (PostgreSQL `relkind = 'p'`), so the navigator
     /// offers its partitions as leaves instead of treating it as a plain table.
     #[serde(default)]

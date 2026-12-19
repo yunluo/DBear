@@ -46,6 +46,9 @@ impl AppView {
     /// The redraw is deferred: most of these changes come from a click on a tree row, and the
     /// tree is still handling that click — updating it right away would re-enter it.
     pub(super) fn redraw_tree(&mut self, cx: &mut Context<'_, Self>) {
+        // Invalidate the tree pane's snapshot cache (see `TreePane::snapshot`): something in the
+        // tree's data changed, and the revision hash does not cover every one of those paths.
+        self.tree_epoch += 1;
         let pane = self.tree_pane.clone();
         cx.defer(move |cx| {
             pane.update(cx, |_, cx| cx.notify());
@@ -1132,6 +1135,7 @@ impl AppView {
                                             tables: existing.tables,
                                             table_statuses: existing.table_statuses,
                                             routines: existing.routines,
+                                            sequences: existing.sequences,
                                             opened: existing.opened,
                                             expanded: existing.expanded,
                                             categories: existing.categories,
@@ -1151,6 +1155,7 @@ impl AppView {
                                             tables: Loadable::Idle,
                                             table_statuses: Loadable::Idle,
                                             routines: Loadable::Idle,
+                                            sequences: Loadable::Idle,
                                             opened: false,
                                             expanded,
                                             categories: Default::default(),
@@ -1240,9 +1245,11 @@ impl AppView {
     }
 
     /// Open a database (double-click on its row, Enter, or the tree's 打开数据库 action): load its
-    /// tables/routines/schemas and show its object browser; an already-open database toggles its
-    /// expansion, exactly as before. A plain click that only selects the row goes through
-    /// [`Self::show_database_objects`] instead, so it never loads or re-expands anything.
+    /// tables/routines/schemas and show its object browser. An already-open database stays open
+    /// and keeps its expansion — this never collapses anything, which is what makes the plain
+    /// click able to use it as "expand the branch" too (DBeaver's single-click behaviour).
+    /// A plain click that only selects the row goes through [`Self::show_database_objects`]
+    /// instead, so it never loads or re-expands anything.
     pub(super) fn open_database(
         &mut self,
         connection_index: usize,
@@ -1266,11 +1273,10 @@ impl AppView {
             && let Loadable::Loaded(databases) = &mut node.databases
             && let Some(database) = databases.get_mut(database_index)
         {
-            if database.opened {
-                database.expanded = !database.expanded;
-            } else {
+            // Opening never collapses: a double-click on an expanded database keeps it expanded
+            // (DBeaver) — collapsing is the chevron's job ([`Self::toggle_database_expanded`]).
+            if !database.opened {
                 database.opened = true;
-                database.expanded = true;
                 just_opened = true;
                 if matches!(database.tables, Loadable::Idle | Loadable::Failed(_)) {
                     should_load = true;
@@ -1290,6 +1296,7 @@ impl AppView {
                     should_load_schemas = true;
                 }
             }
+            database.expanded = true;
         }
 
         if should_load
@@ -1358,6 +1365,37 @@ impl AppView {
             self.active_design = None;
         }
 
+        self.schedule_settings_save(cx);
+        self.redraw_tree(cx);
+        cx.notify();
+    }
+
+    /// The database row's chevron: a closed database opens (loads and expands), an open one
+    /// toggles its expansion. Opening/collapsing from the row itself never collapses — only the
+    /// chevron does (DBeaver's tree: click a row to expand it, click its arrow to fold it).
+    pub(super) fn toggle_database_expanded(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let opened = self
+            .connections
+            .get(connection_index)
+            .is_some_and(|node| {
+                matches!(&node.databases,
+                    Loadable::Loaded(databases) if databases.get(database_index).is_some_and(|d| d.opened))
+            });
+        if !opened {
+            self.open_database(connection_index, database_index, cx);
+            return;
+        }
+        if let Some(node) = self.connections.get_mut(connection_index)
+            && let Loadable::Loaded(databases) = &mut node.databases
+            && let Some(database) = databases.get_mut(database_index)
+        {
+            database.expanded = !database.expanded;
+        }
         self.schedule_settings_save(cx);
         self.redraw_tree(cx);
         cx.notify();
@@ -1603,10 +1641,17 @@ impl AppView {
         if category == Category::Backups && !self.driver_supports_backup(connection_index) {
             return;
         }
+        // Only a sequence engine (PostgreSQL) has a 序列 category to open.
+        if category == Category::Sequences
+            && !self.driver_supports(connection_index, DriverCapability::Sequences)
+        {
+            return;
+        }
         self.clear_tree_selection(cx);
         self.clear_info_selection();
         let mut should_load = false;
         let mut should_load_routines = false;
+        let mut should_load_sequences = false;
         if let Some(node) = self.connections.get_mut(connection_index)
             && let Loadable::Loaded(databases) = &mut node.databases
             && let Some(database) = databases.get_mut(database_index)
@@ -1621,8 +1666,10 @@ impl AppView {
                     .toggle(category),
                 None => database.categories.toggle(category),
             }
-            if matches!(category, Category::Tables | Category::Views)
-                && matches!(database.tables, Loadable::Idle | Loadable::Failed(_))
+            if matches!(
+                category,
+                Category::Tables | Category::Views | Category::MaterializedViews
+            ) && matches!(database.tables, Loadable::Idle | Loadable::Failed(_))
             {
                 should_load = true;
             }
@@ -1630,6 +1677,12 @@ impl AppView {
                 && matches!(database.routines, Loadable::Idle | Loadable::Failed(_))
             {
                 should_load_routines = true;
+            }
+            // 序列 fetches its own names on the first expand, like 函数 fetches its routines.
+            if category == Category::Sequences
+                && matches!(database.sequences, Loadable::Idle | Loadable::Failed(_))
+            {
+                should_load_sequences = true;
             }
         }
 
@@ -1645,6 +1698,13 @@ impl AppView {
             && let Some(name) = self.database_name(connection_index, database_index)
         {
             self.load_routines(connection_index, database_index, connection, name, cx);
+        }
+
+        if should_load_sequences
+            && let Some(connection) = self.connection_arc(connection_index)
+            && let Some(name) = self.database_name(connection_index, database_index)
+        {
+            self.load_sequences(connection_index, database_index, connection, name, cx);
         }
 
         if category == Category::Backups {
@@ -1696,14 +1756,13 @@ impl AppView {
     }
 
     /// Handle a double-click on a schema tree row: open the schema (highlight it, expand it and show
-    /// its objects) when it is not already open and showing, otherwise collapse/expand it like a
-    /// plain node.
+    /// its objects).
     ///
-    /// "Already open" needs both the schema's own `opened_schemas` flag and the content pane showing
-    /// it. The pane alone is not enough: expanding a schema's categories shows them without opening
-    /// the schema, and using only the pane made a double-click merely toggle the expansion — the
-    /// schema stayed grey (unopened) and the tree search, which only searches opened schemas, could
-    /// not find its tables.
+    /// A double-click never collapses an already-open schema (DBeaver: double-click opens; folding
+    /// is the chevron's). "Already open" needs both the schema's own `opened_schemas` flag and the
+    /// content pane showing it: expanding a schema's categories shows them without opening the
+    /// schema, and using only the pane left the schema grey (unopened), invisible to the tree
+    /// search (which only searches opened schemas).
     pub(super) fn select_schema(
         &mut self,
         connection_index: usize,
@@ -1711,7 +1770,20 @@ impl AppView {
         schema: String,
         cx: &mut Context<'_, Self>,
     ) {
-        self.clear_tree_selection(cx);
+        self.open_schema(connection_index, database_index, schema, cx);
+    }
+
+    /// Expand a schema's branch from a plain click on its row: a closed schema is opened first
+    /// (loading its objects), an open-but-collapsed one re-expands, and an expanded one keeps its
+    /// state — a plain click never collapses (that stays on the chevron
+    /// [`Self::expand_schema`]).
+    pub(super) fn ensure_schema_expanded(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        schema: String,
+        cx: &mut Context<'_, Self>,
+    ) {
         let opened = self
             .connections
             .get(connection_index)
@@ -1720,17 +1792,18 @@ impl AppView {
                 _ => None,
             })
             .is_some_and(|database| database.opened_schemas.contains(&schema));
-        let pane_shows = self.object_pane.as_ref().is_some_and(|pane| {
-            let pane = pane.read(cx);
-            pane.connection_index == connection_index
-                && pane.database_index == database_index
-                && pane.schema.as_deref() == Some(schema.as_str())
-        });
-        if opened && pane_shows {
-            self.toggle_schema(connection_index, database_index, schema, cx);
-        } else {
+        if !opened {
             self.open_schema(connection_index, database_index, schema, cx);
+            return;
         }
+        if let Some(node) = self.connections.get_mut(connection_index)
+            && let Loadable::Loaded(databases) = &mut node.databases
+            && let Some(database) = databases.get_mut(database_index)
+        {
+            database.expanded_schemas.insert(schema);
+        }
+        self.redraw_tree(cx);
+        cx.notify();
     }
 
     /// Expand or collapse a schema from its chevron or the Right arrow. A schema that was never
@@ -2428,6 +2501,51 @@ impl AppView {
                 }
                 view.notify_object_pane(cx);
                 view.finish_object_refresh(connection_index, database_index, routines_ok, cx);
+                view.redraw_tree(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load a database's sequences (`schema.name`) for the tree's 序列 category (PostgreSQL).
+    /// Unlike the routines there is no Functions tab behind them — the tree redraw is the only
+    /// consumer.
+    pub(super) fn load_sequences(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        connection: Arc<dyn Connection>,
+        database_name: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(node) = self.connections.get_mut(connection_index)
+            && let Loadable::Loaded(databases) = &mut node.databases
+            && let Some(database) = databases.get_mut(database_index)
+        {
+            database.sequences = Loadable::Loading;
+        }
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move { connection.list_sequences(&database_name).await })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                if let Some(node) = view.connections.get_mut(connection_index)
+                    && let Loadable::Loaded(databases) = &mut node.databases
+                    && let Some(database) = databases.get_mut(database_index)
+                {
+                    database.sequences = match result {
+                        Ok(sequences) => Loadable::Loaded(sequences),
+                        Err(error) => Loadable::Failed(error.to_string()),
+                    };
+                }
                 view.redraw_tree(cx);
                 cx.notify();
             });
@@ -3423,6 +3541,7 @@ mod tests {
             tables: Loadable::Idle,
             table_statuses: Loadable::Idle,
             routines: Loadable::Idle,
+            sequences: Loadable::Idle,
             opened: true,
             expanded: true,
             categories: Default::default(),
