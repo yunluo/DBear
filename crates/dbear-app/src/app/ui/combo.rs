@@ -301,18 +301,6 @@ impl ComboBox {
     /// A host that reads its model in the same gesture as another control (the grid filter's 应用)
     /// consults it anyway, which guarantees the applied condition matches what the trigger shows
     /// even if the model update was missed.
-    pub(crate) fn active_value(&self, cx: &App) -> Option<String> {
-        if let Some(picked) = &self.picked {
-            return Some(picked.clone());
-        }
-        let selected = match self.state.as_ref() {
-            Some(ComboBacking::Single(state)) => state.read(cx).selected_value().cloned(),
-            Some(ComboBacking::Multiple(state)) => state.read(cx).selected_value(),
-            None => None,
-        };
-        selected.or_else(|| (!self.selected.is_empty()).then(|| self.selected.clone()))
-    }
-
     pub(crate) fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.enabled == enabled {
             return;

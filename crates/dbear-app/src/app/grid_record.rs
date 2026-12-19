@@ -1757,6 +1757,10 @@ impl GridView {
             root = root.child(self.render_show_sql_backdrop(cx));
             root = root.child(self.render_show_sql_popup(cx));
         }
+        if self.state.show_toolbar && self.page_size_menu_open {
+            root = root.child(self.render_record_limit_backdrop(cx));
+            root = root.child(self.render_record_limit_popup(cx));
+        }
         let pane_bounds = self.grid_pane_bounds.clone();
         root = root.on_children_prepainted(move |bounds, _window, _cx| {
             let union = bounds.iter().copied().reduce(|a, b| a.union(&b));
@@ -1966,9 +1970,6 @@ impl GridView {
                 }),
         );
 
-        if self.state.show_toolbar && self.page_size_menu_open {
-            root = root.child(self.render_record_limit_panel(cx));
-        }
         if let Some(panel) = self.render_value_editor(window, cx) {
             root = root.child(panel);
         }

@@ -111,6 +111,14 @@ pub(super) fn column_filter_label(
     }
 }
 
+/// The system clipboard's text when it holds a non-blank value, for the 剪贴板的值 filter rows.
+fn clipboard_filter_value(cx: &App) -> Option<String> {
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
 /// A cell value for a menu label: on one line, and cut with an ellipsis once it would crowd the row.
 fn short_filter_value(value: &str) -> String {
     let mut text = value.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -261,27 +269,32 @@ pub(super) struct ColumnMenuModel {
     /// The current row's value of the column as the cells display it. `None` (a NULL cell, or no
     /// rows to read) hides the 单元格的值 rows.
     pub cell_value: Option<String>,
-    /// The value comparisons the column's type offers, for both value sections.
+    /// The system clipboard's text, trimmed, when it holds one; hides the 剪贴板的值 rows when
+    /// `None`.
+    pub clipboard_value: Option<String>,
+    /// The value comparisons the column's type offers, for every value section.
     pub filters: Vec<ColumnFilter>,
     /// The column may be NULL, so the menu offers the `IS NULL` / `IS NOT NULL` rows.
     pub nullable: bool,
     /// The column carries a filter of its own, so its 删除过滤器 row is shown.
     pub filtered: bool,
-    /// Some filter or ordering is applied, so 移除所有过滤/排序 applies.
-    pub anything_to_remove: bool,
 }
 
 impl GridView {
-    pub(super) fn column_menu_model(&self, index: usize) -> Option<ColumnMenuModel> {
+    pub(super) fn column_menu_model(
+        &self,
+        index: usize,
+        clipboard_value: Option<String>,
+    ) -> Option<ColumnMenuModel> {
         let column = self.state.columns.get(index)?;
         Some(ColumnMenuModel {
             column: column.name.clone(),
             sort: self.column_sort_direction(&column.name),
             cell_value: self.current_cell_text(index),
+            clipboard_value,
             filters: column_value_filters(&column.data_type).to_vec(),
             nullable: column.nullable,
             filtered: self.column_has_filter(&column.name),
-            anything_to_remove: self.has_any_filter_or_sort(),
         })
     }
 
@@ -443,13 +456,15 @@ impl GridView {
         if self.state.sql.is_some() || self.state.key_status.is_some() {
             return;
         }
-        let nodes = with_column_filter(&self.state.filters, column, filter, value);
+        let current = self.state.effective_filter_nodes();
+        let nodes = with_column_filter(&current, column, filter, value);
         self.apply_filter_nodes(nodes, cx);
     }
 
     /// 删除过滤器: drop every condition on the column; the other columns keep theirs.
     pub(super) fn clear_column_filter(&mut self, column: &str, cx: &mut Context<'_, Self>) {
-        let nodes = without_column_filters(&self.state.filters, column);
+        let current = self.state.effective_filter_nodes();
+        let nodes = without_column_filters(&current, column);
         self.apply_filter_nodes(nodes, cx);
     }
 
@@ -479,21 +494,13 @@ impl GridView {
     }
 
     /// The 排序/过滤设置 dialog's two fields, filled from what the grid applies now: the `WHERE`
-    /// in the engine's own SQL (the structured conditions rendered with their values, plus the
-    /// filter bar's expression) and the ordering as `title DESC, course_id`.
+    /// in the engine's own SQL (the same concrete text the filter bar shows) and the ordering as
+    /// `title DESC, course_id`.
     pub(super) fn filter_settings_text(&self) -> (String, String) {
-        let mut where_text =
-            crate::session::filter_display_fragment(&self.state.filters, self.state.dialect)
-                .unwrap_or_default();
-        let expression = self.state.filter_expression.trim();
-        if !expression.is_empty() {
-            if where_text.is_empty() {
-                where_text = expression.to_string();
-            } else {
-                where_text = format!("{where_text} AND ({expression})");
-            }
-        }
-        (where_text, order_by_text(&self.state.sort_rules))
+        (
+            self.state.filter_bar_text(),
+            order_by_text(&self.state.sort_rules),
+        )
     }
 
     /// Parse the dialog's ordering field against the table's columns (see [`parse_order_by_text`]).
@@ -620,7 +627,7 @@ impl AppView {
     /// A column-menu row's handler: run `action` on `grid` once the menu's own update is over. A
     /// grid action may come back to `AppView` for the unsaved-changes confirmation, and re-entering
     /// an entity that is still being updated aborts the app.
-    fn grid_menu_action(
+    pub(super) fn grid_menu_action(
         grid: &Entity<GridView>,
         action: impl Fn(&mut GridView, &mut Context<'_, GridView>) + 'static,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -635,9 +642,9 @@ impl AppView {
         }
     }
 
-    /// The column menu's items, in DBeaver's order: the ordering, 按数值过滤, the cell-value rows,
-    /// the 自定义 rows, the null checks, the column's own filter, the saved default filter, the
-    /// whole-grid actions and the settings dialog.
+    /// The column funnel menu's items, in DBeaver's order: the ordering, 按数值过滤, the
+    /// cell-value / 自定义 / 剪贴板 value rows, the null checks, the column's own filter, the
+    /// saved default filter, the whole-grid actions and the settings dialog.
     pub(super) fn grid_column_menu_items(
         &self,
         grid_id: u64,
@@ -647,7 +654,8 @@ impl AppView {
         let Some(grid) = self.find_grid(grid_id, cx) else {
             return MenuItemList::new();
         };
-        let Some(model) = grid.read(cx).column_menu_model(column) else {
+        let clipboard = clipboard_filter_value(cx);
+        let Some(model) = grid.read(cx).column_menu_model(column, clipboard) else {
             return MenuItemList::new();
         };
         let name = model.column.clone();
@@ -665,11 +673,34 @@ impl AppView {
                 }),
             ));
         }
+        items = items.child(PopupMenuItem::separator());
+        for item in self.grid_filter_menu_items(grid_id, Some(column), &grid, cx) {
+            items = items.child(item);
+        }
+        items
+    }
 
-        let values_grid = grid.clone();
-        let mut items = items
-            .child(PopupMenuItem::separator())
-            .child(self.context_item_shortcut(
+    /// The filter rows DBeaver's F11 filter menu shows for a column (and the grid right-click
+    /// menu's 筛选 submenu): 按数值过滤, the Cell value / Custom / Clipboard comparisons, the null
+    /// checks, the column's own filter reset, the saved default filter, 移除所有过滤/排序 and the
+    /// 自定义过滤 dialog. `column` is `None` when the menu was opened away from any column; the
+    /// whole-grid rows still show then.
+    pub(super) fn grid_filter_menu_items(
+        &self,
+        grid_id: u64,
+        column: Option<usize>,
+        grid: &Entity<GridView>,
+        cx: &mut Context<'_, Self>,
+    ) -> MenuItemList {
+        let mut items = MenuItemList::new();
+        let model = column.and_then(|column| {
+            let clipboard = clipboard_filter_value(cx);
+            grid.read(cx).column_menu_model(column, clipboard)
+        });
+        if let (Some(column), Some(model)) = (column, model.as_ref()) {
+            let name = model.column.clone();
+            let values_grid = grid.clone();
+            items = items.child(self.context_item_shortcut(
                 "grid-column-values",
                 t!("grid.column_menu.filter_by_value").to_string(),
                 self.command_shortcut_label("grid.filter_by_value", cx.platform_info().os),
@@ -682,62 +713,82 @@ impl AppView {
                 },
             ));
 
-        if let Some(value) = model.cell_value.as_deref() {
+            if let Some(value) = model.cell_value.as_deref() {
+                items = items.child(PopupMenuItem::label(
+                    t!("grid.column_menu.cell_value").to_string(),
+                ));
+                for filter in model.filters.iter().copied() {
+                    let column = name.clone();
+                    let value = value.to_string();
+                    items = items.child(self.context_item(
+                        "grid-column-cell-filter",
+                        column_filter_label(&name, filter, Some(value.as_str())),
+                        Self::grid_menu_action(grid, move |grid, cx| {
+                            grid.apply_column_filter(&column, filter, &value, cx)
+                        }),
+                    ));
+                }
+            }
             items = items.child(PopupMenuItem::label(
-                t!("grid.column_menu.cell_value").to_string(),
+                t!("grid.column_menu.custom").to_string(),
             ));
             for filter in model.filters.iter().copied() {
                 let column = name.clone();
-                let value = value.to_string();
                 items = items.child(self.context_item(
-                    "grid-column-cell-filter",
-                    column_filter_label(&name, filter, Some(value.as_str())),
-                    Self::grid_menu_action(&grid, move |grid, cx| {
-                        grid.apply_column_filter(&column, filter, &value, cx)
-                    }),
-                ));
-            }
-        }
-        items = items.child(PopupMenuItem::label(
-            t!("grid.column_menu.custom").to_string(),
-        ));
-        for filter in model.filters.iter().copied() {
-            let column = name.clone();
-            items = items.child(self.context_item(
-                "grid-column-custom-filter",
-                column_filter_label(&name, filter, None),
-                cx.listener(move |this, _event, _window, cx| {
-                    this.context_menu = None;
-                    this.open_grid_filter_value_dialog(grid_id, column.clone(), filter, cx);
-                }),
-            ));
-        }
-        if model.nullable {
-            for filter in [ColumnFilter::IsNull, ColumnFilter::IsNotNull] {
-                let column = name.clone();
-                items = items.child(self.context_item(
-                    "grid-column-null-filter",
+                    "grid-column-custom-filter",
                     column_filter_label(&name, filter, None),
-                    Self::grid_menu_action(&grid, move |grid, cx| {
-                        grid.apply_column_filter(&column, filter, "", cx)
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        this.open_grid_filter_value_dialog(grid_id, column.clone(), filter, cx);
                     }),
                 ));
             }
-        }
-        if model.filtered {
-            let column = name.clone();
-            items = items
-                .child(PopupMenuItem::separator())
-                .child(self.context_item(
-                    "grid-column-clear-filter",
-                    t!("grid.column_menu.remove_column_filter", column = name).to_string(),
-                    Self::grid_menu_action(&grid, move |grid, cx| {
-                        grid.clear_column_filter(&column, cx)
-                    }),
+            if let Some(value) = model.clipboard_value.as_deref() {
+                items = items.child(PopupMenuItem::label(
+                    t!("grid.column_menu.clipboard_value").to_string(),
                 ));
+                for filter in model.filters.iter().copied() {
+                    let column = name.clone();
+                    let value = value.to_string();
+                    items = items.child(self.context_item(
+                        "grid-column-clipboard-filter",
+                        column_filter_label(&name, filter, Some(value.as_str())),
+                        Self::grid_menu_action(grid, move |grid, cx| {
+                            grid.apply_column_filter(&column, filter, &value, cx)
+                        }),
+                    ));
+                }
+            }
+            if model.nullable {
+                for filter in [ColumnFilter::IsNull, ColumnFilter::IsNotNull] {
+                    let column = name.clone();
+                    items = items.child(self.context_item(
+                        "grid-column-null-filter",
+                        column_filter_label(&name, filter, None),
+                        Self::grid_menu_action(grid, move |grid, cx| {
+                            grid.apply_column_filter(&column, filter, "", cx)
+                        }),
+                    ));
+                }
+            }
+            if model.filtered {
+                let column = name.clone();
+                items = items
+                    .child(PopupMenuItem::separator())
+                    .child(self.context_item(
+                        "grid-column-clear-filter",
+                        t!("grid.column_menu.remove_column_filter", column = name).to_string(),
+                        Self::grid_menu_action(grid, move |grid, cx| {
+                            grid.clear_column_filter(&column, cx)
+                        }),
+                    ));
+            }
         }
 
-        items = items.child(PopupMenuItem::separator());
+        let anything_to_remove = grid.read(cx).has_any_filter_or_sort();
+        if model.is_some() {
+            items = items.child(PopupMenuItem::separator());
+        }
         items = items.child(self.context_item_icon(
             "grid-column-save-filter",
             t!("grid.column_menu.save_default").to_string(),
@@ -759,12 +810,12 @@ impl AppView {
             ));
         }
         let remove_label = t!("grid.column_menu.remove_all").to_string();
-        items = items.child(if model.anything_to_remove {
+        items = items.child(if anything_to_remove {
             self.context_item_icon(
                 "grid-column-clear-all",
                 remove_label,
                 "icons/cross.svg",
-                Self::grid_menu_action(&grid, |grid, cx| grid.clear_all_filters_and_sorts(cx)),
+                Self::grid_menu_action(grid, |grid, cx| grid.clear_all_filters_and_sorts(cx)),
             )
         } else {
             self.context_item_icon_disabled(
@@ -789,7 +840,7 @@ impl AppView {
 
     /// One of the menu's two Order by rows: an arrow icon on the left and, while the column is
     /// ordered that way, a check mark on the right (the kit's own check would replace the icon).
-    fn column_menu_sort_item(
+    pub(super) fn column_menu_sort_item(
         &self,
         grid: &Entity<GridView>,
         column: &str,

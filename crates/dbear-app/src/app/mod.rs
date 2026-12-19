@@ -2283,8 +2283,8 @@ struct GridView {
     page_input: String,
     page_input_view: Entity<TextInput>,
     page_size_menu_open: bool,
-    /// The 限制记录 panel's page-size dropdown, created on its first render.
-    page_size_combo: Option<Entity<ComboBox>>,
+    /// The pager's record-limit trigger position, anchoring its drop-up menu above the footer.
+    limit_menu_anchor: Rc<RefCell<Point<Pixels>>>,
 
     /// Whether the 字段筛选 popup is open.
     field_filter_open: bool,
@@ -2682,8 +2682,9 @@ enum GridNav {
     /// discarded.
     ClearFilters,
     Refresh,
-    /// The page size to apply once the user confirms discarding pending edits.
-    PageSize(u64),
+    /// The record limit to apply once the user confirms discarding pending edits (`None` =
+    /// unlimited).
+    PageSize(Option<u64>),
     /// The filter a reference-navigation target applies once pending edits are discarded.
     SetFilters(Vec<FilterNode>),
     /// Discard the pending edits themselves (the Discard button or Esc).
@@ -2814,6 +2815,10 @@ const VALUE_FILTER_ROW_HEIGHT: f32 = 20.0;
 /// filter/field/value popups but above the grid body.
 const SQL_POPUP_BACKDROP_PRIORITY: usize = 90;
 const SQL_POPUP_PRIORITY: usize = 91;
+/// The deferred paint priority of the pager's record-limit drop-up menu and its click-away
+/// backdrop.
+const RECORD_LIMIT_BACKDROP_PRIORITY: usize = 92;
+const RECORD_LIMIT_POPUP_PRIORITY: usize = 93;
 /// The tallest the 值清单 popup's value list grows before it scrolls.
 const VALUE_FILTER_LIST_MAX_HEIGHT: f32 = 420.0;
 /// The popup's fixed chrome (header, search box, footer and the borders between them), reserved

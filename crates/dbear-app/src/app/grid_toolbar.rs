@@ -316,7 +316,7 @@ impl GridView {
     /// Open the 导出 confirmation with this grid's table pre-selected, offering the whole table or
     /// the rows currently on screen (which already carry the applied filter and sort). Table grids
     /// only.
-    fn open_grid_export(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_grid_export(&mut self, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some() || self.state.all_columns.is_empty() {
             return;
         }
@@ -672,19 +672,59 @@ impl GridView {
                     None,
                     cx.listener(|this, _event, _window, cx| this.last_page(cx)),
                 ))
-                .child(self.grid_icon_button(
-                    "grid-gear",
-                    "icons/gear.svg",
-                    if self.page_size_menu_open {
+                .child({
+                    // The record-limit trigger shows the active limit and opens the drop-up menu
+                    // above the footer; the wrapper records its position to anchor the menu.
+                    let anchor = self.limit_menu_anchor.clone();
+                    let limit_records = self.limit_records(cx);
+                    let limit_label = if limit_records {
+                        format_row_count(self.state.page_size)
+                    } else {
+                        t!("grid.limit_unlimited").to_string()
+                    };
+                    let tint = if self.page_size_menu_open {
                         theme.primary
                     } else {
                         muted
-                    },
-                    true,
-                    t!("grid.limit_records").to_string(),
-                    None,
-                    cx.listener(|this, _event, _window, cx| this.toggle_page_size_menu(cx)),
-                ))
+                    };
+                    div()
+                        .flex()
+                        .flex_none()
+                        .on_children_prepainted(move |bounds, _window, _cx| {
+                            if let Some(first) = bounds.first() {
+                                *anchor.borrow_mut() = Point::new(first.left(), first.top());
+                            }
+                        })
+                        .child(
+                            div()
+                                .id("grid-limit")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .h(px(22.0))
+                                .px(px(4.0))
+                                .flex_none()
+                                .rounded_sm()
+                                .text_size(px(11.0))
+                                .text_color(rgb(tint))
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                .tooltip(ui::text_tooltip(t!("grid.limit_records").to_string()))
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.toggle_page_size_menu(cx)
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/gear.svg")
+                                        .w(px(13.0))
+                                        .h(px(13.0))
+                                        .flex_none()
+                                        .text_color(rgb(tint)),
+                                )
+                                .child(limit_label),
+                        )
+                })
                 .child(self.render_form_toggle(cx))
         });
         // The pager sits where DBeaver's navigation toolbar does, right after the edit actions.
@@ -1227,56 +1267,119 @@ impl GridView {
             .child(self.page_input_view.clone())
     }
 
-    /// The collapsible "Limit Records [size] records per page" bar, revealed by the gear button.
-    /// Its controls sit at the right edge, directly above the pager they drive; the size itself is
-    /// a fixed-choice dropdown, so it can never hold a value the grid cannot page by.
-    pub(super) fn render_record_limit_panel(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
-        let theme = self.theme;
-        let limit_records = self.limit_records(cx);
-        let combo = self.page_size_combo(cx);
-        combo.update(cx, |combo, cx| combo.set_enabled(limit_records, cx));
+    /// The click-away backdrop of the pager's record-limit drop-up menu.
+    pub(super) fn render_record_limit_backdrop(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        deferred(
+            div()
+                .id("record-limit-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| this.close_page_size_menu(cx)),
+                ),
+        )
+        .with_priority(RECORD_LIMIT_BACKDROP_PRIORITY)
+        .into_any_element()
+    }
 
+    /// The pager's record-limit drop-up menu: the fixed page sizes and 不限, opening above the
+    /// footer from the limit trigger instead of adding a row above the footer.
+    pub(super) fn render_record_limit_popup(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let pane = *self.grid_pane_bounds.borrow();
+        let anchor = *self.limit_menu_anchor.borrow();
+        let width = 132.0;
+        let (anchor_x, anchor_y) = if anchor.x == px(0.0) && anchor.y == px(0.0) {
+            (
+                pane.left() + pane.size.width - px(32.0),
+                pane.top() + pane.size.height - px(26.0),
+            )
+        } else {
+            (anchor.x, anchor.y)
+        };
+        let rel_x = f32::from(anchor_x) - f32::from(pane.left());
+        let rel_top = f32::from(anchor_y) - f32::from(pane.top());
+        let max_left = (f32::from(pane.size.width) - width - 8.0).max(8.0);
+        let left = (rel_x - (width - 24.0)).clamp(8.0, max_left);
+        let bottom = (f32::from(pane.size.height) - rel_top + 4.0).max(28.0);
+
+        let limit_records = self.limit_records(cx);
+        let current = limit_records.then_some(self.state.page_size);
+        let mut rows = div().flex().flex_col().gap_0p5();
+        for size in PAGE_SIZE_OPTIONS {
+            rows = rows.child(self.record_limit_row(
+                format_row_count(size),
+                current == Some(size),
+                Some(size),
+            ));
+        }
+        rows = rows.child(
+            div()
+                .h(px(1.0))
+                .my(px(2.0))
+                .flex_none()
+                .bg(rgb(theme.border)),
+        );
+        rows = rows.child(self.record_limit_row(
+            t!("grid.limit_unlimited").to_string(),
+            current.is_none(),
+            None,
+        ));
+
+        let panel = ui::popup_panel(theme)
+            .id("record-limit-menu")
+            .left(px(left))
+            .bottom(px(bottom))
+            .w(px(width))
+            .p_1()
+            .child(rows);
+        deferred(panel)
+            .with_priority(RECORD_LIMIT_POPUP_PRIORITY)
+            .beyond_window()
+            .into_any_element()
+    }
+
+    /// One choice of the record-limit drop-up menu: the limit label, and a check mark while it is
+    /// the active choice.
+    fn record_limit_row(
+        &self,
+        label: String,
+        selected: bool,
+        limit: Option<u64>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let weak = self.self_weak.clone();
         div()
+            .id(SharedString::from(format!("record-limit-{label}")))
             .flex()
             .flex_row()
             .items_center()
-            .justify_end()
+            .justify_between()
             .gap_2()
-            .px_2()
             .h(px(24.0))
+            .px_2()
             .flex_none()
-            .w_full()
-            .bg(rgb(theme.toolbar_bg))
-            .border_t_1()
-            .border_color(rgb(theme.border))
-            .child(
-                div()
-                    .id("page-limit-toggle")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(|this, _event, _window, cx| this.toggle_limit_records(cx)),
-                    )
-                    .tooltip(ui::text_tooltip(
-                        t!("grid.limit_records_hint", max = NO_LIMIT_PAGE_SIZE).to_string(),
-                    ))
-                    .child(checkbox_box(limit_records, theme))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .child(t!("grid.limit_records").to_string()),
-                    ),
-            )
-            .child(combo)
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .child(t!("grid.records_per_page").to_string()),
-            )
-            .into_any_element()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .text_color(rgb(theme.text))
+            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            .on_click(move |_event, _window, cx| {
+                let _ = weak.update(cx, |grid, cx| grid.choose_record_limit(limit, cx));
+            })
+            .child(label)
+            .when(selected, |row| {
+                row.child(
+                    svg()
+                        .path("icons/check.svg")
+                        .w(px(13.0))
+                        .h(px(13.0))
+                        .flex_none()
+                        .text_color(rgb(theme.primary)),
+                )
+            })
     }
 
     /// The numeric value of a cell as the user currently sees it: a staged edit or pending

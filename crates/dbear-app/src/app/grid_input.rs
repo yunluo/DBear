@@ -573,6 +573,11 @@ impl GridView {
         cx: &mut Context<'_, Self>,
     ) {
         let keystroke = &event.keystroke;
+        if keystroke.key == "escape" && self.page_size_menu_open {
+            self.close_page_size_menu(cx);
+            cx.stop_propagation();
+            return;
+        }
         if keystroke.modifiers.control || keystroke.modifiers.platform {
             // Save works while the in-place editor holds focus too (the key bubbles up to here).
             if keystroke.key.eq_ignore_ascii_case("s") {

@@ -1456,7 +1456,7 @@ pub(crate) fn page_display_sql(
     let relation = display_table_reference(dialect, database, table);
 
     let mut sql = format!("SELECT * FROM {relation}");
-    sql.push_str(&filter_display_clause(filters, dialect));
+    sql.push_str(&filter_display_clause(filters, dialect, columns));
 
     let mut order = sorts
         .iter()
@@ -1497,50 +1497,159 @@ pub(crate) fn page_display_sql(
 
 /// A human-readable ` WHERE ...` for the status bar. Values are inlined here, unlike the
 /// parameterized query the driver builds.
-fn filter_display_clause(filter: &[FilterNode], dialect: DriverDialect) -> String {
-    match filter_display_fragment(filter, dialect) {
+fn filter_display_clause(
+    filter: &[FilterNode],
+    dialect: DriverDialect,
+    columns: &[ColumnInfo],
+) -> String {
+    match filter_display_fragment(filter, dialect, columns) {
         Some(expr) => format!(" WHERE {expr}"),
         None => String::new(),
     }
 }
 
+/// One rendered piece of a `WHERE` body and whether it needs parentheses when it sits beside
+/// another piece (a raw SQL expression or a multi-condition group).
+struct DisplayClause {
+    conjunction: FilterConjunction,
+    sql: String,
+    complex: bool,
+}
+
 /// The filter as one SQL `WHERE` body in `dialect`'s own spelling, values inlined; `None` when
-/// nothing effective remains. The status line and the 排序/过滤设置 dialog both show it.
+/// nothing effective remains. The filter bar, Show SQL and the 排序/过滤设置 dialog all show it.
+/// Parentheses are kept to what the tree actually needs: a group with one effective child and a
+/// sole raw expression do not gain another layer, so the concrete SQL stays readable.
 pub(crate) fn filter_display_fragment(
     filter: &[FilterNode],
     dialect: DriverDialect,
+    columns: &[ColumnInfo],
 ) -> Option<String> {
-    let mut clauses: Vec<String> = Vec::new();
-    for node in filter {
-        let piece = match node {
-            FilterNode::Condition(condition) => condition_display(condition, dialect),
-            FilterNode::Group(group) => {
-                if !group.enabled {
-                    None
-                } else {
-                    filter_display_fragment(&group.children, dialect)
-                        .map(|inner| format!("({inner})"))
-                }
-            }
-            FilterNode::Expression(expression) => expression.sql_fragment(),
-        };
-        let Some(piece) = piece else {
-            continue;
-        };
-        if clauses.is_empty() {
-            clauses.push(piece);
-        } else {
-            let conjunction = match node.conjunction() {
-                FilterConjunction::And => "AND",
-                FilterConjunction::Or => "OR",
-            };
-            clauses.push(format!("{conjunction} {piece}"));
-        }
-    }
-    (!clauses.is_empty()).then(|| clauses.join(" "))
+    let mut clauses = Vec::new();
+    collect_display_clauses(filter, dialect, columns, &mut clauses);
+    (!clauses.is_empty()).then(|| join_display_clauses(clauses))
 }
 
-fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Option<String> {
+fn collect_display_clauses(
+    filter: &[FilterNode],
+    dialect: DriverDialect,
+    columns: &[ColumnInfo],
+    out: &mut Vec<DisplayClause>,
+) {
+    for node in filter {
+        match node {
+            FilterNode::Condition(condition) => {
+                if let Some(sql) = condition_display(condition, dialect, columns) {
+                    out.push(DisplayClause {
+                        conjunction: condition.conjunction,
+                        sql,
+                        complex: false,
+                    });
+                }
+            }
+            FilterNode::Group(group) => {
+                if !group.enabled {
+                    continue;
+                }
+                let mut children = Vec::new();
+                collect_display_clauses(&group.children, dialect, columns, &mut children);
+                match children.len() {
+                    // A group with a single effective child is just that child, joined by the
+                    // group's own conjunction: no extra parentheses around it.
+                    0 => {}
+                    1 => {
+                        let mut only = children.remove(0);
+                        only.conjunction = group.conjunction;
+                        out.push(only);
+                    }
+                    _ => out.push(DisplayClause {
+                        conjunction: group.conjunction,
+                        sql: join_display_clauses(children),
+                        complex: true,
+                    }),
+                }
+            }
+            FilterNode::Expression(expression) => {
+                if !expression.enabled {
+                    continue;
+                }
+                let sql = expression.expression.trim();
+                if sql.is_empty() {
+                    continue;
+                }
+                out.push(DisplayClause {
+                    conjunction: expression.conjunction,
+                    sql: sql.to_string(),
+                    complex: !is_parenthesized(sql) && expression_has_top_level_logic(sql),
+                });
+            }
+        }
+    }
+}
+
+fn join_display_clauses(clauses: Vec<DisplayClause>) -> String {
+    let several = clauses.len() > 1;
+    let mut out = String::new();
+    for clause in clauses {
+        let piece = if clause.complex && several && !is_parenthesized(&clause.sql) {
+            format!("({})", clause.sql)
+        } else {
+            clause.sql
+        };
+        if !out.is_empty() {
+            out.push(' ');
+            out.push_str(match clause.conjunction {
+                FilterConjunction::And => "AND",
+                FilterConjunction::Or => "OR",
+            });
+            out.push(' ');
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+/// Whether `text` is already enclosed in one balanced pair of parentheses, so wrapping it again
+/// would only add noise. Parentheses inside quotes are ignored.
+fn is_parenthesized(text: &str) -> bool {
+    let text = text.trim();
+    if !text.starts_with('(') || !text.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if let Some(open) = quote {
+            if ch == open {
+                if chars.peek().is_some_and(|(_, next)| *next == open) {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' | '`' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && index + ch.len_utf8() != text.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    quote.is_none() && depth == 0
+}
+
+fn condition_display(
+    condition: &FilterCondition,
+    dialect: DriverDialect,
+    columns: &[ColumnInfo],
+) -> Option<String> {
     if !condition.enabled || condition.column.is_empty() {
         return None;
     }
@@ -1552,7 +1661,20 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
         return None;
     }
     let column = dialect.quote_identifier(&condition.column);
-    let value = quote_literal(&condition.value);
+    let numeric = columns
+        .iter()
+        .find(|info| info.name.eq_ignore_ascii_case(&condition.column))
+        .is_some_and(|info| is_numeric_type(&info.data_type));
+    // A numeric column keeps a numeric literal bare (`price > 58.5`), while text, dates and
+    // values that do not read as a number stay quoted as strings.
+    let literal = |value: &str| {
+        if numeric && value.trim().parse::<f64>().is_ok() {
+            value.trim().to_string()
+        } else {
+            quote_literal(value)
+        }
+    };
+    let value = literal(&condition.value);
     let piece = match operator {
         FilterOperator::Equal => format!("{column} = {value}"),
         FilterOperator::NotEqual => format!("{column} <> {value}"),
@@ -1596,11 +1718,11 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
         FilterOperator::IsNotEmpty => format!("({column} IS NOT NULL AND {column} <> '')"),
         FilterOperator::Between => format!(
             "{column} BETWEEN {value} AND {}",
-            quote_literal(&condition.value2)
+            literal(&condition.value2)
         ),
         FilterOperator::NotBetween => format!(
             "{column} NOT BETWEEN {value} AND {}",
-            quote_literal(&condition.value2)
+            literal(&condition.value2)
         ),
         FilterOperator::InList => {
             let values = condition.list_values();
@@ -1609,7 +1731,7 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
             }
             let list = values
                 .iter()
-                .map(|item| quote_literal(item))
+                .map(|item| literal(item))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{column} IN ({list})")
@@ -1621,13 +1743,114 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
             }
             let list = values
                 .iter()
-                .map(|item| quote_literal(item))
+                .map(|item| literal(item))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{column} NOT IN ({list})")
         }
     };
     Some(piece)
+}
+
+/// Whether a raw SQL expression contains a top-level `AND` / `OR`: such an expression needs
+/// parentheses when it sits beside another condition, while a plain comparison does not.
+fn expression_has_top_level_logic(text: &str) -> bool {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut word = String::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(open) = quote {
+            if ch == open {
+                if chars.peek() == Some(&open) {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' | '`' => {
+                if depth == 0 {
+                    words.push(std::mem::take(&mut word));
+                }
+                quote = Some(ch);
+            }
+            '(' => {
+                if depth == 0 {
+                    words.push(std::mem::take(&mut word));
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            _ if ch.is_alphanumeric() || ch == '_' => word.push(ch),
+            _ => {
+                if depth == 0 {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+        }
+    }
+    if depth == 0 {
+        words.push(word);
+    }
+    words
+        .iter()
+        .any(|word| word.eq_ignore_ascii_case("AND") || word.eq_ignore_ascii_case("OR"))
+}
+
+/// Whether a column's declared type is numeric, so its display SQL can keep a value unquoted.
+fn is_numeric_type(data_type: &str) -> bool {
+    let base = data_type
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base.is_empty() {
+        return false;
+    }
+    matches!(
+        base.as_str(),
+        "int"
+            | "integer"
+            | "smallint"
+            | "bigint"
+            | "tinyint"
+            | "mediumint"
+            | "int2"
+            | "int4"
+            | "int8"
+            | "serial"
+            | "bigserial"
+            | "smallserial"
+            | "number"
+            | "numeric"
+            | "decimal"
+            | "dec"
+            | "fixed"
+            | "real"
+            | "double"
+            | "double precision"
+            | "float"
+            | "float4"
+            | "float8"
+            | "money"
+            | "smallmoney"
+            | "year"
+            | "binary_float"
+            | "binary_double"
+    ) || base.ends_with("int")
+        || base.starts_with("int ")
+        || base.starts_with("float")
+        || base.starts_with("double")
 }
 
 impl GridState {
@@ -1667,14 +1890,32 @@ impl GridState {
 
     /// The filter tree as an engine-agnostic `WHERE`. Disabled/incomplete nodes are pruned here;
     /// the driver also skips them and drops any group left empty. A non-empty top-bar SQL
-    /// expression is appended as a single [`FilterNode::Expression`] node.
+    /// expression leads the conditions as a single [`FilterNode::Expression`] node.
     pub fn filter_conditions(&self) -> Vec<FilterNode> {
-        let mut nodes = self.filters.clone();
+        self.effective_filter_nodes()
+    }
+
+    /// The filter bar's expression followed by the structured conditions: the one filter model
+    /// structured actions edit (so a typed expression survives a column filter applied on top).
+    pub fn effective_filter_nodes(&self) -> Vec<FilterNode> {
+        let mut nodes: Vec<FilterNode> = Vec::new();
         let expression = self.filter_expression.trim();
         if !expression.is_empty() {
             nodes.push(FilterNode::Expression(FilterExpression::new(expression)));
         }
+        nodes.extend(self.filters.iter().cloned());
         nodes
+    }
+
+    /// The concrete SQL the filter bar shows: the typed expression as written, otherwise the
+    /// structured filters rendered with their values inlined in the connection's dialect. The
+    /// Show SQL statement's `WHERE` body is this same text, so the two always agree.
+    pub fn filter_bar_text(&self) -> String {
+        let expression = self.filter_expression.trim();
+        if !expression.is_empty() {
+            return expression.to_string();
+        }
+        filter_display_fragment(&self.filters, self.dialect, &self.all_columns).unwrap_or_default()
     }
 
     /// The enabled sort rules, in panel order, as an engine-agnostic `ORDER BY`.
@@ -1782,6 +2023,7 @@ impl GridState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbear_core::FilterGroup;
 
     fn columns(names: &[&str]) -> Vec<ColumnInfo> {
         names
@@ -2088,13 +2330,95 @@ mod tests {
         let clause = filter_display_clause(
             &[FilterNode::Expression(FilterExpression::new("id > 10"))],
             DriverDialect::Postgres,
+            &[],
         );
-        assert_eq!(clause, " WHERE (id > 10)");
+        assert_eq!(clause, " WHERE id > 10");
         let clause = filter_display_clause(
             &[FilterNode::Expression(FilterExpression::new("  "))],
             DriverDialect::Postgres,
+            &[],
         );
         assert_eq!(clause, "");
+    }
+
+    #[test]
+    fn the_display_sql_keeps_only_the_parentheses_the_filter_needs() {
+        let column = |name: &str, data_type: &str| ColumnInfo {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            generated: false,
+            comment: String::new(),
+        };
+        let table = vec![
+            column("price", "DECIMAL(10,2)"),
+            column("published", "BOOLEAN"),
+            column("title", "VARCHAR(100)"),
+        ];
+        let condition = |column: &str, operator: FilterOperator, value: &str| {
+            let mut item = FilterCondition::new(column);
+            item.operator = operator;
+            item.value = value.to_string();
+            FilterNode::Condition(item)
+        };
+        // Numeric values stay bare; text stays quoted.
+        let clause = filter_display_clause(
+            &[
+                condition("price", FilterOperator::GreaterThan, "58.5"),
+                condition("title", FilterOperator::Equal, "Ann's"),
+            ],
+            DriverDialect::Postgres,
+            &table,
+        );
+        assert_eq!(clause, " WHERE \"price\" > 58.5 AND \"title\" = 'Ann''s'");
+        // A typed expression joins without redundant parentheses; a top-level OR/AND in it does
+        // need one pair once another condition sits beside it.
+        let expression = |sql: &str| FilterNode::Expression(FilterExpression::new(sql));
+        let simple = vec![
+            expression("price > 40"),
+            condition("published", FilterOperator::Equal, "1"),
+        ];
+        assert_eq!(
+            filter_display_fragment(&simple, DriverDialect::Postgres, &table).as_deref(),
+            Some("price > 40 AND \"published\" = '1'")
+        );
+        let mixed = vec![
+            expression("price > 40 OR price < 5"),
+            condition("published", FilterOperator::Equal, "1"),
+        ];
+        assert_eq!(
+            filter_display_fragment(&mixed, DriverDialect::Postgres, &table).as_deref(),
+            Some("(price > 40 OR price < 5) AND \"published\" = '1'")
+        );
+        // One-child groups vanish, while a multi-row group keeps its single pair.
+        let single = FilterNode::Group(FilterGroup {
+            conjunction: FilterConjunction::And,
+            enabled: true,
+            children: vec![condition("price", FilterOperator::Equal, "1")],
+        });
+        assert_eq!(
+            filter_display_fragment(&[single], DriverDialect::Postgres, &table).as_deref(),
+            Some("\"price\" = 1")
+        );
+        let group = |value: &str| {
+            FilterNode::Group(FilterGroup {
+                conjunction: FilterConjunction::Or,
+                enabled: true,
+                children: vec![
+                    condition("price", FilterOperator::Equal, value),
+                    condition("published", FilterOperator::Equal, "1"),
+                ],
+            })
+        };
+        assert_eq!(
+            filter_display_fragment(&[group("1"), group("2")], DriverDialect::Postgres, &table)
+                .as_deref(),
+            Some(
+                "(\"price\" = 1 AND \"published\" = '1') OR (\"price\" = 2 AND \"published\" = '1')"
+            )
+        );
     }
 
     /// Each engine's paging statement is shown with its own quoting and paging syntax, so a

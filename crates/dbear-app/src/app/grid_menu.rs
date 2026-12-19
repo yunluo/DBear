@@ -309,6 +309,54 @@ impl GridView {
         serde_json::json!({ "insert": collection, "documents": documents })
     }
 
+    /// DBeaver's Copy column name(s): the selected columns' names, quoted for the connection's
+    /// dialect and joined with commas.
+    pub(super) fn copy_selected_column_names(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(selection) = self.effective_logical_selection() else {
+            return;
+        };
+        let (start_col, end_col) = selection.cols();
+        let dialect = self.state.dialect;
+        let names: Vec<String> = (start_col..=end_col)
+            .filter_map(|col| self.state.columns.get(col))
+            .map(|column| dialect.quote_identifier(&column.name))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let text = names.join(", ");
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        {
+            let mut clipboard = self.clipboard.borrow_mut();
+            clipboard.block = None;
+            clipboard.text = Some(text);
+        }
+        cx.notify();
+    }
+
+    /// DBeaver's Copy row number(s): the selected rows' visual numbers (1-based on this page).
+    pub(super) fn copy_selected_row_numbers(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(selection) = self.effective_logical_selection() else {
+            return;
+        };
+        let rows = selection.row_indices();
+        if rows.is_empty() {
+            return;
+        }
+        let text = rows
+            .iter()
+            .map(|row| (row + 1).to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        {
+            let mut clipboard = self.clipboard.borrow_mut();
+            clipboard.block = None;
+            clipboard.text = Some(text);
+        }
+        cx.notify();
+    }
+
     /// Copy the selected rows as `INSERT` statements.
     pub(super) fn copy_selection_as_insert(&mut self, cx: &mut Context<'_, Self>) {
         let Some(selection) = self.effective_logical_selection() else {

@@ -1642,11 +1642,43 @@ impl AppView {
                         record_mode,
                         referenceable,
                         virtualizable,
+                        can_record,
+                        can_add,
+                        can_filter,
+                        busy,
+                        column,
+                        column_name,
+                        sort_direction,
+                        can_export,
+                        paged,
+                        at_first,
+                        can_next,
+                        can_last,
+                        can_count,
                     ) = {
                         let g = grid.read(cx);
                         let referenceable = !g.state.table.is_empty()
                             && !g.state.documents
                             && g.state.key_status.is_none();
+                        // The clicked cell's column, else the active cell's one (a right-click on
+                        // the row gutter keeps the current cell's column context, like DBeaver).
+                        let column = cell
+                            .map(|(_, column)| column)
+                            .or_else(|| {
+                                g.state
+                                    .selection
+                                    .as_ref()
+                                    .map(|selection| selection.active_cursor().1)
+                            })
+                            .filter(|&column| column < g.state.visible_columns);
+                        let column_name = column
+                            .and_then(|column| g.state.columns.get(column))
+                            .map(|column| column.name.clone());
+                        let sort_direction = column_name
+                            .as_deref()
+                            .and_then(|name| g.column_sort_direction(name));
+                        let busy = g.busy.is_some() || g.state.loading;
+                        let paged = g.state.sql.is_none();
                         (
                             g.has_effective_selection(),
                             g.state.editable,
@@ -1663,89 +1695,117 @@ impl AppView {
                             referenceable
                                 && g.state.sql.is_none()
                                 && !g.state.connection_id.is_empty(),
+                            !g.state.all_columns.is_empty()
+                                && (g.record_view.is_some() || g.display_row_count() > 0),
+                            g.state.editable
+                                && g.busy.is_none()
+                                && g.state.visible_columns > 0
+                                && !g.state.loading,
+                            // Filters and ordering address a real table page; query results and
+                            // key-value overviews have no server-side filter tree to edit.
+                            g.state.sql.is_none() && g.state.key_status.is_none(),
+                            busy,
+                            column,
+                            column_name,
+                            sort_direction,
+                            g.state.sql.is_none() && !g.state.all_columns.is_empty(),
+                            paged,
+                            g.state.page_index == 0,
+                            paged && !busy && g.state.has_next(),
+                            paged
+                                && !busy
+                                && g.state
+                                    .last_page()
+                                    .is_some_and(|last| last > g.state.page_index),
+                            paged
+                                && g.state.total_rows.is_none()
+                                && !g.state.rows.is_empty()
+                                && !g.state.loading,
                         )
                     };
-                    let for_delete = grid.clone();
-                    let for_duplicate = grid.clone();
-                    let for_copy = grid.clone();
-                    let for_insert = grid.clone();
-                    let for_paste = grid.clone();
-                    let for_refresh = grid.clone();
-                    let for_null = grid.clone();
-                    let for_record = grid.clone();
                     let delete_label = if key_value {
                         t!("redis.key.delete_selected").to_string()
                     } else {
                         t!("grid.delete_rows").to_string()
                     };
-                    items = items.child(if deletable {
-                        self.context_item(
-                            "grid-ctx-delete",
-                            delete_label.clone(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                // The listener already runs inside `AppView::update`: stage the
-                                // rows here. Letting the grid update `AppView` would re-enter
-                                // this entity's update and abort the app. Staging only marks
-                                // the rows (red); the DELETE runs on 保存.
-                                for_delete.update(cx, |grid, cx| grid.stage_delete_rows(cx));
-                                cx.notify();
-                            }),
-                        )
-                    } else {
-                        self.context_item_disabled("grid-ctx-delete", delete_label)
-                    });
-                    if !key_value {
-                        items = items.child(if deletable {
-                            self.context_item(
-                                "grid-ctx-duplicate",
-                                t!("grid.duplicate_row").to_string(),
-                                cx.listener(move |this, _event, window, cx| {
-                                    this.context_menu = None;
-                                    for_duplicate
-                                        .update(cx, |grid, cx| grid.duplicate_row(window, cx));
-                                    cx.notify();
-                                }),
-                            )
-                        } else {
-                            self.context_item_disabled(
-                                "grid-ctx-duplicate",
-                                t!("grid.duplicate_row").to_string(),
-                            )
-                        });
-                    }
+
+                    // DBeaver's result-set context menu: Copy, Copy as, Paste, Generate SQL,
+                    // Filters, Order, Navigate, Edit, View, Layout, Virtual structure, Export,
+                    // Refresh.
+                    let copy_label = t!("grid.copy").to_string();
                     items = items.child(if has_selection {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "grid-ctx-copy",
-                            t!("grid.copy").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                for_copy.update(cx, |grid, cx| grid.copy_selection(cx));
-                                cx.notify();
+                            copy_label.clone(),
+                            Some("Ctrl+C".to_string()),
+                            Self::grid_menu_action(&grid, |grid, cx| grid.copy_selection(cx)),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-copy", copy_label)
+                    });
+
+                    let mut copy_as = MenuItemList::new();
+                    copy_as = copy_as.child(if !key_value && has_selection {
+                        self.context_item(
+                            "grid-ctx-copy-insert",
+                            t!("grid.context.copy_insert").to_string(),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                grid.copy_selection_as_insert(cx)
                             }),
                         )
                     } else {
-                        self.context_item_disabled("grid-ctx-copy", t!("grid.copy").to_string())
+                        self.context_item_disabled(
+                            "grid-ctx-copy-insert",
+                            t!("grid.context.copy_insert").to_string(),
+                        )
                     });
-                    if !key_value {
-                        items = items.child(if has_selection {
-                            self.context_item(
-                                "grid-ctx-copy-insert",
-                                t!("grid.copy_insert").to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    for_insert
-                                        .update(cx, |grid, cx| grid.copy_selection_as_insert(cx));
-                                    cx.notify();
-                                }),
-                            )
-                        } else {
-                            self.context_item_disabled(
-                                "grid-ctx-copy-insert",
-                                t!("grid.copy_insert").to_string(),
-                            )
-                        });
-                    }
+                    copy_as = copy_as.child(if has_selection {
+                        self.context_item(
+                            "grid-ctx-copy-columns",
+                            t!("grid.context.copy_columns").to_string(),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                grid.copy_selected_column_names(cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "grid-ctx-copy-columns",
+                            t!("grid.context.copy_columns").to_string(),
+                        )
+                    });
+                    copy_as = copy_as.child(if has_selection {
+                        self.context_item(
+                            "grid-ctx-copy-rows",
+                            t!("grid.context.copy_rows").to_string(),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                grid.copy_selected_row_numbers(cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "grid-ctx-copy-rows",
+                            t!("grid.context.copy_rows").to_string(),
+                        )
+                    });
+                    items = items.child(self.grid_submenu_item(
+                        t!("grid.context.copy_as").to_string(),
+                        copy_as,
+                        window,
+                        cx,
+                    ));
+
+                    let paste_label = t!("grid.paste").to_string();
+                    items = items.child(if editable {
+                        self.context_item_shortcut(
+                            "grid-ctx-paste",
+                            paste_label.clone(),
+                            Some("Ctrl+V".to_string()),
+                            Self::grid_menu_action(&grid, |grid, cx| grid.paste_clipboard(cx)),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-paste", paste_label)
+                    });
+
                     if !key_value && !documents && has_selection {
                         items = items.child(self.grid_generate_sql_submenu_item(
                             grid.clone(),
@@ -1753,28 +1813,147 @@ impl AppView {
                             cx,
                         ));
                     }
-                    items = items.child(if editable {
+
+                    items = items.child(PopupMenuItem::separator());
+
+                    if can_filter {
+                        let filter_items = self.grid_filter_menu_items(grid_id, column, &grid, cx);
+                        items = items.child(self.grid_submenu_item(
+                            t!("grid.context.filters").to_string(),
+                            filter_items,
+                            window,
+                            cx,
+                        ));
+                    }
+
+                    if can_filter && let Some(name) = column_name.as_deref() {
+                        let mut order = MenuItemList::new()
+                            .child(self.column_menu_sort_item(&grid, name, false, cx))
+                            .child(self.column_menu_sort_item(&grid, name, true, cx));
+                        if sort_direction.is_some() {
+                            let column = name.to_string();
+                            order = order.child(self.context_item(
+                                "grid-ctx-unsort",
+                                t!("grid.column_menu.unsort", column = name).to_string(),
+                                Self::grid_menu_action(&grid, move |grid, cx| {
+                                    grid.set_column_sort(&column, None, cx)
+                                }),
+                            ));
+                        }
+                        items = items.child(self.grid_submenu_item(
+                            t!("grid.context.order").to_string(),
+                            order,
+                            window,
+                            cx,
+                        ));
+                    }
+
+                    let mut navigate = MenuItemList::new();
+                    let mut has_navigate = false;
+                    if referenceable {
+                        let for_reference = grid.clone();
+                        navigate = navigate.child(self.grid_references_submenu_item(
+                            for_reference,
+                            cell,
+                            window,
+                            cx,
+                        ));
+                        has_navigate = true;
+                    }
+                    if paged {
+                        if has_navigate {
+                            navigate = navigate.child(PopupMenuItem::separator());
+                        }
+                        has_navigate = true;
+                        let page_item =
+                            |id: &'static str,
+                             label: String,
+                             enabled: bool,
+                             action: &'static str| {
+                                let grid = grid.clone();
+                                let item = if enabled {
+                                    self.context_item(
+                                        id,
+                                        label,
+                                        Self::grid_menu_action(
+                                            &grid,
+                                            move |grid, cx| match action {
+                                                "first" => grid.first_page(cx),
+                                                "prev" => grid.prev_page(cx),
+                                                "next" => grid.next_page(cx),
+                                                "last" => grid.last_page(cx),
+                                                _ => grid.calculate_row_count(cx),
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    self.context_item_disabled(id, label)
+                                };
+                                item
+                            };
+                        navigate = navigate
+                            .child(page_item(
+                                "grid-ctx-first-page",
+                                t!("grid.first_page").to_string(),
+                                !at_first && !busy,
+                                "first",
+                            ))
+                            .child(page_item(
+                                "grid-ctx-prev-page",
+                                t!("grid.prev_page").to_string(),
+                                !at_first && !busy,
+                                "prev",
+                            ))
+                            .child(page_item(
+                                "grid-ctx-next-page",
+                                t!("grid.next_page").to_string(),
+                                can_next,
+                                "next",
+                            ))
+                            .child(page_item(
+                                "grid-ctx-last-page",
+                                t!("grid.last_page").to_string(),
+                                can_last,
+                                "last",
+                            ))
+                            .child(page_item(
+                                "grid-ctx-count-rows",
+                                t!("grid.context.count_rows").to_string(),
+                                can_count,
+                                "count",
+                            ));
+                    }
+                    if has_navigate {
+                        items = items.child(self.grid_submenu_item(
+                            t!("grid.context.navigate").to_string(),
+                            navigate,
+                            window,
+                            cx,
+                        ));
+                    }
+
+                    let mut edit_menu = MenuItemList::new();
+                    edit_menu = edit_menu.child(if has_selection {
                         self.context_item(
-                            "grid-ctx-paste",
-                            t!("grid.paste").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                for_paste.update(cx, |grid, cx| grid.paste_clipboard(cx));
-                                cx.notify();
+                            "grid-ctx-edit-value",
+                            t!("grid.context.edit_value").to_string(),
+                            Self::grid_window_menu_action(&grid, |grid, window, cx| {
+                                grid.open_value_editor(window, cx)
                             }),
                         )
                     } else {
-                        self.context_item_disabled("grid-ctx-paste", t!("grid.paste").to_string())
+                        self.context_item_disabled(
+                            "grid-ctx-edit-value",
+                            t!("grid.context.edit_value").to_string(),
+                        )
                     });
                     if !key_value {
-                        items = items.child(if editable && has_selection {
+                        edit_menu = edit_menu.child(if editable && has_selection {
                             self.context_item(
                                 "grid-ctx-null",
                                 t!("grid.set_null").to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    for_null.update(cx, |grid, cx| grid.set_selection_null(cx));
-                                    cx.notify();
+                                Self::grid_menu_action(&grid, |grid, cx| {
+                                    grid.set_selection_null(cx)
                                 }),
                             )
                         } else {
@@ -1784,71 +1963,133 @@ impl AppView {
                             )
                         });
                     }
+                    edit_menu = edit_menu.child(PopupMenuItem::separator());
+                    edit_menu = edit_menu.child(if can_add && !key_value {
+                        self.context_item(
+                            "grid-ctx-add-row",
+                            t!("grid.add_row").to_string(),
+                            Self::grid_window_menu_action(&grid, |grid, window, cx| {
+                                grid.add_insert_row(window, cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "grid-ctx-add-row",
+                            t!("grid.add_row").to_string(),
+                        )
+                    });
                     if !key_value {
-                        let record_label = if record_mode {
-                            t!("grid.record_view_exit").to_string()
+                        edit_menu = edit_menu.child(if deletable {
+                            self.context_item(
+                                "grid-ctx-duplicate",
+                                t!("grid.duplicate_row").to_string(),
+                                Self::grid_window_menu_action(&grid, |grid, window, cx| {
+                                    grid.duplicate_row(window, cx)
+                                }),
+                            )
                         } else {
-                            t!("grid.record_view").to_string()
-                        };
-                        items = items
-                            .child(self.context_item(
-                                "grid-ctx-record-view",
-                                record_label,
-                                cx.listener(move |this, _event, window, cx| {
-                                    this.context_menu = None;
-                                    for_record.update(cx, |grid, cx| {
-                                        grid.toggle_record_view(window, cx);
-                                    });
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.context_item(
-                                "grid-ctx-colors",
-                                t!("grid.colors.customize").to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    this.start_grid_colors_dialog(
-                                        grid_id,
-                                        cell.map(|(_, column)| column),
-                                        cx,
-                                    );
-                                    cx.notify();
-                                }),
-                            ));
-                        if referenceable {
-                            let for_reference = grid.clone();
-                            items = items.child(self.grid_references_submenu_item(
-                                for_reference,
-                                cell,
-                                window,
-                                cx,
-                            ));
-                        }
-                        if virtualizable {
-                            let for_virtual = grid.clone();
-                            items = items.child(self.grid_virtual_submenu_item(
-                                for_virtual,
-                                window,
-                                cx,
-                            ));
-                        }
+                            self.context_item_disabled(
+                                "grid-ctx-duplicate",
+                                t!("grid.duplicate_row").to_string(),
+                            )
+                        });
                     }
+                    edit_menu = edit_menu.child(if deletable {
+                        self.context_item(
+                            "grid-ctx-delete",
+                            delete_label.clone(),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                // Staging only marks the rows red; the DELETE runs on 保存.
+                                grid.stage_delete_rows(cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-delete", delete_label)
+                    });
+                    items = items.child(self.grid_submenu_item(
+                        t!("grid.context.edit").to_string(),
+                        edit_menu,
+                        window,
+                        cx,
+                    ));
+
+                    let mut view_menu = MenuItemList::new();
+                    view_menu = view_menu.child(self.context_item(
+                        "grid-ctx-colors",
+                        t!("grid.colors.customize").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.start_grid_colors_dialog(
+                                grid_id,
+                                cell.map(|(_, column)| column),
+                                cx,
+                            );
+                            cx.notify();
+                        }),
+                    ));
+                    items = items.child(self.grid_submenu_item(
+                        t!("grid.context.view").to_string(),
+                        view_menu,
+                        window,
+                        cx,
+                    ));
+
+                    let mut layout = MenuItemList::new();
+                    let record_label = if record_mode {
+                        t!("grid.record_view_exit").to_string()
+                    } else {
+                        t!("grid.record_view").to_string()
+                    };
+                    layout = layout.child(if can_record {
+                        self.context_item(
+                            "grid-ctx-record-view",
+                            record_label.clone(),
+                            Self::grid_window_menu_action(&grid, |grid, window, cx| {
+                                grid.toggle_record_view(window, cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-record-view", record_label)
+                    });
+                    let calc_label = t!("grid.context.calc_panel").to_string();
+                    layout = layout.child(if !grid.read(cx).state.all_columns.is_empty() {
+                        self.context_item(
+                            "grid-ctx-calc",
+                            calc_label.clone(),
+                            Self::grid_window_menu_action(&grid, |grid, window, cx| {
+                                grid.toggle_calc_panel(window, cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-calc", calc_label)
+                    });
+                    items = items.child(self.grid_submenu_item(
+                        t!("grid.context.layout").to_string(),
+                        layout,
+                        window,
+                        cx,
+                    ));
+
+                    if virtualizable {
+                        let for_virtual = grid.clone();
+                        items =
+                            items.child(self.grid_virtual_submenu_item(for_virtual, window, cx));
+                    }
+
+                    if can_export {
+                        items = items.child(self.context_item(
+                            "grid-ctx-export",
+                            t!("grid.context.export_data").to_string(),
+                            Self::grid_menu_action(&grid, |grid, cx| grid.open_grid_export(cx)),
+                        ));
+                    }
+
                     items = items
                         .child(PopupMenuItem::separator())
                         .child(self.context_item(
                             "grid-ctx-refresh",
                             t!("grid.refresh").to_string(),
-                            cx.listener(move |this, _event, window, cx| {
-                                this.context_menu = None;
-                                // Deferred: `refresh` asks for the unsaved-changes confirmation
-                                // through `AppView`, and this listener is already inside an
-                                // `AppView::update` (a direct call would re-enter it and panic).
-                                let grid = for_refresh.clone();
-                                cx.defer_in(window, move |_this, _window, cx| {
-                                    grid.update(cx, |grid, cx| grid.refresh(cx));
-                                });
-                                cx.notify();
-                            }),
+                            Self::grid_menu_action(&grid, |grid, cx| grid.refresh(cx)),
                         ));
                 }
             }
@@ -2796,5 +3037,41 @@ impl AppView {
             menu
         });
         PopupMenuItem::submenu(t!("connection.color").to_string(), menu)
+    }
+
+    /// Wrap `items` as one submenu row of a context menu (the grid menu's Copy as / Filters /
+    /// Order / Navigate / Edit / View / Layout submenus).
+    fn grid_submenu_item(
+        &self,
+        label: String,
+        items: MenuItemList,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> PopupMenuItem {
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let mut menu = menu.min_w(px(190.0));
+            for item in items {
+                menu = menu.item(item);
+            }
+            menu
+        });
+        PopupMenuItem::submenu(label, menu)
+    }
+
+    /// Like [`Self::grid_menu_action`], for grid actions that also take the window (editing a
+    /// value, adding or duplicating a row, switching the record/calc view).
+    fn grid_window_menu_action(
+        grid: &Entity<GridView>,
+        action: impl Fn(&mut GridView, &mut Window, &mut Context<'_, GridView>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let action = Rc::new(action);
+        let grid = grid.clone();
+        move |_event, window, cx| {
+            let action = action.clone();
+            let grid = grid.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = grid.update(cx, |grid, cx| action(grid, window, cx));
+            });
+        }
     }
 }

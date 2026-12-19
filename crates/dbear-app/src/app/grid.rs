@@ -32,17 +32,6 @@ pub(super) fn make_page_input(
     })
 }
 
-/// The 限制记录 dropdown's selected value for a grid's current page size: the size itself when it
-/// is one of [`PAGE_SIZE_OPTIONS`], otherwise the default the panel offers. It keeps the trigger on
-/// a valid option even for a grid loaded from an older free-text size.
-fn page_size_option(size: u64) -> String {
-    if PAGE_SIZE_OPTIONS.contains(&size) {
-        size.to_string()
-    } else {
-        DEFAULT_PAGE_SIZE.to_string()
-    }
-}
-
 /// The filter node at `path`, where each element indexes into the previous group's children.
 impl AppView {
     pub(super) fn active_grid_id(&self, cx: &App) -> Option<u64> {
@@ -1091,7 +1080,7 @@ impl GridView {
         nodes: Vec<FilterNode>,
         cx: &mut Context<'_, Self>,
     ) {
-        if nodes == self.state.filters {
+        if nodes == self.state.effective_filter_nodes() {
             return;
         }
         if self.guard_pending(GridNav::ValueFilter(nodes.clone()), cx) {
@@ -1105,7 +1094,11 @@ impl GridView {
         nodes: Vec<FilterNode>,
         cx: &mut Context<'_, Self>,
     ) {
+        // The structured tree becomes the one applied filter: any typed expression was already
+        // folded into `nodes` by the action, and the bar mirrors the concrete SQL.
         self.state.filters = nodes;
+        self.state.filter_expression.clear();
+        self.sync_filter_expression_input(cx);
         self.state.page_index = 0;
         self.sync_page_input(cx);
         self.load_page(cx);
@@ -1163,7 +1156,7 @@ impl GridView {
     /// edit. `pub(super)` because a table that opens with its saved default filter (tree.rs) syncs
     /// the field the same way.
     pub(super) fn sync_filter_expression_input(&mut self, cx: &mut Context<'_, Self>) {
-        let text = self.state.filter_expression.clone();
+        let text = self.state.filter_bar_text();
         self.filter_expression_text = text.clone();
         self.filter_expression_input
             .update(cx, |input, cx| input.set_text(text, cx));
@@ -1182,91 +1175,48 @@ impl GridView {
         cx.notify();
     }
 
-    /// Toggle 限制记录 and apply it at once: the panel's dropdown only chooses a limited size, so
-    /// without the toggle an unchecked box would never reach the grid. The panel stays open so
-    /// the user can see the checkbox and the (now disabled or enabled) size dropdown.
-    pub(super) fn toggle_limit_records(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        let enabled = !app.read(cx).limit_records;
-        app.update(cx, |app, cx| {
-            app.limit_records = enabled;
-            cx.notify();
-        });
-        // Re-checking the box returns to the size the dropdown shows (its last pick), else the
-        // grid's current size; unchecking asks for the no-limit cap.
-        let size = if enabled {
-            self.page_size_combo
-                .as_ref()
-                .and_then(|combo| combo.read(cx).active_value(cx))
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(self.state.page_size)
-        } else {
-            NO_LIMIT_PAGE_SIZE
-        };
-        if self.guard_pending(GridNav::PageSize(size), cx) {
-            return;
-        }
-        self.page_size_apply_now(size, cx);
-        // The toggle is not a commit of the panel, so keep it on screen.
-        self.page_size_menu_open = true;
-    }
-
-    /// The 限制记录 panel's page-size dropdown, created on its first render. Its five fixed sizes
-    /// replace the old free-text box, so the panel can never hold a size the grid cannot use.
-    pub(super) fn page_size_combo(&mut self, cx: &mut Context<'_, Self>) -> Entity<ComboBox> {
-        if let Some(combo) = &self.page_size_combo {
-            return combo.clone();
-        }
-        let theme = self.theme;
-        let weak = self.self_weak.clone();
-        let selected = page_size_option(self.state.page_size);
-        let options: Vec<ComboOption> = PAGE_SIZE_OPTIONS
-            .iter()
-            .map(|size| ComboOption::plain(size.to_string()))
-            .collect();
-        let combo = cx.new(move |cx| {
-            ComboBox::new(theme, options, selected, 120.0, cx)
-                .field_width(76.0)
-                .on_select(Rc::new(move |value, _window, cx| {
-                    let Ok(size) = value.parse::<u64>() else {
-                        return;
-                    };
-                    let _ = weak.update(cx, |grid, cx| grid.page_size_choose(size, cx));
-                }))
-        });
-        self.page_size_combo = Some(combo.clone());
-        combo
-    }
-
-    /// Commit a page size picked from the 限制记录 dropdown. The panel closes with the pick, and
-    /// applying it refetches the first page, so pending edits go through the usual confirm first.
-    pub(super) fn page_size_choose(&mut self, size: u64, cx: &mut Context<'_, Self>) {
-        if self.state.sql.is_some() {
-            return;
-        }
-        if self.state.page_size == size {
+    pub(super) fn close_page_size_menu(&mut self, cx: &mut Context<'_, Self>) {
+        if self.page_size_menu_open {
             self.page_size_menu_open = false;
             cx.notify();
-            return;
         }
-        if self.guard_pending(GridNav::PageSize(size), cx) {
-            return;
-        }
-        self.page_size_apply_now(size, cx);
     }
 
-    pub(super) fn page_size_apply_now(&mut self, requested: u64, cx: &mut Context<'_, Self>) {
-        let size = if self.limit_records(cx) {
-            requested.clamp(1, NO_LIMIT_PAGE_SIZE)
-        } else {
-            NO_LIMIT_PAGE_SIZE
+    /// Pick a record limit from the pager's drop-up menu: `Some(size)` limits each page to that
+    /// many records, `None` removes the limit. Applying refetches the first page, so pending edits
+    /// go through the usual confirmation first.
+    pub(super) fn choose_record_limit(&mut self, limit: Option<u64>, cx: &mut Context<'_, Self>) {
+        if self.state.sql.is_some() {
+            self.close_page_size_menu(cx);
+            return;
+        }
+        let limit = limit.map(|size| size.clamp(1, NO_LIMIT_PAGE_SIZE));
+        let same = match limit {
+            Some(size) => self.limit_records(cx) && self.state.page_size == size,
+            None => !self.limit_records(cx),
         };
+        if same {
+            self.close_page_size_menu(cx);
+            return;
+        }
+        if self.guard_pending(GridNav::PageSize(limit), cx) {
+            self.close_page_size_menu(cx);
+            return;
+        }
+        self.apply_record_limit_now(limit, cx);
+    }
+
+    pub(super) fn apply_record_limit_now(
+        &mut self,
+        limit: Option<u64>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let size = limit.unwrap_or(NO_LIMIT_PAGE_SIZE);
         self.state.page_size = size;
         self.state.page_index = 0;
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, cx| {
+                app.limit_records = limit.is_some();
                 app.page_size = size;
                 cx.notify();
             });
@@ -1531,7 +1481,7 @@ impl GridView {
             }
             GridNav::ClearFilters => self.clear_all_filters_and_sorts_now(cx),
             GridNav::Refresh => self.refresh_now(cx),
-            GridNav::PageSize(size) => self.page_size_apply_now(size, cx),
+            GridNav::PageSize(limit) => self.apply_record_limit_now(limit, cx),
         }
     }
 }

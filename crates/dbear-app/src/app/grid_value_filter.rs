@@ -199,7 +199,8 @@ impl GridView {
         values: Vec<String>,
         cx: &mut Context<'_, Self>,
     ) {
-        let mut nodes = remove_column_list_conditions(&self.state.filters, column);
+        let current = self.state.effective_filter_nodes();
+        let mut nodes = remove_column_list_conditions(&current, column);
         if !values.is_empty() {
             let mut condition = FilterCondition::new(column.to_string());
             condition.operator = FilterOperator::InList;
@@ -207,7 +208,7 @@ impl GridView {
             condition.enabled = true;
             nodes.push(FilterNode::Condition(condition));
         }
-        if nodes == self.state.filters {
+        if nodes == current {
             return;
         }
         self.apply_filter_nodes(nodes, cx);

@@ -209,6 +209,22 @@ impl SqlCompletionProvider {
     }
 }
 
+/// Whether typing `new_text` opens the completion menu: an identifier character, a qualifier, or
+/// (for SQL) a separator that starts a field/table position.
+fn completion_trigger_text(key_value: bool, new_text: &str) -> bool {
+    new_text.chars().all(|character| {
+        if key_value {
+            character.is_alphanumeric() || matches!(character, '_' | '.' | ':' | '-' | '*')
+        } else {
+            character.is_alphanumeric()
+                || matches!(
+                    character,
+                    '_' | '.' | '$' | ',' | '(' | ')' | ' ' | '\t' | '\n'
+                )
+        }
+    })
+}
+
 impl CompletionProvider for SqlCompletionProvider {
     fn completions(
         &self,
@@ -297,20 +313,17 @@ impl CompletionProvider for SqlCompletionProvider {
     }
 
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        // Open the menu on an identifier character or a `.` qualifier; the provider then filters by
-        // the typed prefix. A Redis key may also contain `:`, `-` and `*` (namespace separators and
-        // patterns), so those open it too.
+        // Open the menu on an identifier character, a `.` qualifier, or the separators that start
+        // a new field position (` `, `,`, `(`): after `SELECT ` / `WHERE ` / `FROM ` the column or
+        // table list appears without waiting for the first letter. A Redis key may also contain
+        // `:`, `-` and `*` (namespace separators and patterns), so those open it too.
         let key_value = self
             .source
             .scope
             .read()
             .expect("completion scope lock")
             .key_value;
-        new_text.chars().all(|character| {
-            character.is_alphanumeric()
-                || matches!(character, '_' | '.')
-                || (key_value && matches!(character, ':' | '-' | '*'))
-        })
+        completion_trigger_text(key_value, new_text)
     }
 }
 
@@ -997,6 +1010,38 @@ mod tests {
             .into_iter()
             .map(|item| item.label)
             .collect()
+    }
+
+    #[test]
+    fn clause_separators_trigger_completion_automatically() {
+        for text in ["a", "_", ".", "$", " ", ",", "(", ")"] {
+            assert!(completion_trigger_text(false, text), "{text:?}");
+        }
+        assert!(!completion_trigger_text(false, ";"));
+        assert!(!completion_trigger_text(false, " ="));
+        // A key-value editor keeps its Redis-specific key characters.
+        for text in [":", "-", "*"] {
+            assert!(completion_trigger_text(true, text), "{text:?}");
+        }
+        assert!(!completion_trigger_text(true, " "));
+    }
+
+    #[test]
+    fn a_clause_space_offers_the_next_fields_and_tables() {
+        let source = catalog_source(&["orders"], &[("orders", &["order_id", "amount"])]);
+        // After WHERE with a space (no prefix typed yet) the statement's columns lead.
+        let labels = labels_for(&source, "SELECT * FROM orders WHERE ");
+        assert_eq!(labels.first().map(String::as_str), Some("order_id"));
+        assert!(labels.iter().any(|label| label == "amount"), "{labels:?}");
+        // After a trailing AND with a space the columns lead again.
+        let labels = labels_for(&source, "SELECT * FROM orders WHERE order_id = 1 AND ");
+        assert_eq!(labels.first().map(String::as_str), Some("order_id"));
+        // After SELECT with a space the catalog's tables are offered; after FROM with a space
+        // they lead the list.
+        let labels = labels_for(&source, "SELECT ");
+        assert!(labels.iter().any(|label| label == "orders"), "{labels:?}");
+        let labels = labels_for(&source, "SELECT * FROM ");
+        assert!(labels.iter().any(|label| label == "orders"), "{labels:?}");
     }
 
     #[test]

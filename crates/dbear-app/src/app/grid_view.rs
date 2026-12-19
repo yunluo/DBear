@@ -141,7 +141,7 @@ impl GridView {
             page_input,
             page_input_view,
             page_size_menu_open: false,
-            page_size_combo: None,
+            limit_menu_anchor: Rc::new(RefCell::new(Point::default())),
             field_filter_open: false,
             field_filter_focus_pending: false,
             field_filter_search: String::new(),
@@ -1438,6 +1438,11 @@ impl Render for GridView {
             root = root.child(self.render_show_sql_backdrop(cx));
             root = root.child(self.render_show_sql_popup(cx));
         }
+        // The pager's record-limit drop-up menu, opened above the footer.
+        if !key_page && self.state.show_toolbar && self.page_size_menu_open {
+            root = root.child(self.render_record_limit_backdrop(cx));
+            root = root.child(self.render_record_limit_popup(cx));
+        }
         // The pane's own window-space bounds, so the popup can be positioned inside it. The root's
         // children are the toolbar plus the body/controls, so the pane rectangle is their *union* —
         // the toolbar alone would report the pane's width but only its own 28px height, which used
@@ -1726,10 +1731,6 @@ impl Render for GridView {
                 // horizontally scrollable strip, so wide tables cannot push it off screen.
                 .when_some(empty_state, |body, empty| body.child(empty)),
         );
-
-        if self.state.show_toolbar && self.page_size_menu_open {
-            root = root.child(self.render_record_limit_panel(cx));
-        }
 
         // F2's value editor sits under the rows, above the footer (as in Navicat). The Calc panel
         // shares that band; opening one closes the other.
