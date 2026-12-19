@@ -566,6 +566,191 @@ impl GridView {
         None
     }
 
+    /// Press a column header: remember the column and the pointer so the root mouse-move can
+    /// turn the press into a drag once it travels a few pixels. Query grids, the key page and
+    /// frozen/hidden fields stay put (栏位拖动重排 only applies to table columns).
+    pub(super) fn begin_column_header_drag(
+        &mut self,
+        index: usize,
+        event: &MouseDownEvent,
+        _cx: &mut Context<'_, Self>,
+    ) {
+        if self.state.sql.is_some()
+            || self.state.key_status.is_some()
+            || index >= self.state.visible_columns
+        {
+            return;
+        }
+        let Some(column) = self.state.columns.get(index) else {
+            return;
+        };
+        if self
+            .state
+            .frozen_columns
+            .iter()
+            .any(|frozen| *frozen == column.name)
+        {
+            return;
+        }
+        self.column_header_drag = Some(ColumnHeaderDrag {
+            from: index,
+            insert_at: index,
+            start_x: f32::from(event.position.x),
+            moved: false,
+        });
+    }
+
+    /// Track a header drag: cross the moved threshold once, then follow the pointer to the
+    /// display position the field would insert at.
+    pub(super) fn column_header_drag_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // Scope the borrow so the insert-position lookup can read the grid again.
+        let current = {
+            let Some(drag) = self.column_header_drag.as_mut() else {
+                return;
+            };
+            if !drag.moved {
+                let travelled = (f32::from(event.position.x) - drag.start_x).abs();
+                if travelled < 4.0 {
+                    return;
+                }
+                drag.moved = true;
+            }
+            drag.insert_at
+        };
+        let insert_at = self
+            .column_header_insert_at(event.position)
+            .unwrap_or(current);
+        let insert_at = insert_at.clamp(self.frozen_split(), self.state.visible_columns);
+        if let Some(drag) = self.column_header_drag.as_mut()
+            && insert_at != drag.insert_at
+        {
+            drag.insert_at = insert_at;
+            cx.notify();
+        }
+    }
+
+    /// The display position a header drag would insert at for the pointer's x: the same
+    /// horizontal mapping as [`Self::grid_hit`] (the frozen block unpinned, the rest panned),
+    /// and a pointer past a column's midpoint inserts after it.
+    fn column_header_insert_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let viewport = self.hscroll.bounds();
+        if viewport.size.width <= px(0.0) {
+            return None;
+        }
+        let local_x = f32::from(position.x) - f32::from(viewport.left());
+        if local_x < 0.0 {
+            return None;
+        }
+        let gutter = f32::from(self.gutter_width());
+        if local_x < gutter {
+            return None;
+        }
+        let frozen_split = self.frozen_split();
+        let frozen_width = f32::from(self.frozen_width());
+        let (start, x) = if frozen_split > 0 && local_x < gutter + frozen_width {
+            (0usize, local_x - gutter)
+        } else {
+            (
+                frozen_split,
+                local_x - gutter - frozen_width + self.grid_column_scroll(),
+            )
+        };
+        let mut accumulated = 0.0;
+        for (offset, width) in self
+            .state
+            .column_widths
+            .iter()
+            .take(self.state.visible_columns)
+            .skip(start)
+            .enumerate()
+        {
+            let column = start + offset;
+            let width = f32::from(*width);
+            if x < accumulated + width {
+                // Past the column's midpoint the field inserts after it.
+                return Some(if x < accumulated + width / 2.0 {
+                    column
+                } else {
+                    column + 1
+                });
+            }
+            accumulated += width;
+        }
+        Some(self.state.visible_columns)
+    }
+
+    /// Drop a header drag: move the field to the insert position in the visible order, keep the
+    /// hidden fields where they were, reproject and persist the layout. A drag that never left
+    /// the threshold was a plain header click, already handled by the header's own `on_click`.
+    pub(super) fn finish_column_header_drag(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(drag) = self.column_header_drag.take() else {
+            return;
+        };
+        if !drag.moved {
+            return;
+        }
+        if drag.from >= self.state.visible_columns || self.state.visible_columns == 0 {
+            cx.notify();
+            return;
+        }
+        let visible_names: Vec<String> = self.state.columns[..self.state.visible_columns]
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        let Some(name) = visible_names.get(drag.from).cloned() else {
+            cx.notify();
+            return;
+        };
+        // A frozen field stays pinned; an insert position inside the frozen block is invalid.
+        if self
+            .state
+            .frozen_columns
+            .iter()
+            .any(|frozen| *frozen == name)
+        {
+            cx.notify();
+            return;
+        }
+        let mut visible_new = visible_names.clone();
+        let _ = visible_new.remove(drag.from);
+        let mut insert = drag
+            .insert_at
+            .clamp(self.frozen_split(), visible_new.len() + 1);
+        if insert > drag.from {
+            insert -= 1;
+        }
+        visible_new.insert(insert.min(visible_new.len()), name);
+        // Splice the reordered visible run back into the full (frozen-first, hidden-keeping)
+        // order, so hiding/moving the hidden fields is untouched.
+        let visible_set: std::collections::HashSet<&str> =
+            visible_names.iter().map(|name| name.as_str()).collect();
+        let mut full = self.state.effective_field_order();
+        let mut cursor = 0usize;
+        for entry in full.iter_mut() {
+            if visible_set.contains(entry.as_str()) {
+                if let Some(next) = visible_new.get(cursor) {
+                    *entry = next.clone();
+                    cursor += 1;
+                }
+            }
+        }
+        let scroll = self.grid_column_scroll();
+        self.state.field_layout = self.state.field_layout.with_display_order(
+            &full,
+            self.state.field_layout.hidden.clone(),
+            &self.state.frozen_columns,
+            &self.state.all_columns,
+        );
+        self.state.reproject_fields();
+        self.column_scroll = scroll.clamp(0.0, self.grid_scroll_max());
+        self.persist_field_layout(cx);
+        cx.notify();
+    }
+
     pub(super) fn grid_key(
         &mut self,
         event: &KeyDownEvent,

@@ -2263,6 +2263,10 @@ struct GridView {
 
     /// The column edge being dragged, with the pointer x and width captured on mouse-down.
     column_resize: Option<ColumnResize>,
+    /// A column-header drag in progress (DBeaver's draggable field headers): the pressed display
+    /// column, the current insert position and the press point, so a small move threshold keeps
+    /// the plain click selecting the column (栏位拖动重排).
+    column_header_drag: Option<ColumnHeaderDrag>,
 
     sort_hover: Option<usize>,
     /// Bumped every time a mouse click moves the cell selection, together with the clicked cell
@@ -2423,6 +2427,16 @@ struct ColumnResize {
     /// Pointer x and column width when the drag started.
     start_x: f32,
     start_width: f32,
+}
+
+/// An in-progress drag of a column header (栏位拖动重排): the pressed display column and the
+/// current insert position, both in display order; `start_x` plus `moved` keep a plain header
+/// click a column selection until the pointer travels a few pixels.
+struct ColumnHeaderDrag {
+    from: usize,
+    insert_at: usize,
+    start_x: f32,
+    moved: bool,
 }
 
 /// An in-progress drag of a 字段筛选 row, reordering the grid's fields. The list is a fixed row

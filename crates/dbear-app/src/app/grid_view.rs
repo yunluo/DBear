@@ -126,6 +126,7 @@ impl GridView {
             document_request: None,
             inserts: Vec::new(),
             column_resize: None,
+            column_header_drag: None,
             sort_hover: None,
             cell_click_serial: 0,
             cell_click_cell: None,
@@ -407,11 +408,18 @@ impl Render for GridView {
                             .opacity(sort_opacity),
                     );
             }
+            // The 2px insertion marker of a header drag, drawn at the leading edge of the column
+            // the pointer is over (DBeaver's drop hint).
+            let drop_indicator = self
+                .column_header_drag
+                .as_ref()
+                .is_some_and(|drag| drag.moved && drag.insert_at == index);
             let cell = div()
                 .id(SharedString::from(format!(
                     "grid-head-{}-{}",
                     self.state.id, index
                 )))
+                .relative()
                 .flex()
                 .items_center()
                 .h(px(header_height))
@@ -420,6 +428,18 @@ impl Render for GridView {
                 .px(px(6.0))
                 .whitespace_nowrap()
                 .overflow_hidden()
+                .when(drop_indicator, |head| {
+                    head.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.0))
+                            .flex_none()
+                            .bg(rgb(theme.primary)),
+                    )
+                })
                 .when(!key_page, |head| {
                     head.cursor_pointer()
                         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -440,6 +460,15 @@ impl Render for GridView {
                             window.focus(&this.focus, cx);
                             cx.notify();
                         }))
+                        // DBeaver's draggable field headers: the press turns into a drag once the
+                        // pointer moves, inserting the field before/after the neighbouring column
+                        // (栏位拖动重排).
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                                this.begin_column_header_drag(index, event, cx);
+                            }),
+                        )
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1743,6 +1772,7 @@ impl Render for GridView {
             this.grid_vscroll_drag(event, cx);
             this.grid_column_drag(event, cx);
             this.field_filter_drag_move(event, cx);
+            this.column_header_drag_move(event, cx);
         }))
         .on_mouse_up(
             MouseButton::Left,
@@ -1754,6 +1784,7 @@ impl Render for GridView {
                     this.field_filter_drag = None;
                     cx.notify();
                 }
+                this.finish_column_header_drag(cx);
                 if h || v || c {
                     cx.notify();
                 }
