@@ -1810,7 +1810,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbbench"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "chrono",
  "dbear-core",
@@ -1824,7 +1824,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-access"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "dbear-core",
@@ -1834,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-app"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-backup"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "dbear-core",
  "serde",
@@ -1894,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-config"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-core"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "serde",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-export"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "calamine",
  "chrono",
@@ -1933,7 +1933,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-import"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "calamine",
  "chrono",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-mysql"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-odbc"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "dbear-core",
@@ -1968,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-oracle"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-postgresql"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1993,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-redis"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "dbear-core",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-sqlite"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "dbear-core",
@@ -2017,7 +2017,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-sqlserver"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "bb8",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "dbear-tunnel"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "base64 0.23.1",
  "dbear-core",

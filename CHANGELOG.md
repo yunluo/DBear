@@ -10,6 +10,32 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.25] - 2026-12-19
+
+### Added
+
+- Grid: a column header menu with Order by, Filter by value, Cell value / Custom / Clipboard
+  value operators, IS NULL / IS NOT NULL, saved default filters and a custom filter dialog.
+- Grid: the SQL filter bar completes column names and WHERE keywords as you type.
+- Grid: a right-click menu aligned with DBeaver — Copy, Copy as, Paste, Generate SQL, Filters,
+  Order, Navigate, Edit, View, Layout, Virtual structure, Export data and Refresh.
+- Grid: the record limit control in the bottom bar opens a drop-up menu instead of adding a panel
+  row.
+- Query editor: completion opens automatically after spaces, commas and parentheses, offering
+  tables, columns and keywords.
+
+### Changed
+
+- Grid: filter actions write the resulting SQL into the filter bar, and the filter bar, Show SQL
+  and generated SQL share one concise rendering with unquoted numeric literals.
+
+### Fixed
+
+- Grid: opening a large table no longer sorts the whole table just to show its first page —
+  unkeyed Oracle tables and views, unkeyed PostgreSQL tables and ODBC tables keep their natural
+  order, while a primary key still provides the default order.
+- Connections: the default query timeout is now 300 seconds instead of 30.
+
 ## [0.1.23] - 2026-12-11
 
 ### Added
