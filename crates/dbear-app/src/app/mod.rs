@@ -3052,6 +3052,20 @@ pub struct AppView {
     /// `ui::SqlEditor` owns the text, undo/redo, multi-cursor and search; `QueryTab::sql` mirrors
     /// it for the run/save/format paths.
     query_editors: Vec<Option<Entity<ui::SqlEditor>>>,
+    /// The last rendered 信息 log per query tab (input signature + text + spans), so idle frames
+    /// skip the per-statement re-tokenization. Keyed by `QueryTab::id`.
+    query_info_cache: std::collections::HashMap<
+        u64,
+        (
+            u64,
+            String,
+            Vec<(std::ops::Range<usize>, query_editor::InfoSpan)>,
+        ),
+    >,
+    /// Debounce generation for the per-keystroke completion-catalog warm (`on_query_editor_changed`
+    /// → referenced tables → column loads): each edit bumps it, and only the edit still current
+    /// after the settle window runs the whole-text scan (每键全文 sqlparser 预热的防抖).
+    query_warm_generation: u64,
     /// Read-only SQL preview editors (routine/view ?? tabs), keyed by tab fingerprint.
     preview_editors: std::collections::HashMap<String, Entity<ui::SqlEditor>>,
     /// The diff highlights last applied to each read-only preview (the transfer window's DDL
@@ -4249,6 +4263,8 @@ impl AppView {
             query_focus_attempts: 0,
             grid_focus_pending: false,
             query_editors: Vec::new(),
+            query_info_cache: std::collections::HashMap::new(),
+            query_warm_generation: 0,
             preview_editors: std::collections::HashMap::new(),
             preview_decorations: std::collections::HashMap::new(),
             completion_catalog: Arc::new(std::sync::RwLock::new(

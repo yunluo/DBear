@@ -9,6 +9,10 @@ use std::rc::Rc;
 
 use super::*;
 
+/// How long an edit must stay the last one before the completion catalog's whole-text warm runs
+/// (typing used to tokenize the full document on every keystroke).
+const WARM_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
 impl AppView {
     /// Ensure a [`ui::SqlEditor`] exists for the query at `index`, scoped to its connection and
     /// database, and return it.
@@ -18,7 +22,6 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) -> Option<Entity<ui::SqlEditor>> {
         let tab = self.queries.get(index)?;
-        let sql = tab.sql.clone();
         let batch = tab.batch.is_some();
         let connection_index = if batch { None } else { tab.connection_index };
         let database = if batch { None } else { tab.database.clone() };
@@ -116,6 +119,10 @@ impl AppView {
                         .unwrap_or(false)
                 }))
         });
+        // Only the build path needs the tab's text (the editor is the live mirror afterwards);
+        // cloning it up front used to copy the whole document every frame the editor existed
+        // (每帧全文克隆).
+        let sql = self.queries[index].sql.clone();
         editor.update(cx, |editor, cx| editor.set_text(sql, cx));
         self.query_editors[index] = Some(editor.clone());
         Some(editor)
@@ -130,28 +137,48 @@ impl AppView {
             tab.sql = text.to_string();
         }
         // Warm the completion catalog's columns for every table the statement now references, so
-        // `alias.`/`table.` completion has types and comments ready.
+        // `alias.`/`table.` completion has types and comments ready. The whole-text scan is
+        // debounced (`WARM_SETTLE`): every keystroke used to run sqlparser's tokenizer over the
+        // full document (每键全文 sqlparser 预热); only the edit still current after the settle
+        // window warms the catalog.
         if let Some(connection_index) = connection_index {
             let key_value = self.driver_supports(connection_index, DriverCapability::KeyValue);
             let documents = self.driver_supports(connection_index, DriverCapability::Documents);
-            let scope = sql_completion::CompletionScope {
-                connection_index: Some(connection_index),
-                database,
-                schema,
-                supports_schemas: self.driver_supports(connection_index, DriverCapability::Schemas),
-                dialect: self.driver_dialect(connection_index),
-                key_value,
-            };
-            // Every statement's tables, not only the last one's: the caret may be in any. Redis
-            // commands and MongoDB JSON documents are not SQL, so there are no tables to warm.
+            // Redis commands and MongoDB JSON documents are not SQL, so there are no tables to
+            // warm.
             if !key_value && !documents {
-                let referenced = sql::referenced_tables(text);
-                for table in referenced {
-                    if let Some((database, table)) = sql_completion::catalog_target(&scope, &table)
-                    {
-                        self.ensure_query_columns(cx, connection_index, &database, &table);
-                    }
-                }
+                self.query_warm_generation += 1;
+                let generation = self.query_warm_generation;
+                let referenced_text = text.to_string();
+                let supports_schemas =
+                    self.driver_supports(connection_index, DriverCapability::Schemas);
+                let dialect = self.driver_dialect(connection_index);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(WARM_SETTLE).await;
+                    let _ = this.update(cx, |app, cx| {
+                        if app.query_warm_generation != generation {
+                            return;
+                        }
+                        let scope = sql_completion::CompletionScope {
+                            connection_index: Some(connection_index),
+                            database,
+                            schema,
+                            supports_schemas,
+                            dialect,
+                            key_value,
+                        };
+                        // Every statement's tables, not only the last one's: the caret may be in
+                        // any of them.
+                        for table in sql::referenced_tables(&referenced_text) {
+                            if let Some((database, table)) =
+                                sql_completion::catalog_target(&scope, &table)
+                            {
+                                app.ensure_query_columns(cx, connection_index, &database, &table);
+                            }
+                        }
+                    });
+                })
+                .detach();
             }
         }
         cx.notify();
@@ -419,7 +446,23 @@ impl AppView {
         let skipped = query.skipped_statements;
         let ran = query.results.len();
         let mysql = self.query_uses_hash_comments(query_index);
-        let (text, spans) = query_info_text(query, mysql);
+        // The log is cached against a hash of everything `query_info_text` reads: while the tab
+        // just sits open (hover, selection, spinner frames), the per-statement re-tokenization
+        // used to run every frame (信息页每帧重 lex 全部语句结果).
+        let (text, spans) = {
+            let signature = query_info_signature(query, mysql);
+            match self.query_info_cache.get(&id) {
+                Some((cached, text, spans)) if *cached == signature => {
+                    (text.clone(), spans.clone())
+                }
+                _ => {
+                    let (text, spans) = query_info_text(query, mysql);
+                    self.query_info_cache
+                        .insert(id, (signature, text.clone(), spans.clone()));
+                    (text, spans)
+                }
+            }
+        };
         let theme = self.theme;
         let decorations = info_decorations(&spans, theme, cx);
         let editor = self
@@ -490,7 +533,7 @@ impl AppView {
 
 /// What a span of the 信息 log is, for colouring.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum InfoSpan {
+pub(super) enum InfoSpan {
     /// SQL text, coloured like the editor.
     Sql(sql_lex::TokenKind),
     /// Where in the statement the server's error points (`near '…'`).
@@ -674,6 +717,47 @@ pub(super) fn batch_state_label(state: BatchTargetState) -> String {
 
 /// The 信息 tab's text, as Navicat's Message tab writes it: each statement, then right under it
 /// its outcome (rows, affected rows or the error, in red) and its time; plus the spans to colour.
+/// Hash of everything [`query_info_text`]/[`batch_info_text`] read, so the rendered log can be
+/// reused across frames without re-lexing the statements.
+fn query_info_signature(query: &QueryTab, mysql: bool) -> u64 {
+    use std::hash::{Hash as _, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    mysql.hash(&mut hasher);
+    query.skipped_statements.hash(&mut hasher);
+    query.result_error.hash(&mut hasher);
+    query.last_elapsed.hash(&mut hasher);
+    query.last_sql.hash(&mut hasher);
+    query.results.len().hash(&mut hasher);
+    for result in &query.results {
+        result.statement.hash(&mut hasher);
+        result.elapsed.hash(&mut hasher);
+        result.error.hash(&mut hasher);
+        result.has_result_set.hash(&mut hasher);
+        result.row_count.hash(&mut hasher);
+        result.rows_affected.hash(&mut hasher);
+    }
+    if let Some(batch) = &query.batch {
+        batch.group_name.hash(&mut hasher);
+        batch.targets.len().hash(&mut hasher);
+        for target in &batch.targets {
+            target.name.hash(&mut hasher);
+            (target.state as u8).hash(&mut hasher);
+            target.elapsed.hash(&mut hasher);
+            target.error.hash(&mut hasher);
+            target.skipped.hash(&mut hasher);
+            for result in &target.results {
+                result.statement.hash(&mut hasher);
+                result.elapsed.hash(&mut hasher);
+                result.error.hash(&mut hasher);
+                result.has_result_set.hash(&mut hasher);
+                result.row_count.hash(&mut hasher);
+                result.rows_affected.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
 fn query_info_text(
     query: &QueryTab,
     mysql: bool,

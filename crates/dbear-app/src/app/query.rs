@@ -474,6 +474,7 @@ impl AppView {
         }
         self.remove_query_editor(index);
         self.query_info_editors.remove(&removed.id);
+        self.query_info_cache.remove(&removed.id);
         self.batch_error_editors.remove(&removed.id);
         let mut grid_ids: Vec<u64> = removed.all_grid_ids();
         if let Some(id) = removed.grid_id

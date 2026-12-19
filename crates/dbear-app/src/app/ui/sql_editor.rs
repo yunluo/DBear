@@ -92,6 +92,10 @@ pub(crate) struct SqlEditor {
     /// Set while the wrapper pushes text into the editor, so the resulting change does not echo
     /// back to the app and loop.
     suppress_change: bool,
+    /// Debounce generation for the full-text relex: each edit bumps it and schedules a repaint,
+    /// and only the edit whose generation is still current within [`HIGHLIGHT_SETTLE`] runs the
+    /// scan (打字期间不再每键全文重词法分析).
+    highlight_generation: u64,
 }
 
 impl SqlEditor {
@@ -116,6 +120,7 @@ impl SqlEditor {
             pending_text: None,
             pending_replace: false,
             suppress_change: false,
+            highlight_generation: 0,
         }
     }
 
@@ -475,21 +480,28 @@ impl SqlEditor {
         }
     }
 
-    /// Recolour the text (after an edit, a dialect change or a theme switch).
+    /// Recolour the text (after a dialect change or a theme switch); reads the editor's text.
     fn refresh_highlights(&mut self, cx: &mut Context<Self>) {
-        let (Some(state), Some(collection)) = (self.state.as_ref(), self.highlights.as_ref())
-        else {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let text = state.read(cx).value().to_string();
+        self.paint_highlights(&text, cx);
+    }
+
+    /// The lex pass over `text` (a full scan — the debounced repaint path).
+    fn paint_highlights(&mut self, text: &str, cx: &mut Context<Self>) {
+        let (Some(_), Some(collection)) = (self.state.as_ref(), self.highlights.as_ref()) else {
             return;
         };
         let palette = highlight_palette(cx);
         self.painted_with = Some(palette);
         let [keyword, function, string, number, comment] = palette;
         let placeholder = syntax_style(cx, "placeholder");
-        let text = state.read(cx).value().to_string();
         let decorations = if text.len() > MAX_HIGHLIGHT_BYTES {
             Vec::new()
         } else if self.options.language.as_ref() == "redis" {
-            crate::app::redis_lex::tokens(&text)
+            crate::app::redis_lex::tokens(text)
                 .into_iter()
                 .filter_map(|(range, kind)| {
                     let style = match kind {
@@ -506,7 +518,7 @@ impl SqlEditor {
                 })
                 .collect()
         } else {
-            crate::app::sql_lex::tokens(&text, self.mysql)
+            crate::app::sql_lex::tokens(text, self.mysql)
                 .into_iter()
                 .filter_map(|(range, kind)| {
                     let style = match kind {
@@ -530,7 +542,23 @@ impl SqlEditor {
         };
         let text = state.read(cx).value().to_string();
         self.text = text.clone();
-        self.refresh_highlights(cx);
+        // The full-text relex is debounced (`HIGHLIGHT_SETTLE`): every keystroke used to rescan
+        // the whole document synchronously on top of the editor's own tree-sitter pass (每键
+        // 全文重词法分析). Only the last edit within the settle window repaints; a theme or
+        // dialect change still repaints immediately.
+        self.highlight_generation += 1;
+        let generation = self.highlight_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIGHLIGHT_SETTLE).await;
+            let _ = this.update(cx, |editor, cx| {
+                if editor.highlight_generation != generation {
+                    return;
+                }
+                let text = editor.text.clone();
+                editor.paint_highlights(&text, cx);
+            });
+        })
+        .detach();
         if self.suppress_change {
             self.suppress_change = false;
             return;
@@ -619,6 +647,11 @@ impl Render for SqlEditor {
 
 /// Above this size the text is left uncoloured (lexing runs on every edit).
 const MAX_HIGHLIGHT_BYTES: usize = 4 << 20;
+
+/// How long an edit must stay the last one before the (whole-text) recolour runs. Typing only
+/// repaints the highlight once the keystrokes settle; without this every keystroke ran the
+/// full-text lexer synchronously.
+const HIGHLIGHT_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The editor language SQL editors use: the SQL grammar (for bracket and string awareness) with
 /// its highlight queries removed, since [`crate::app::sql_lex`] colours the text. Registered once.
