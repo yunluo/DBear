@@ -451,7 +451,7 @@ impl AppView {
         // just sits open (hover, selection, spinner frames), the per-statement re-tokenization
         // used to run every frame (信息页每帧重 lex 全部语句结果).
         let (text, spans) = {
-            let signature = query_info_signature(query, mysql);
+            let signature = query_info_signature(query, mysql, self.language.locale());
             match self.query_info_cache.get(&id) {
                 Some((cached, text, spans)) if *cached == signature => {
                     (text.clone(), spans.clone())
@@ -719,10 +719,12 @@ pub(super) fn batch_state_label(state: BatchTargetState) -> String {
 /// The 信息 tab's text, as Navicat's Message tab writes it: each statement, then right under it
 /// its outcome (rows, affected rows or the error, in red) and its time; plus the spans to colour.
 /// Hash of everything [`query_info_text`]/[`batch_info_text`] read, so the rendered log can be
-/// reused across frames without re-lexing the statements.
-fn query_info_signature(query: &QueryTab, mysql: bool) -> u64 {
+/// reused across frames without re-lexing the statements. The locale goes in too: the outcome
+/// lines are localized, and the language hot-switches at runtime.
+fn query_info_signature(query: &QueryTab, mysql: bool, locale: &str) -> u64 {
     use std::hash::{Hash as _, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
+    locale.hash(&mut hasher);
     mysql.hash(&mut hasher);
     query.skipped_statements.hash(&mut hasher);
     query.result_error.hash(&mut hasher);

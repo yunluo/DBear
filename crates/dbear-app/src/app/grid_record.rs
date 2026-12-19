@@ -38,6 +38,8 @@ pub(super) struct RecordView {
 /// input here changes rarely, and the comparisons are far cheaper than the evaluation itself.
 pub(super) struct RecordRuleColorsCache {
     rows: Arc<Vec<Vec<CellValue>>>,
+    /// The selection this evaluation covered (`colors` is indexed by record position).
+    records: Vec<usize>,
     edits: BTreeMap<(usize, usize), Option<String>>,
     inserts: Vec<PendingInsert>,
     new_row_hints: Option<Arc<BTreeMap<String, grid::NewRowColumn>>>,
@@ -1354,6 +1356,7 @@ impl GridView {
                     .zip(self.state.columns.iter())
                     .all(|(name, info)| name == &info.name);
             (Arc::ptr_eq(&cache.rows, &rows)
+                && cache.records.as_slice() == records.as_slice()
                 && cache.edits == edits
                 && cache.inserts == inserts
                 && match (&cache.new_row_hints, &new_row_hints) {
@@ -1384,10 +1387,15 @@ impl GridView {
                 if let Some(view) = self.record_view.as_mut() {
                     view.rule_colors_cache = Some(RecordRuleColorsCache {
                         rows: Arc::clone(&rows),
+                        // The results are indexed by record position, so the selection itself is
+                        // part of the key (防御性:当前调用图下 rows/inserts 变化必然伴随它失效,
+                        // 但直接改 view.records 的新路径会踩雷).
+                        records: records.clone(),
                         edits: edits.clone(),
                         inserts: inserts.clone(),
                         new_row_hints: new_row_hints.clone(),
-                        columns_key: self.state.columns[..field_count]
+                        columns_key: self.state.columns
+                            [..field_count.min(self.state.columns.len())]
                             .iter()
                             .map(|info| info.name.clone())
                             .collect(),
