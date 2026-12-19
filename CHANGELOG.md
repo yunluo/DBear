@@ -10,6 +10,25 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.26] - 2026-12-19
+
+### Changed
+
+- Grid: the filter bar is taller (28px), so the result filter input and its buttons no longer feel
+  cramped.
+- Grid: the column header drops the second line with the full data type — the inline type icon
+  carries it. Hovering a header now always shows the field's name, type and comment; the record
+  view form does the same. The Show field types option is gone.
+
+### Fixed
+
+- Grid: the pager centers the page number and shows the total beside it once known (`1 / 12`).
+- Grid: the last-page button stays clickable while the total is unknown — clicking it counts the
+  table on demand and then jumps to the last page.
+- Toolbar: the auto/manual commit toggle works from any tab again (a data grid included). It
+  flips the connection's transaction-mode default, applied to the connection's idle query tabs
+  and inherited by new query tabs.
+
 ## [0.1.25] - 2026-12-19
 
 ### Added
