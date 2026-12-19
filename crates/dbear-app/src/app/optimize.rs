@@ -1247,6 +1247,7 @@ impl AppView {
         if let Some(tab) = self.queries.last_mut() {
             let length = script.len();
             tab.sql = script;
+            tab.sql_revision += 1;
             tab.caret = length;
             tab.baseline = tab.sql.clone();
         }

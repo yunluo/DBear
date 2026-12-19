@@ -745,6 +745,9 @@ pub struct QueryTab {
     /// engine's default schema; it filters completion and resolves unqualified table references.
     pub schema: Option<String>,
     pub sql: String,
+    /// Bumped whenever `sql` is assigned. `session_signature` fingerprints the tab by this
+    /// counter instead of hashing the whole document every frame (每帧全文 SQL 哈希的事件驱动替代).
+    pub sql_revision: u64,
     /// The text as last saved/loaded. `sql != baseline` means there are unsaved edits, which
     /// drives the tab's dirty marker and the close confirmation.
     pub baseline: String,
@@ -814,6 +817,7 @@ impl QueryTab {
             database: None,
             schema: None,
             sql: String::new(),
+            sql_revision: 0,
             baseline: String::new(),
             caret: 0,
             anchor: 0,

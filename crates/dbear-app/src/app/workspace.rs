@@ -113,6 +113,8 @@ impl AppView {
     }
 
     /// A cheap fingerprint of what the session records (not the caret, which moves constantly).
+    /// The tabs' text enters through [`QueryTab::sql_revision`] — a counter bumped on every
+    /// `sql` assignment — so a large document is never hashed whole per frame.
     fn session_signature(&self, cx: &App) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for node in &self.connections {
@@ -126,7 +128,7 @@ impl AppView {
                 &tab.schema,
                 &tab.name,
                 &tab.saved_path,
-                &tab.sql,
+                tab.sql_revision,
             )
                 .hash(&mut hasher);
         }
@@ -156,12 +158,15 @@ impl AppView {
 
     /// Called on render: once the session has been restored, schedule a save when what it records
     /// changed. The save runs `SESSION_SAVE_DELAY` later, so a burst of changes writes once.
+    /// While a save is pending the signature is not recomputed at all — the next track after it
+    /// lands re-checks, so nothing is lost, but a burst of keystrokes stops paying the
+    /// per-frame signature walk.
     pub(super) fn track_session(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.session_restored {
+        if !self.session_restored || self.session_save_pending {
             return;
         }
         let signature = self.session_signature(cx);
-        if signature == self.session_signature_saved || self.session_save_pending {
+        if signature == self.session_signature_saved {
             return;
         }
         self.session_save_pending = true;
@@ -217,6 +222,7 @@ impl AppView {
                 tab.saved_path = query.saved_path.clone().filter(|_| file_text.is_some());
                 tab.baseline = file_text.clone().unwrap_or_default();
                 tab.sql = query.sql.clone().or(file_text).unwrap_or_default();
+                tab.sql_revision += 1;
                 tab.caret = query.caret.min(tab.sql.len());
                 tab.anchor = tab.caret;
             }

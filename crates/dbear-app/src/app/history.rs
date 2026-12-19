@@ -166,6 +166,7 @@ impl AppView {
         };
         if let Some(tab) = self.queries.get_mut(active) {
             tab.sql = entry.statement;
+            tab.sql_revision += 1;
             tab.caret = tab.sql.len();
             // A reused statement has no saved file to diff against, so the tab starts clean.
             tab.baseline = tab.sql.clone();

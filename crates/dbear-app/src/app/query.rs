@@ -411,6 +411,7 @@ impl AppView {
                 this.open_query_with(Some(connection_index), Some(database.clone()), None, cx);
                 if let Some(tab) = this.queries.last_mut() {
                     tab.sql = sql;
+                    tab.sql_revision += 1;
                     tab.caret = tab.sql.len();
                     // Generated text has no saved baseline to diff against, so the tab starts
                     // clean; the user's own edits from here on mark it dirty.
@@ -2950,6 +2951,7 @@ impl AppView {
             // No editor yet (e.g. a view tab before its first render): format the text directly.
             if let Some(tab) = self.queries.get_mut(index) {
                 tab.sql = sql::format(&tab.sql);
+                tab.sql_revision += 1;
                 tab.caret = tab.sql.len();
                 tab.anchor = tab.caret;
             }
@@ -3760,6 +3762,7 @@ impl AppView {
                 && let Some(tab) = self.queries.get_mut(active)
             {
                 tab.sql = sql;
+                tab.sql_revision += 1;
                 tab.baseline = tab.sql.clone();
                 tab.name = Some(name);
                 tab.saved_path = Some(saved_path);
@@ -3794,6 +3797,7 @@ impl AppView {
             && let Some(tab) = self.queries.get_mut(active)
         {
             tab.sql = sql;
+            tab.sql_revision += 1;
             tab.baseline = tab.sql.clone();
             tab.name = Some(name);
             tab.saved_path = Some(saved_path);

@@ -937,6 +937,7 @@ impl AppView {
             && let Some(tab) = self.queries.get_mut(active)
         {
             tab.sql = sql;
+            tab.sql_revision += 1;
             tab.baseline = tab.sql.clone();
             tab.name = Some(name);
             tab.saved_path = Some(path);

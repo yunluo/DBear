@@ -135,6 +135,7 @@ impl AppView {
         let schema = self.queries.get(index).and_then(|tab| tab.schema.clone());
         if let Some(tab) = self.queries.get_mut(index) {
             tab.sql = text.to_string();
+            tab.sql_revision += 1;
         }
         // Warm the completion catalog's columns for every table the statement now references, so
         // `alias.`/`table.` completion has types and comments ready. The whole-text scan is
@@ -907,11 +908,13 @@ impl AppView {
             (_, last) => (last, false),
         };
         if running && !self.query_timer_scheduled {
-            // Tick about ten times a second while the query runs.
+            // Tick 4×/s while the query runs. Each tick notifies the whole AppView (the timer is
+            // drawn in the toolbar), so a long query used to force a full re-render ten times a
+            // second; 250 ms is still smooth for a timer readout (长查询期间 100ms 全量重渲染).
             self.query_timer_scheduled = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(100))
+                    .timer(std::time::Duration::from_millis(250))
                     .await;
                 let _ = this.update(cx, |view, cx| {
                     view.query_timer_scheduled = false;

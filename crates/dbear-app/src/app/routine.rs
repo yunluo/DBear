@@ -102,6 +102,7 @@ impl AppView {
         tab.database = Some(database);
         tab.baseline = template.clone();
         tab.sql = template;
+        tab.sql_revision += 1;
         tab.routine = Some(RoutineTabState::new(kind, name));
         self.queries.push(tab);
         let index = self.queries.len() - 1;
@@ -185,6 +186,7 @@ impl AppView {
                     Ok(details) => {
                         if let Some(tab) = app.queries.get_mut(index) {
                             tab.sql = details.definition.clone();
+                            tab.sql_revision += 1;
                             tab.baseline = tab.sql.clone();
                             tab.caret = 0;
                             tab.anchor = 0;
@@ -489,6 +491,7 @@ impl AppView {
         tab.connection_index = Some(connection_index);
         tab.database = Some(database);
         tab.sql = call;
+        tab.sql_revision += 1;
         tab.baseline = tab.sql.clone();
         tab.caret = 0;
         tab.anchor = 0;
