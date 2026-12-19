@@ -252,12 +252,26 @@ impl ListDelegate for FilterCompletion {
     fn perform_search(
         &mut self,
         _query: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Task<()> {
         let explicit = self.explicit.replace(false);
         let input = self.input.clone();
         self.refresh(&input, explicit, cx);
+        if !self.items.is_empty() {
+            // Highlight the first row right away, so Enter completes the top proposal as it does
+            // in DBeaver's content assist instead of submitting the half-typed text. The kit's
+            // search clears any highlight once it returns, so this runs after it.
+            cx.spawn_in(window, async move |list, cx| {
+                let _ = list.update_in(cx, |list, window, cx| {
+                    if !list.delegate().items.is_empty() {
+                        list.set_selected_index(Some(IndexPath::default()), window, cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         Task::ready(())
     }
 
@@ -421,16 +435,29 @@ pub(super) fn filter_completion_hooks(
                 explicit.set(true);
                 // List what the caret is on now: the kit skips its own search where the text did
                 // not change since the last one, and a click may have moved the caret.
-                if let (Some(list), Some(state)) = (list.borrow().clone(), state.borrow().clone()) {
-                    list.update(cx, |list, cx| {
-                        list.delegate_mut().refresh(&state, true, cx);
-                        cx.notify();
-                    });
-                }
+                let Some((list, state)) = list.borrow().clone().zip(state.borrow().clone()) else {
+                    return assist;
+                };
+                let has_items = list.update(cx, |list, cx| {
+                    list.delegate_mut().refresh(&state, true, cx);
+                    cx.notify();
+                    !list.delegate().items.is_empty()
+                });
                 if assist {
-                    // The kit popup opens on a Down action: ask it for that one.
+                    // The kit popup opens on a Down action: ask it for that one. Clear the
+                    // highlight first, so that an open popup selects the first row rather than
+                    // stepping past it.
+                    list.update(cx, |list, cx| list.set_selected_index(None, window, cx));
                     window.dispatch_action(Box::new(MoveDown), cx);
                     return true;
+                }
+                if has_items {
+                    // Down opens a list past its first search: it starts with its first row
+                    // highlighted.
+                    list.update(cx, |list, cx| {
+                        list.set_selected_index(Some(IndexPath::default()), window, cx);
+                        cx.notify();
+                    });
                 }
                 false
             },
@@ -760,14 +787,25 @@ mod tests {
         Bar { cx, field, applied }
     }
 
-    /// Typing offers the matching columns; Down highlights one and Enter accepts it in place,
+    /// Down on an empty field is an explicit request too: it lists every column with the first
+    /// highlighted, so Enter completes it.
+    #[gpui_kit::test]
+    fn down_on_an_empty_field_lists_every_column(cx: &mut TestAppContext) {
+        let mut bar = mount(cx);
+        bar.keys("down");
+        assert_eq!(bar.text(), "");
+        bar.keys("enter");
+        assert_eq!(bar.text(), "course_id");
+    }
+
+    /// Typing offers the matching columns with the first highlighted; Enter accepts it in place,
     /// without applying the filter. The next Enter, with the list gone, applies.
     #[gpui_kit::test]
-    fn typing_offers_columns_and_down_enter_accepts_one(cx: &mut TestAppContext) {
+    fn typing_highlights_the_first_column_and_enter_accepts_it(cx: &mut TestAppContext) {
         let mut bar = mount(cx);
         bar.keys("p");
         assert_eq!(bar.text(), "p");
-        bar.keys("down enter");
+        bar.keys("enter");
         assert_eq!(bar.text(), "published", "the first column starting with p");
         assert_eq!(bar.applied.get(), 0, "accepting is not applying");
         assert!(bar.focused(), "the list never takes the focus");
@@ -778,6 +816,15 @@ mod tests {
         // Accepting is one undoable edit.
         bar.keys("ctrl-z");
         assert_eq!(bar.text(), "p");
+    }
+
+    /// Down moves the highlight from the first column to the next one.
+    #[gpui_kit::test]
+    fn down_moves_the_highlight_to_the_next_column(cx: &mut TestAppContext) {
+        let mut bar = mount(cx);
+        bar.keys("p down enter");
+        assert_eq!(bar.text(), "price");
+        assert_eq!(bar.applied.get(), 0);
     }
 
     /// Enter on text nothing is highlighted for applies the filter, exactly as before the list
@@ -814,20 +861,30 @@ mod tests {
         let mut bar = mount(cx);
         bar.keys("ctrl-space");
         assert_eq!(bar.applied.get(), 0, "Ctrl+Space typed no space");
-        bar.keys("down enter");
-        assert_eq!(bar.text(), "course_id");
+        bar.keys("enter");
+        assert_eq!(bar.text(), "course_id", "the first column is highlighted");
 
         bar.keys("space 4 0 space a n");
-        bar.keys("down enter");
+        bar.keys("enter");
         assert_eq!(bar.text(), "course_id 40 AND");
     }
 
-    /// A typed space asks for nothing: the list of the word before it is gone, so the next Down
-    /// starts a fresh one with no row highlighted, and Enter applies the typed text as it is.
+    /// Ctrl+Space while the list is already showing keeps the first row highlighted instead of
+    /// stepping down to the next one.
+    #[gpui_kit::test]
+    fn ctrl_space_keeps_the_first_row_highlighted(cx: &mut TestAppContext) {
+        let mut bar = mount(cx);
+        bar.keys("p ctrl-space enter");
+        assert_eq!(bar.text(), "published", "the first column starting with p");
+        assert_eq!(bar.applied.get(), 0);
+    }
+
+    /// A typed space asks for nothing: the list of the word before it is gone, so Enter applies
+    /// the typed text as it is.
     #[gpui_kit::test]
     fn a_space_does_not_pop_the_list_up(cx: &mut TestAppContext) {
         let mut bar = mount(cx);
-        bar.keys("c space down enter");
+        bar.keys("c space enter");
         assert_eq!(bar.text(), "c ");
         assert_eq!(bar.applied.get(), 1);
     }
