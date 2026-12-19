@@ -387,13 +387,10 @@ fn build_items(
     let connection = scope.connection_index;
     let qualifier = context.qualifier.last().map(String::as_str);
 
-    let kind = if context.kind == sql::SqlCompletionKind::Table {
-        CompletionItemKind::CLASS
-    } else {
-        CompletionItemKind::FIELD
-    };
-
-    let mut items: Vec<(u8, CompletionItem)> = Vec::new();
+    // Candidates are borrowed strings until they survive into the popup's 64 slots: the
+    // keystroke path filters the whole catalog first, so building every table/column/detail up
+    // front cost O(catalog) allocations per keystroke (先过滤后分配).
+    let mut items: Vec<(u8, Candidate)> = Vec::new();
 
     // 1. Columns: from the statement's referenced tables, or the qualifier's table.
     let column_targets: Vec<(String, String)> = if let Some(qualifier) = qualifier {
@@ -416,12 +413,15 @@ fn build_items(
                     .get(&(connection, database.clone(), table.clone()))
             {
                 for (name, data_type, comment) in columns {
-                    let detail = if comment.is_empty() {
-                        format!("{table} [{data_type}]")
-                    } else {
-                        format!("{table} [{data_type}]  {comment}")
-                    };
-                    items.push((GROUP_COLUMNS, completion_item(name, &detail, kind)));
+                    items.push((
+                        GROUP_COLUMNS,
+                        Candidate::Column {
+                            name,
+                            table,
+                            data_type,
+                            comment,
+                        },
+                    ));
                 }
             }
         }
@@ -437,26 +437,33 @@ fn build_items(
             if let Some(alias) = &table.alias {
                 items.push((
                     GROUP_SCOPE,
-                    completion_item(alias, &table.name, CompletionItemKind::VARIABLE),
+                    Candidate::Plain {
+                        label: alias,
+                        detail: &table.name,
+                        kind: CompletionItemKind::VARIABLE,
+                    },
                 ));
             }
             items.push((
                 GROUP_SCOPE,
-                completion_item(&table.name, "table", CompletionItemKind::CLASS),
+                Candidate::Plain {
+                    label: &table.name,
+                    detail: "table",
+                    kind: CompletionItemKind::CLASS,
+                },
             ));
         }
     }
 
     // 2. Tables: all loaded tables, or the qualifier database's tables. With a schema selected,
     // only that schema's tables are offered (the schema selector's filtering).
-    let table_kind = CompletionItemKind::CLASS;
     let tables_group = if column_position {
         GROUP_OTHER_TABLES
     } else {
         GROUP_TABLES
     };
     if let Some(connection) = connection {
-        let mut tables: Vec<(String, String)> = Vec::new();
+        let mut tables: Vec<(&str, &str)> = Vec::new();
         for ((conn, database), names) in &catalog.tables {
             if *conn != connection {
                 continue;
@@ -473,14 +480,13 @@ fn build_items(
                 {
                     continue;
                 }
-                tables.push((name.clone(), database.clone()));
+                tables.push((name.as_str(), database.as_str()));
             }
         }
         tables.sort();
         tables.dedup();
         for (name, database) in tables {
-            let label = display_name(&name, scope.schema.as_deref());
-            items.push((tables_group, completion_item(&label, &database, table_kind)));
+            items.push((tables_group, Candidate::Table { name, database }));
         }
     }
 
@@ -492,7 +498,11 @@ fn build_items(
         for keyword in sql::COMMON_KEYWORDS {
             items.push((
                 GROUP_COMMON_KEYWORDS,
-                completion_item(keyword, "keyword", CompletionItemKind::KEYWORD),
+                Candidate::Plain {
+                    label: keyword,
+                    detail: "keyword",
+                    kind: CompletionItemKind::KEYWORD,
+                },
             ));
         }
         for keyword in sql::keywords() {
@@ -501,13 +511,21 @@ fn build_items(
             }
             items.push((
                 GROUP_KEYWORDS,
-                completion_item(keyword, "keyword", CompletionItemKind::KEYWORD),
+                Candidate::Plain {
+                    label: keyword,
+                    detail: "keyword",
+                    kind: CompletionItemKind::KEYWORD,
+                },
             ));
         }
         for function in sql::functions_for(scope.dialect).iter().copied() {
             items.push((
                 GROUP_FUNCTIONS,
-                completion_item(function, "function", CompletionItemKind::FUNCTION),
+                Candidate::Plain {
+                    label: function,
+                    detail: "function",
+                    kind: CompletionItemKind::FUNCTION,
+                },
             ));
         }
         if let Some(connection) = connection
@@ -519,34 +537,46 @@ fn build_items(
                 {
                     continue;
                 }
-                let label = display_name(function, scope.schema.as_deref());
                 items.push((
                     GROUP_FUNCTIONS,
-                    completion_item(&label, "function", CompletionItemKind::FUNCTION),
+                    Candidate::StoredFunction { name: function },
                 ));
             }
         }
     }
 
-    rank_items(items, &context.prefix, column_position)
+    rank_candidates(
+        items,
+        &context.prefix,
+        column_position,
+        scope.schema.as_deref(),
+        if context.kind == sql::SqlCompletionKind::Table {
+            CompletionItemKind::CLASS
+        } else {
+            CompletionItemKind::FIELD
+        },
+    )
 }
 
 /// Filter `items` by the typed `prefix`, de-duplicate, rank them and keep the popup's 64 closest
-/// candidates. Shared by the SQL and Redis completion paths.
+/// candidates. Shared by the Redis completion path; the SQL path uses [`rank_candidates`], which
+/// filters borrowed candidates before allocating.
 fn rank_items(
     items: Vec<(u8, CompletionItem)>,
     prefix: &str,
     column_position: bool,
 ) -> Vec<CompletionItem> {
     let mut seen = std::collections::HashSet::new();
-    let mut filtered: Vec<(Match, u8, CompletionItem)> = items
+    let mut filtered: Vec<(Match, u8, CompletionItem, String, usize)> = items
         .into_iter()
-        .filter_map(|(group, item)| Some((match_quality(&item.label, prefix)?, group, item)))
-        .filter(|(_, _, item)| {
-            seen.insert((
-                item.label.to_lowercase(),
-                item.detail.clone().unwrap_or_default(),
-            ))
+        .filter_map(|(group, item)| {
+            let quality = match_quality(&item.label, prefix)?;
+            // The lowered label and the char count feed the sort, so they are computed once per
+            // item instead of twice per comparison (排序比较器内的重复 to_lowercase 消除).
+            let label_lower = item.label.to_lowercase();
+            let label_len = item.label.chars().count();
+            seen.insert((label_lower.clone(), item.detail.clone().unwrap_or_default()))
+                .then_some((quality, group, item, label_lower, label_len))
         })
         .collect();
     filtered.sort_by(|a, b| {
@@ -564,21 +594,220 @@ fn rank_items(
                 if keeps_build_order(a.1) {
                     std::cmp::Ordering::Equal
                 } else {
-                    a.2.label.chars().count().cmp(&b.2.label.chars().count())
+                    a.4.cmp(&b.4)
                 }
             })
             .then_with(|| {
                 if keeps_build_order(a.1) {
                     std::cmp::Ordering::Equal
                 } else {
-                    a.2.label.to_lowercase().cmp(&b.2.label.to_lowercase())
+                    a.3.cmp(&b.3)
                 }
             })
     });
     filtered.truncate(64);
-    filtered.into_iter().map(|(_, _, item)| item).collect()
+    filtered
+        .into_iter()
+        .map(|(_, _, item, _, _)| item)
+        .collect()
 }
 
+/// A completion candidate as borrowed strings. Filtering runs on these before anything
+/// allocates: catalog entries stay `&str` until they survive into the popup's 64 slots
+/// (大 catalog 下每键的分配从 O(全部候选) 降到 O(存活项)).
+enum Candidate<'a> {
+    /// A catalog column: the label is the column name; the detail (which embeds the table and
+    /// type) is only built for survivors.
+    Column {
+        name: &'a str,
+        table: &'a str,
+        data_type: &'a str,
+        comment: &'a str,
+    },
+    /// A catalog table (possibly schema-qualified): the label is the bare name under a selected
+    /// schema, the detail is the database.
+    Table { name: &'a str, database: &'a str },
+    /// A stored function: the label is the bare name under a selected schema.
+    StoredFunction { name: &'a str },
+    /// Keyword / built-in function / alias, whose label and detail are both plain `&str`.
+    Plain {
+        label: &'a str,
+        detail: &'a str,
+        kind: CompletionItemKind,
+    },
+}
+
+impl Candidate<'_> {
+    /// The label the user matches against (same string [`Self::item`] finally carries).
+    fn label<'a>(&'a self, schema: Option<&str>) -> &'a str {
+        match self {
+            Candidate::Column { name, .. } => name,
+            Candidate::Table { name, .. } | Candidate::StoredFunction { name } => {
+                display_name_borrow(name, schema)
+            }
+            Candidate::Plain { label, .. } => label,
+        }
+    }
+
+    fn kind(&self, column_kind: CompletionItemKind) -> CompletionItemKind {
+        match self {
+            Candidate::Column { .. } => column_kind,
+            Candidate::Table { .. } => CompletionItemKind::CLASS,
+            Candidate::StoredFunction { .. } => CompletionItemKind::FUNCTION,
+            Candidate::Plain { kind, .. } => *kind,
+        }
+    }
+
+    /// The detail line, built only for survivors of the filter.
+    fn detail(&self) -> String {
+        match self {
+            Candidate::Column {
+                table,
+                data_type,
+                comment,
+                ..
+            } => {
+                if comment.is_empty() {
+                    format!("{table} [{data_type}]")
+                } else {
+                    format!("{table} [{data_type}]  {comment}")
+                }
+            }
+            Candidate::Table { database, .. } => (*database).to_string(),
+            Candidate::StoredFunction { .. } => "function".to_string(),
+            Candidate::Plain { detail, .. } => (*detail).to_string(),
+        }
+    }
+}
+
+/// Filter borrowed candidates by the typed `prefix`, rank them without touching the strings,
+/// truncate to the popup's 64 slots, and only then build the `CompletionItem`s. The de-dup
+/// runs after the cut, on the survivors: a duplicate at the cut edge can leave one slot short
+/// compared to the old dedup-first order, but the popup content is unaffected.
+fn rank_candidates<'a>(
+    candidates: Vec<(u8, Candidate<'a>)>,
+    prefix: &str,
+    column_position: bool,
+    schema: Option<&str>,
+    column_kind: CompletionItemKind,
+) -> Vec<CompletionItem> {
+    let mut ranked: Vec<(Match, u8, usize, usize)> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (group, candidate))| {
+            let label = candidate.label(schema);
+            let quality = match_quality(label, prefix)?;
+            let label_len = label.chars().count();
+            Some((quality, *group, label_len, index))
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        // The closest match leads, then the group (the everyday keyword before the table names —
+        // Navicat's order), then the match tier, then the shorter name; the lowercase tail is
+        // compared streaming instead of via a lowered `String` per candidate.
+        a.0.tier()
+            .cmp(&b.0.tier())
+            .then_with(|| group_rank(a.1, column_position).cmp(&group_rank(b.1, column_position)))
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| {
+                if keeps_build_order(a.1) {
+                    std::cmp::Ordering::Equal
+                } else {
+                    a.2.cmp(&b.2)
+                }
+            })
+            .then_with(|| {
+                if keeps_build_order(a.1) {
+                    std::cmp::Ordering::Equal
+                } else {
+                    lower_cmp(
+                        candidates[a.3].1.label(schema),
+                        candidates[b.3].1.label(schema),
+                    )
+                }
+            })
+    });
+    ranked.truncate(64);
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::with_capacity(ranked.len());
+    for (_, _, _, index) in ranked {
+        let candidate = &candidates[index].1;
+        let label = candidate.label(schema);
+        let detail = candidate.detail();
+        if !seen.insert((label.to_lowercase(), detail.clone())) {
+            continue;
+        }
+        items.push(CompletionItem {
+            label: label.to_string(),
+            label_details: None,
+            kind: Some(candidate.kind(column_kind)),
+            detail: Some(detail),
+            ..Default::default()
+        });
+    }
+    items
+}
+
+/// Case-insensitive comparisons that stream `char::to_lowercase` instead of materialising a
+/// lowered copy per candidate: the keystroke path runs them once per catalog entry, and the
+/// lowered copy of every table/column name was the dominant allocation.
+fn lower_starts_with(label: &str, fragment: &str) -> bool {
+    let mut label = label.chars().flat_map(char::to_lowercase);
+    fragment
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|wanted| label.next() == Some(wanted))
+}
+
+fn lower_contains(label: &str, fragment: &str) -> bool {
+    let wanted: Vec<char> = fragment.chars().flat_map(char::to_lowercase).collect();
+    if wanted.is_empty() {
+        return true;
+    }
+    let mut matched = 0usize;
+    for found in label.chars().flat_map(char::to_lowercase) {
+        if found == wanted[matched] {
+            matched += 1;
+            if matched == wanted.len() {
+                return true;
+            }
+        } else if found == wanted[0] {
+            matched = 1;
+        } else {
+            matched = 0;
+        }
+    }
+    false
+}
+
+fn lower_subsequence(label: &str, fragment: &str) -> bool {
+    let mut label = label.chars().flat_map(char::to_lowercase);
+    fragment
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|wanted| label.by_ref().any(|found| found == wanted))
+}
+
+fn lower_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut left = a.chars().flat_map(char::to_lowercase);
+    let mut right = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let order = x.cmp(&y);
+                if order != std::cmp::Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
+/// Filter `items` by the typed `prefix`, de-duplicate, rank them and keep the popup's 64 closest
+/// candidates (the Redis path's entry point over already-built items).
 /// Build the response for a key-value (Redis) editor: commands plus the current database's keys.
 fn redis_completion(source: &CompletionSource, text: &Rope, offset: usize) -> CompletionResponse {
     let Some((prefix, prefix_start)) = redis_prefix(&text.to_string(), offset) else {
@@ -713,38 +942,44 @@ impl Match {
 /// Table and column names rarely start with what the user remembers about them (`wms_asn` for
 /// `asn`), so anything but the first fragment character may also appear inside the name.
 fn match_quality(label: &str, fragment: &str) -> Option<Match> {
-    let label = label.to_lowercase();
+    // Streaming case-insensitive tests (no lowered copy per candidate — see `lower_*`).
     if fragment.is_empty() {
         return Some(Match::Prefix);
     }
-    if label == fragment {
+    if label
+        .chars()
+        .flat_map(char::to_lowercase)
+        .eq(fragment.chars().flat_map(char::to_lowercase))
+    {
         return Some(Match::Exact);
     }
-    if label.starts_with(fragment) {
+    if lower_starts_with(label, fragment) {
         return Some(Match::Prefix);
     }
-    if label.contains(fragment) {
+    if lower_contains(label, fragment) {
         return Some(Match::Substring);
     }
-    let mut label = label.chars();
-    fragment
-        .chars()
-        .all(|wanted| label.by_ref().any(|found| found == wanted))
-        .then_some(Match::Subsequence)
+    lower_subsequence(label, fragment).then_some(Match::Subsequence)
 }
 
-/// The completion label for a possibly schema-qualified object name. Under a selected schema the
-/// bare name is shown (and inserted), so accepting a suggestion does not append the schema.
+/// The owned form of [`display_name_borrow`], kept for the ordering tests.
+#[cfg(test)]
 fn display_name(name: &str, schema: Option<&str>) -> String {
+    display_name_borrow(name, schema).to_string()
+}
+
+/// The borrowed form of [`display_name`] used while filtering: no allocation for the candidates
+/// that never survive the prefix filter.
+fn display_name_borrow<'a>(name: &'a str, schema: Option<&str>) -> &'a str {
     if let Some(schema) = schema
         && let Some((prefix, object)) = name.split_once('.')
         && !prefix.is_empty()
         && !object.is_empty()
         && prefix.eq_ignore_ascii_case(schema)
     {
-        return object.to_string();
+        return object;
     }
-    name.to_string()
+    name
 }
 
 /// Resolve a single-part qualifier (`alias` or `table` or `database`) to its referenced table.

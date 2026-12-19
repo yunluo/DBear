@@ -1227,6 +1227,19 @@ enum ExportChoiceTarget {
         dialect: DriverDialect,
         results: Vec<ExportSnapshot>,
     },
+    /// A query tab's single result set choosing its scope: "全部记录" re-runs the statement for
+    /// the full result (the on-screen rows are capped by the row limit), "当前记录" exports the
+    /// shown page. Group queries keep the multi-result picker instead (each target has its own
+    /// connection, so a re-run has no single owner).
+    QueryPage {
+        connection_index: Option<usize>,
+        database: String,
+        dialect: DriverDialect,
+        /// The executed statement, re-run for the "all records" scope.
+        statement: String,
+        /// The result set currently on screen.
+        page: ExportSnapshot,
+    },
 }
 
 /// State of the "Export Wizard" window.

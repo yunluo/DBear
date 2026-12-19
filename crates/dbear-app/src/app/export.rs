@@ -212,6 +212,9 @@ impl AppView {
         // skipped), so the export labels must use the same numbering as the tab strip. A group
         // query exports each connection's grids under that connection's name.
         let mut results: Vec<ExportSnapshot> = Vec::new();
+        // The executed statement per result (single-connection tabs only); a group query keeps
+        // this empty because a re-run has no single connection.
+        let mut statements: Vec<String> = Vec::new();
         let mut result_number = 0usize;
         let mut active = 0usize;
         if let Some(batch) = batch {
@@ -256,7 +259,10 @@ impl AppView {
                 }
             }
         } else {
-            for grid_id in tab.result_grids.iter().flatten() {
+            for (result_index, grid_id) in tab.result_grids.iter().enumerate() {
+                let Some(grid_id) = grid_id else {
+                    continue;
+                };
                 let Some(grid) = self
                     .grids
                     .iter()
@@ -270,6 +276,12 @@ impl AppView {
                 if tab.active_result == result_number {
                     active = results.len();
                 }
+                statements.push(
+                    tab.results
+                        .get(result_index)
+                        .map(|summary| summary.statement.clone())
+                        .unwrap_or_default(),
+                );
                 results.push(ExportSnapshot {
                     name,
                     columns: grid.state.all_columns.clone(),
@@ -281,7 +293,33 @@ impl AppView {
             return;
         }
         if results.len() == 1 {
-            // Nothing to choose: a single result set goes straight to the wizard.
+            if let Some(statement) = statements.pop() {
+                // A single result set first picks its scope (DBeaver's export dialog): the full
+                // result re-runs the statement — the rows on screen are capped by the row
+                // limit — or just the rows currently shown. Group queries keep the picker
+                // below (each target has its own connection, so a re-run has no owner).
+                let page = results.into_iter().next().expect("single result");
+                self.export_choice_combo = None;
+                self.export_choice = Some(ExportChoice {
+                    message: t!("export.scope_query_single").to_string(),
+                    options: vec![
+                        t!("export.all_records").to_string(),
+                        t!("export.current_records", count = page.rows.len()).to_string(),
+                    ],
+                    selected: vec![true, false],
+                    multiple: false,
+                    target: ExportChoiceTarget::QueryPage {
+                        connection_index,
+                        database,
+                        dialect,
+                        statement,
+                        page,
+                    },
+                });
+                cx.notify();
+                return;
+            }
+            // Nothing to choose: a single group-query result goes straight to the wizard.
             self.open_export_wizard_snapshots(connection_index, database, dialect, results, cx);
             return;
         }
@@ -451,6 +489,75 @@ impl AppView {
                     return;
                 }
                 self.open_export_wizard_snapshots(connection_index, database, dialect, chosen, cx);
+            }
+            ExportChoiceTarget::QueryPage {
+                connection_index,
+                database,
+                dialect,
+                statement,
+                page,
+            } => {
+                if choice.selected.first() != Some(&true) {
+                    // 当前记录: export exactly the rows on screen (the snapshot path).
+                    self.open_export_wizard_snapshots(
+                        connection_index,
+                        database,
+                        dialect,
+                        vec![page],
+                        cx,
+                    );
+                    return;
+                }
+                // 全部记录: re-run the statement for the full result — the on-screen page is
+                // capped by the row limit. The fetch runs in the background; the wizard opens
+                // with the complete rows once it lands.
+                let Some(connection_index) = connection_index else {
+                    return;
+                };
+                let Some(node) = self.connections.get(connection_index) else {
+                    return;
+                };
+                let ConnectionStatus::Connected(connection) = &node.status else {
+                    self.toast(ToastKind::Error, t!("export.not_connected").to_string(), cx);
+                    return;
+                };
+                let connection = connection.clone();
+                let runtime = self.runtime.clone();
+                let query_database = (!database.is_empty()).then(|| database.clone());
+                let name = page.name.clone();
+                self.toast(ToastKind::Info, t!("export.reading_all").to_string(), cx);
+                cx.spawn(async move |this, cx| {
+                    let result = runtime
+                        .spawn(async move {
+                            connection
+                                .execute_query(query_database.as_deref(), &statement)
+                                .await
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| match result {
+                        Ok(Ok(query_result)) => {
+                            let snapshot = ExportSnapshot {
+                                name,
+                                columns: query_result.columns,
+                                rows: std::sync::Arc::new(query_result.rows),
+                            };
+                            app.open_export_wizard_snapshots(
+                                Some(connection_index),
+                                database,
+                                dialect,
+                                vec![snapshot],
+                                cx,
+                            );
+                        }
+                        Ok(Err(error)) => {
+                            app.toast(ToastKind::Error, error.to_string(), cx);
+                        }
+                        Err(error) => {
+                            app.toast(ToastKind::Error, error.to_string(), cx);
+                        }
+                    });
+                })
+                .detach();
             }
         }
         cx.notify();

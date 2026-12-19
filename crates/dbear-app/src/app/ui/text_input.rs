@@ -84,6 +84,9 @@ pub(crate) struct TextInputOptions {
     /// Overrides the kit control size (default `Size::Small`, i.e. 24px). Compact popup fields
     /// pass `Size::XSmall` (20px) to match the dropdowns.
     pub size: Option<Size>,
+    /// Horizontal text alignment inside the field (the pager's page box centers its digits).
+    /// Only applies to the single-line skin.
+    pub text_align: Option<gpui::TextAlign>,
 }
 
 /// A queued mutation that must run on the next render, where a `Window` is available.
@@ -130,6 +133,7 @@ pub(crate) struct TextInput {
     readonly: bool,
     text_size: Option<f32>,
     size: Option<Size>,
+    text_align: Option<gpui::TextAlign>,
     /// The entity's own focus handle. Callers focus this one; the render pass forwards focus to
     /// the inner gpui-kit state.
     focus: FocusHandle,
@@ -184,6 +188,7 @@ impl TextInput {
             readonly: options.readonly,
             text_size: options.text_size,
             size: options.size,
+            text_align: options.text_align,
             focus: cx.focus_handle(),
             state: None,
             subscriptions: Vec::new(),
@@ -579,6 +584,9 @@ impl Render for TextInput {
                     .cleanable(self.clearable)
                     .readonly(self.readonly)
                     .text_size(px(self.text_size.unwrap_or(DEFAULT_TEXT_SIZE)));
+                if let Some(align) = self.text_align {
+                    input = input.text_align(align);
+                }
                 if self.masked {
                     // The kit's own eye button flips the input state's masked presentation, so the
                     // value is hidden again as soon as the user toggles it back or the field is

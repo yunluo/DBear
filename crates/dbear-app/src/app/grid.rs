@@ -13,6 +13,9 @@ pub(super) fn make_page_input(
         accepts: Some(Rc::new(|character: char| character.is_ascii_digit())),
         text_size: Some(12.0),
         bare: true,
+        // DBeaver centers the page number in its box; the bare input otherwise hugs the left
+        // edge of the box (分页数字位置).
+        text_align: Some(gpui::TextAlign::Center),
         ..Default::default()
     };
     let change = weak.clone();

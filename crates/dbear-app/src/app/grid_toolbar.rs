@@ -1271,7 +1271,9 @@ impl GridView {
             .flex()
             .items_center()
             .justify_center()
-            .w(px(56.0))
+            // Wide enough for a three-digit page number (DBeaver's box); the centered digits sit
+            // in the middle instead of hugging the left edge of a 56px box.
+            .w(px(44.0))
             .h(px(22.0))
             .pl(px(2.0))
             .pr(px(2.0))
