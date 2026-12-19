@@ -34,8 +34,10 @@ pub const FORM_FIELDS: [FormField; 10] = [
     FormField::OdbcEngine,
 ];
 
-/// Default query timeout (seconds) pre-filled on the 高级 page.
-const DEFAULT_QUERY_TIMEOUT: u64 = 30;
+/// Default query timeout (seconds) pre-filled on the 高级 page. Opening a table's first page on
+/// a large table can legitimately take longer than a few seconds; DBeaver's own statement
+/// timeout defaults to 0 (no limit), so the pre-fill is generous rather than a hard 30-second cap.
+const DEFAULT_QUERY_TIMEOUT: u64 = 300;
 
 #[derive(Clone)]
 pub struct ConnectionForm {

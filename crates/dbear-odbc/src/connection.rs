@@ -993,11 +993,13 @@ impl Connection for OdbcConnection {
         let (where_sql, params) = filter_clause(&page.filter, &quote);
         let order_sql = order_clause(&page.order_by, &quote);
         let dialect = self.dialect();
-        // `paging_clause` matches the engine's own syntax; engines that reject `OFFSET … FETCH`
-        // without an `ORDER BY` (SQL Server, Oracle) get one even when the user did not sort.
+        // `paging_clause` matches the engine's own syntax. SQL Server rejects `OFFSET … FETCH`
+        // without an `ORDER BY`, so an unsorted SQL Server page needs a constant order. Oracle
+        // accepts `OFFSET … FETCH` without an `ORDER BY`, so an unsorted Oracle page is left in
+        // natural order instead of sorting the whole table first.
         let mut sql = format!("SELECT * FROM {table}{where_sql}{order_sql}");
-        if order_sql.is_empty() && dialect.paging_needs_order() {
-            sql.push_str(" ORDER BY 1");
+        if order_sql.is_empty() && dialect == DriverDialect::SqlServer {
+            sql.push_str(" ORDER BY (SELECT NULL)");
         }
         sql.push(' ');
         sql.push_str(&dialect.paging_clause(offset, page_size));

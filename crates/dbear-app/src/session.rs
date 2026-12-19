@@ -1468,21 +1468,26 @@ pub(crate) fn page_display_sql(
             )
         })
         .collect::<Vec<_>>();
-    // With no sort of the user's, the driver pages by the primary key: MySQL has no guaranteed
-    // row order without `ORDER BY`, and `OFFSET … FETCH NEXT` is not even legal before one. SQLite
-    // keeps its natural order. A paged engine without a primary key gets a constant/positional
-    // order that its syntax accepts.
-    if order.is_empty() && (dialect.paging_needs_order() || dialect == DriverDialect::Mysql) {
+    // With no sort of the user's, an engine with a primary key pages by it: the key order is
+    // index-backed, so it keeps paging stable without sorting a large table. Without a key the
+    // query keeps the engine's natural order; the only exception is SQL Server, whose
+    // `OFFSET … FETCH NEXT` requires an `ORDER BY` and takes a constant order for that.
+    if order.is_empty()
+        && matches!(
+            dialect,
+            DriverDialect::Mysql
+                | DriverDialect::Postgres
+                | DriverDialect::Oracle
+                | DriverDialect::SqlServer
+        )
+    {
         order = columns
             .iter()
             .filter(|column| column.primary_key)
             .map(|column| dialect.quote_identifier(&column.name))
             .collect();
         if order.is_empty() && dialect.paging_needs_order() {
-            order.push(match dialect {
-                DriverDialect::Oracle => "1".to_string(),
-                _ => "(SELECT NULL)".to_string(),
-            });
+            order.push("(SELECT NULL)".to_string());
         }
     }
     if !order.is_empty() {
@@ -2505,7 +2510,22 @@ mod tests {
         );
         assert_eq!(
             oracle,
-            "SELECT * FROM \"SCOTT\".\"EMP\" ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY"
+            "SELECT * FROM \"SCOTT\".\"EMP\" OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY"
+        );
+        let mut oracle_keyed = columns(&["id", "name"]);
+        oracle_keyed[0].primary_key = true;
+        assert_eq!(
+            page_display_sql(
+                DriverDialect::Oracle,
+                "FREEPDB1",
+                "SCOTT.EMP",
+                &[],
+                &[],
+                &oracle_keyed,
+                0,
+                100,
+            ),
+            "SELECT * FROM \"SCOTT\".\"EMP\" ORDER BY \"id\" OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY"
         );
     }
 

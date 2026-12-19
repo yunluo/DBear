@@ -83,10 +83,12 @@ impl DriverDialect {
         }
     }
 
-    /// Whether `LIMIT`/`OFFSET` + `FETCH` pagination needs an `ORDER BY`: SQL Server and Oracle
-    /// reject `OFFSET … FETCH NEXT` without one, while MySQL/SQLite/PostgreSQL page without it.
+    /// Whether `OFFSET … FETCH NEXT` pagination needs an `ORDER BY`: SQL Server rejects it
+    /// without one, while Oracle, MySQL, SQLite and PostgreSQL page without it. Oracle accepts
+    /// `OFFSET … FETCH NEXT` without an `ORDER BY`, so an unsorted page can return in natural
+    /// order instead of sorting the whole table first.
     pub fn paging_needs_order(self) -> bool {
-        matches!(self, DriverDialect::SqlServer | DriverDialect::Oracle)
+        matches!(self, DriverDialect::SqlServer)
     }
 
     /// The statement(s) that switch foreign-key enforcement for a whole import session, or `None`

@@ -339,7 +339,6 @@ pub(crate) fn build_fetch_page_sql(
     columns: &[ColumnInfo],
     page: &PageRequest,
     where_clause: &str,
-    relkind: Option<char>,
 ) -> String {
     const TABLE_ALIAS: &str = "_rg_t";
     let projection = if columns.is_empty() {
@@ -355,6 +354,9 @@ pub(crate) fn build_fetch_page_sql(
             .join(", ")
     };
 
+    // With no sort of the user's, page by the primary key (index-backed). A table without a key
+    // and a view keep the engine's natural order: `ORDER BY ctid` would sort the whole large
+    // table before `LIMIT` takes the first page, which is what times out when opening it.
     let order = if !page.order_by.is_empty() {
         order_clause(page, Some(TABLE_ALIAS))
     } else {
@@ -363,13 +365,10 @@ pub(crate) fn build_fetch_page_sql(
             .filter(|column| column.primary_key)
             .map(|column| format!("{TABLE_ALIAS}.{}", quote_identifier(&column.name)))
             .collect();
-        if !primary.is_empty() {
-            format!(" ORDER BY {}", primary.join(", "))
+        if primary.is_empty() {
+            String::new()
         } else {
-            match relkind {
-                Some('r') | Some('p') | Some('m') => format!(" ORDER BY {TABLE_ALIAS}.ctid"),
-                _ => String::new(),
-            }
+            format!(" ORDER BY {}", primary.join(", "))
         }
     };
 
@@ -932,13 +931,7 @@ mod tests {
             column: "id".to_string(),
             descending: false,
         }]);
-        let sql = build_fetch_page_sql(
-            "\"public\".\"users\"",
-            &columns,
-            &page_id_asc,
-            "",
-            Some('r'),
-        );
+        let sql = build_fetch_page_sql("\"public\".\"users\"", &columns, &page_id_asc, "");
         assert!(
             sql.contains("ORDER BY _rg_t.\"id\" ASC"),
             "Expected ORDER BY _rg_t.\"id\" ASC, got: {sql}"
@@ -952,13 +945,7 @@ mod tests {
             column: "created_at".to_string(),
             descending: true,
         }]);
-        let sql = build_fetch_page_sql(
-            "\"public\".\"users\"",
-            &columns,
-            &page_time_desc,
-            "",
-            Some('r'),
-        );
+        let sql = build_fetch_page_sql("\"public\".\"users\"", &columns, &page_time_desc, "");
         assert!(
             sql.contains("ORDER BY _rg_t.\"created_at\" DESC"),
             "Expected ORDER BY _rg_t.\"created_at\" DESC, got: {sql}"
@@ -975,8 +962,7 @@ mod tests {
                 descending: true,
             },
         ]);
-        let sql =
-            build_fetch_page_sql("\"public\".\"users\"", &columns, &page_multi, "", Some('r'));
+        let sql = build_fetch_page_sql("\"public\".\"users\"", &columns, &page_multi, "");
         assert!(
             sql.contains("ORDER BY _rg_t.\"id\" ASC, _rg_t.\"created_at\" DESC"),
             "Expected multi-column qualified order, got: {sql}"
@@ -986,44 +972,20 @@ mod tests {
         // 4. Default sort with primary key: when page.order_by is empty, the primary key column
         // must also be qualified with _rg_t so default initial page loading doesn't sort by text.
         let page_default = PageRequest::new(0, 100);
-        let sql = build_fetch_page_sql(
-            "\"public\".\"users\"",
-            &columns,
-            &page_default,
-            "",
-            Some('r'),
-        );
+        let sql = build_fetch_page_sql("\"public\".\"users\"", &columns, &page_default, "");
         assert!(
             sql.contains("ORDER BY _rg_t.\"id\""),
             "Expected primary key qualified order, got: {sql}"
         );
 
-        // 5. Default sort without primary key on a regular table: falls back to _rg_t.ctid.
+        // 5. Default page without a primary key keeps natural order: sorting a whole table by
+        // ctid just to take its first page is what timed out on a large table.
         let mut non_pk_cols = columns.clone();
         non_pk_cols[0].primary_key = false;
-        let sql = build_fetch_page_sql(
-            "\"public\".\"logs\"",
-            &non_pk_cols,
-            &page_default,
-            "",
-            Some('r'),
-        );
-        assert!(
-            sql.contains("ORDER BY _rg_t.ctid"),
-            "Expected ctid order, got: {sql}"
-        );
-
-        // 6. View without primary key has no ctid order.
-        let sql = build_fetch_page_sql(
-            "\"public\".\"v_users\"",
-            &non_pk_cols,
-            &page_default,
-            "",
-            Some('v'),
-        );
+        let sql = build_fetch_page_sql("\"public\".\"logs\"", &non_pk_cols, &page_default, "");
         assert!(
             !sql.contains("ORDER BY"),
-            "Expected view to have no ORDER BY, got: {sql}"
+            "Expected no ORDER BY without a primary key, got: {sql}"
         );
     }
 

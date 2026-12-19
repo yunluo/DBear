@@ -716,16 +716,15 @@ impl Connection for OracleConnection {
                     .any(|column| column.name.eq_ignore_ascii_case("ROWID"));
                 let use_rowid =
                     primary.is_empty() && !has_rowid_column && has_rowid(connection, &qualified);
+                // With no sort of the user's, page by the primary key (an index range scan)
+                // when the table has one. Tables without a key and views keep Oracle's natural
+                // order: `ORDER BY ROWID`/`ORDER BY 1` would sort the whole table (or view
+                // result) before `FETCH NEXT` takes the first page, which times out on a large
+                // table. Oracle accepts `OFFSET … FETCH NEXT` without an `ORDER BY`.
                 let order = if !explicit_order.is_empty() {
                     explicit_order.clone()
-                } else if !primary.is_empty() {
-                    format!(" ORDER BY {}", primary.join(", "))
-                } else if use_rowid {
-                    " ORDER BY ROWID".to_string()
                 } else {
-                    // Views and rowid-less objects: a positional order keeps `OFFSET/FETCH`
-                    // legal (the page is stable only within one query, which is documented).
-                    " ORDER BY 1".to_string()
+                    default_page_order(&primary)
                 };
                 // An explicit select list (not `*`) keeps the returned columns and order in step
                 // with the catalog list above, even when the table has invisible columns.
@@ -1468,6 +1467,37 @@ pub(crate) fn primary_key_columns(
         }
     }
     Ok(columns)
+}
+
+/// The default `ORDER BY` for an unsorted page: the table's primary key when it has one, otherwise
+/// nothing, so an unkeyed table or a view keeps its natural order instead of sorting the whole
+/// result before `FETCH NEXT` takes the first page.
+fn default_page_order(primary: &[String]) -> String {
+    if primary.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", primary.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_page_order;
+
+    #[test]
+    fn unkeyed_tables_page_without_an_order_by() {
+        // A table with a key pages by the index order; an unkeyed table and a view keep the
+        // natural order instead of sorting the whole result before FETCH NEXT.
+        assert_eq!(default_page_order(&[]), "");
+        assert_eq!(
+            default_page_order(&["\"ID\"".to_string()]),
+            " ORDER BY \"ID\""
+        );
+        assert_eq!(
+            default_page_order(&["\"TENANT\"".to_string(), "\"ID\"".to_string()]),
+            " ORDER BY \"TENANT\", \"ID\""
+        );
+    }
 }
 
 /// Whether `SELECT ROWID` works for the object (false for views and rowid-less objects).

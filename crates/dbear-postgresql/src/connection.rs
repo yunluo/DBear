@@ -199,32 +199,6 @@ impl PostgresConnection {
         Ok((self.default_schema(database).await?, name.to_string()))
     }
 
-    /// The `relkind` of an object (`r` table, `p` partitioned table, `v` view, `m` materialized
-    /// view, `f` foreign table), if it exists.
-    pub(crate) async fn relkind(
-        &self,
-        database: &str,
-        schema: &str,
-        name: &str,
-    ) -> Result<Option<char>> {
-        let pool = self.pool(Some(database)).await?;
-        let row = sqlx::query(
-            "SELECT c.relkind::text FROM pg_class c \
-             JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = $1 AND c.relname = $2",
-        )
-        .bind(schema)
-        .bind(name)
-        .fetch_optional(&pool)
-        .await
-        .map_err(map_query_error)?;
-        Ok(row.and_then(|row| {
-            row.try_get::<String, _>(0)
-                .ok()
-                .and_then(|value| value.chars().next())
-        }))
-    }
-
     /// Run one statement on a pinned connection and return its first result set (or its row count).
     pub(crate) async fn run_text(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {
         let mut results = self.execute_query_many(database, sql).await?;
@@ -673,8 +647,7 @@ impl Connection for PostgresConnection {
             .map(|value| value.max(0) as u64)
         };
 
-        let relkind = self.relkind(database, &schema, &bare).await?;
-        let sql = build_fetch_page_sql(&qualified, &columns, &page, &where_clause, relkind);
+        let sql = build_fetch_page_sql(&qualified, &columns, &page, &where_clause);
         let pool = self.pool(Some(database)).await?;
         let mut query = sqlx::query(AssertSqlSafe(sql));
         for bind in &binds {
