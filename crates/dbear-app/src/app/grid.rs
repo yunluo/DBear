@@ -89,6 +89,12 @@ impl AppView {
         self.grid_ddl_editors.retain(|id, _| live.contains(id));
         self.grid_props_pages.retain(|id, _| live.contains(id));
         self.grid_table_properties.retain(|id, _| live.contains(id));
+        self.props_column_edits.retain(|id, _| live.contains(id));
+        if let Some(cell_edit) = &self.props_cell_edit
+            && !live.contains(&cell_edit.grid_id)
+        {
+            self.props_cell_edit = None;
+        }
         self.grid_props_header.retain(|id, _| live.contains(id));
         self.grid_props_roles.retain(|id, _| live.contains(id));
         self.grid_props_role.retain(|id, _| live.contains(id));

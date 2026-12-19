@@ -614,6 +614,11 @@ impl AppView {
                 statements,
                 cx,
             ),
+            PendingSafetyRun::Ddl {
+                connection_index,
+                database,
+                statements,
+            } => self.start_info_ddl_run(connection_index, database, statements, cx),
         }
     }
 

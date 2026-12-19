@@ -299,6 +299,31 @@ pub(super) enum GridPropsPage {
     Virtual,
 }
 
+/// The 属性 columns page's edit session (表属性 → 列,like DBeaver's editable column grid): the
+/// server schema as the diff base plus the working copy the cell edits write into.
+pub(super) struct PropsColumnsReady {
+    pub(super) original: dbear_core::TableSchema,
+    pub(super) working: dbear_core::TableSchema,
+    pub(super) selected: usize,
+    pub(super) dirty: bool,
+    pub(super) saving: bool,
+    pub(super) status: Option<(bool, String)>,
+}
+
+/// Fetch state for a columns-page edit session: the schema is still loading.
+pub(super) enum PropsColumnsEdit {
+    Loading,
+    Ready(PropsColumnsReady),
+}
+
+/// One open cell editor on the columns page (a bare `TextInput` rendered in place).
+pub(super) struct PropsCellEdit {
+    pub(super) grid_id: u64,
+    pub(super) row: usize,
+    pub(super) field: props_edit::PropsColumnField,
+    pub(super) input: Entity<TextInput>,
+}
+
 /// The 属性 header form's editable draft (PostgreSQL, like DBeaver's top form): the four text
 /// inputs, the staged row-level-security switch and the server values they diff against.
 /// Recreated (or re-synced) whenever the property document reloads.
@@ -2489,6 +2514,13 @@ enum PendingSafetyRun {
         lossy: bool,
         statements: Vec<String>,
     },
+    /// 表属性 DDL 页: run the edited script against the object's connection.
+    Ddl {
+        connection_index: usize,
+        database: Option<String>,
+        /// The script split into statements (capped like every other run).
+        statements: Vec<String>,
+    },
 }
 
 /// Pending destructive action that needs confirmation before it runs.
@@ -2898,6 +2930,12 @@ pub struct AppView {
     /// The 属性 editor's active page and the lazily-loaded table properties behind it.
     grid_props_pages: std::collections::HashMap<u64, GridPropsPage>,
     grid_table_properties: std::collections::HashMap<u64, Loadable<dbear_core::TableProperties>>,
+    /// An active 列 edit session per grid (表属性 → 列): absent = the page is read-only.
+    props_column_edits: std::collections::HashMap<u64, PropsColumnsEdit>,
+    /// The one open cell editor on a columns page.
+    props_cell_edit: Option<PropsCellEdit>,
+    /// The blur subscription of the open columns-page cell editor; dropped with the edit.
+    props_cell_blur: Option<Subscription>,
     /// The 属性 header form's editable drafts (PostgreSQL only), keyed by grid id.
     grid_props_header: std::collections::HashMap<u64, PropsHeaderForm>,
     /// The 权限 page's role list (PostgreSQL only): every server role plus PUBLIC.
@@ -3579,10 +3617,16 @@ pub struct AppView {
     info_table_status: Loadable<TableStatus>,
     /// The selected table's `CREATE` script for the table info pane's DDL view.
     info_table_ddl: Loadable<Option<String>>,
-    /// The DDL view's read-only editor (the copyable surface), built when the view first opens.
+    /// The DDL view's editor (editable; the run applies the edited script to the server).
     info_ddl_editor: Option<Entity<ui::SqlEditor>>,
     /// The script text currently applied to `info_ddl_editor`, to avoid redundant sets.
     info_ddl_loaded: Option<String>,
+    /// Whether the DDL editor's text differs from the last script loaded from the server.
+    info_ddl_dirty: bool,
+    /// Whether a DDL run from the table info pane is in flight (the run button waits).
+    info_ddl_running: bool,
+    /// The DDL run's last outcome: `(ok, message)` for the editor toolbar's status label.
+    info_ddl_status: Option<(bool, String)>,
     /// Whether the table info pane shows the details or the DDL script.
     info_table_ddl_view: bool,
     /// The selected stored routine `(connection, database, name, kind)` driving the routine info
@@ -3772,6 +3816,7 @@ mod options;
 mod oracle_tree;
 mod plan;
 mod privilege_manager;
+mod props_edit;
 mod query;
 mod query_editor;
 mod query_view;
@@ -4161,6 +4206,9 @@ impl AppView {
             grid_ddl_editors: std::collections::HashMap::new(),
             grid_props_pages: std::collections::HashMap::new(),
             grid_table_properties: std::collections::HashMap::new(),
+            props_column_edits: std::collections::HashMap::new(),
+            props_cell_edit: None,
+            props_cell_blur: None,
             grid_props_header: std::collections::HashMap::new(),
             grid_props_roles: std::collections::HashMap::new(),
             grid_props_role: std::collections::HashMap::new(),
@@ -4620,6 +4668,9 @@ impl AppView {
             info_table_ddl: Loadable::Idle,
             info_ddl_editor: None,
             info_ddl_loaded: None,
+            info_ddl_dirty: false,
+            info_ddl_running: false,
+            info_ddl_status: None,
             info_table_ddl_view: false,
             info_routine_selected: None,
             info_routine: Loadable::Idle,

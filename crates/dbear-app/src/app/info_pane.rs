@@ -2004,66 +2004,7 @@ impl AppView {
                 .detach();
             }
             InfoTarget::Table(connection_index, database_index, name) => {
-                let Some(connection) = self.connection_arc(connection_index) else {
-                    self.info_table_status = Loadable::Failed(t!("info.not_connected").to_string());
-                    return;
-                };
-                let Some(database) = self.database_name(connection_index, database_index) else {
-                    return;
-                };
-                // A view is scripted with the view verb; a table with the table verb.
-                let is_view = self.table_is_view(connection_index, database_index, &name);
-                let runtime = self.runtime.clone();
-                cx.spawn(async move |this, cx| {
-                    if let Some(grid) = wait_grid {
-                        while grid.update(cx, |grid, _| grid.state.loading) {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(20))
-                                .await;
-                        }
-                    }
-                    let status_connection = connection.clone();
-                    let ddl_connection = connection.clone();
-                    let status_database = database.clone();
-                    let ddl_database = database.clone();
-                    let status_name = name.clone();
-                    let ddl_name = name.clone();
-                    let status = runtime
-                        .spawn(async move {
-                            status_connection
-                                .table_status(&status_database, &status_name)
-                                .await
-                        })
-                        .await;
-                    let ddl = runtime
-                        .spawn(async move {
-                            ddl_connection
-                                .object_ddl(&ddl_database, &ddl_name, is_view)
-                                .await
-                        })
-                        .await;
-                    let _ = this.update(cx, |app, cx| {
-                        app.info_table_status = match status {
-                            Ok(inner) => loadable(inner),
-                            Err(error) => Loadable::Failed(error.to_string()),
-                        };
-                        app.info_table_ddl = match ddl {
-                            Ok(inner) => loadable(inner),
-                            Err(error) => Loadable::Failed(error.to_string()),
-                        };
-                        // Keep the copyable DDL editor in step: a newly loaded script replaces
-                        // the previous object's text as soon as it arrives.
-                        if let Some(editor) = app.info_ddl_editor.clone()
-                            && let Loadable::Loaded(Some(ddl)) = app.info_table_ddl.clone()
-                            && app.info_ddl_loaded.as_deref() != Some(ddl.as_str())
-                        {
-                            editor.update(cx, |editor, cx| editor.set_text(ddl.clone(), cx));
-                            app.info_ddl_loaded = Some(ddl);
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+                self.load_table_info(connection_index, database_index, name, wait_grid, cx);
             }
             InfoTarget::Routine(connection_index, database_index, name, kind) => {
                 let Some(connection) = self.connection_arc(connection_index) else {
@@ -2360,7 +2301,7 @@ impl AppView {
         // strand the user in the DDL view. A document store has no table DDL, so it always shows
         // the details.
         if self.info_table_ddl_view && !documents {
-            let body = self.table_ddl_view(name, is_view, theme);
+            let body = self.table_ddl_view(app, connection_index, name, is_view, theme);
             return self
                 .table_info_view_bar(app, theme, false)
                 .child(body)
@@ -2526,9 +2467,10 @@ impl AppView {
         )
     }
 
-    /// The DDL view's editor: read-only, so the script is mouse-selectable and Ctrl+C-copyable
-    /// like every other "text the user must copy" surface (the 信息 log, the error pages). Built
-    /// when the DDL view first opens and refilled whenever a new script loads.
+    /// The DDL view's editor: editable — the toolbar's run applies the edited script to the
+    /// server, like DBeaver's SQL page — so the user tweaks a `CREATE`/`ALTER` in place. Built
+    /// when the DDL view first opens and refilled whenever a new script loads; the editor's own
+    /// `suppress_change` keeps those programmatic refills out of the dirty flag.
     fn ensure_ddl_editor(&mut self, cx: &mut Context<Self>) -> Entity<ui::SqlEditor> {
         if let Some(editor) = self.info_ddl_editor.clone() {
             return editor;
@@ -2536,6 +2478,7 @@ impl AppView {
         let (font, size) = (self.editor_font(), self.editor_font_size());
         let word_wrap = self.editor_word_wrap;
         let weak = cx.weak_entity();
+        let change_weak = weak.clone();
         let editor = cx.new(|cx| {
             ui::SqlEditor::new(cx)
                 .options(ui::SqlEditorOptions {
@@ -2543,10 +2486,21 @@ impl AppView {
                     font_family: font.into(),
                     font_size: size,
                     line_number: false,
-                    readonly: true,
+                    readonly: false,
                     ..Default::default()
                 })
                 .word_wrap(word_wrap)
+                .on_change(Rc::new(move |_text, cx| {
+                    let _ = change_weak.update(cx, |app, cx| {
+                        // The dirty flip is the only visible change (一次 notify); the
+                        // keystrokes after it change nothing the toolbar shows.
+                        if !app.info_ddl_dirty {
+                            app.info_ddl_dirty = true;
+                            app.info_ddl_status = None;
+                            cx.notify();
+                        }
+                    });
+                }))
                 .on_zoom(Rc::new(move |step, cx| {
                     weak.update(cx, |app, cx| app.zoom_editor_font(step, cx))
                         .unwrap_or(false)
@@ -2560,10 +2514,18 @@ impl AppView {
         editor
     }
 
-    /// The table info pane's DDL view: the `CREATE` script in a read-only editor (selectable,
-    /// Ctrl+C-copyable), drawn edge to edge on the editor surface like the query editor.
-    fn table_ddl_view(&self, name: &str, is_view: bool, theme: Theme) -> AnyElement {
-        let _ = (name, is_view, theme);
+    /// The table info pane's DDL view: the `CREATE` script in an editable editor (the toolbar's
+    /// run applies it), drawn edge to edge on the editor surface like the query editor, with a
+    /// DBeaver-style action bar underneath.
+    fn table_ddl_view(
+        &self,
+        app: &WeakEntity<AppView>,
+        connection_index: usize,
+        name: &str,
+        is_view: bool,
+        theme: Theme,
+    ) -> AnyElement {
+        let _ = (name, is_view);
         let script: AnyElement = match &self.info_table_ddl {
             Loadable::Loaded(Some(_)) => {
                 // The editor exists from the moment the DDL view opens (the view bar builds
@@ -2600,6 +2562,7 @@ impl AppView {
                 .child(t!("common.loading").to_string())
                 .into_any_element(),
         };
+        let toolbar = self.table_ddl_toolbar(app, connection_index, theme);
         div()
             .flex()
             .flex_col()
@@ -2607,7 +2570,399 @@ impl AppView {
             .min_h(px(0.0))
             .w_full()
             .child(script)
+            .child(toolbar)
             .into_any_element()
+    }
+
+    /// The DDL view's bottom action bar (DBeaver's SQL editor toolbar): run the script, format
+    /// it, copy it, refresh it from the server; the right side shows the last run's outcome and
+    /// an unsaved-edits hint. Run is hidden where no SQL can execute (Redis / document stores).
+    fn table_ddl_toolbar(
+        &self,
+        app: &WeakEntity<AppView>,
+        connection_index: usize,
+        theme: Theme,
+    ) -> Div {
+        let theme_for_run = theme;
+        let mut bar = div().flex().flex_row().items_center().gap_1();
+        let can_run = !self.driver_supports(connection_index, DriverCapability::KeyValue)
+            && !self.driver_supports(connection_index, DriverCapability::Documents);
+        if can_run {
+            let weak_run = app.clone();
+            let dirty = self.info_ddl_dirty;
+            let running = self.info_ddl_running;
+            let label = t!("info.ddl_run").to_string();
+            bar = bar.child(
+                div()
+                    .id("info-ddl-run")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .h(px(24.0))
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(running, |style| style.cursor_default())
+                    .when(dirty && !running, |style| {
+                        style.bg(rgb(theme_for_run.button_bg))
+                    })
+                    .hover(move |style| {
+                        if dirty && !running {
+                            style.bg(rgb(theme_for_run.button_hover_bg))
+                        } else {
+                            style.bg(rgb(theme_for_run.tree_hover_bg))
+                        }
+                    })
+                    .on_click(move |_event, _window, cx| {
+                        let _ = weak_run.update(cx, |app, cx| app.run_info_ddl(cx));
+                    })
+                    .child(svg().path("icons/run.svg").w(px(14.0)).h(px(14.0)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(theme_for_run.text))
+                            .child(label),
+                    ),
+            );
+        }
+        let action_button = |id: &'static str, icon: &'static str, theme: Theme| {
+            let theme = theme;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(26.0))
+                .h(px(24.0))
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                .child(svg().path(icon).w(px(14.0)).h(px(14.0)))
+        };
+        let weak_format = app.clone();
+        let weak_copy = app.clone();
+        let weak_refresh = app.clone();
+        bar = bar
+            .child(
+                action_button("info-ddl-format", "icons/format_sql.svg", theme).on_click(
+                    move |_event, _window, cx| {
+                        let _ = weak_format.update(cx, |app, cx| app.format_info_ddl(cx));
+                    },
+                ),
+            )
+            .child(
+                action_button("info-ddl-copy", "icons/copy.svg", theme).on_click(
+                    move |_event, _window, cx| {
+                        let _ = weak_copy.update(cx, |app, cx| app.copy_info_ddl(cx));
+                    },
+                ),
+            )
+            .child(
+                action_button("info-ddl-refresh", "icons/refresh.svg", theme).on_click(
+                    move |_event, _window, cx| {
+                        let _ = weak_refresh.update(cx, |app, cx| app.reload_table_info(cx));
+                    },
+                ),
+            );
+        let (status, status_color) = if self.info_ddl_running {
+            (t!("info.ddl_running").to_string(), theme.text_muted)
+        } else if let Some((ok, message)) = &self.info_ddl_status {
+            let color = if *ok { theme.success } else { theme.danger };
+            (message.clone(), color)
+        } else if self.info_ddl_dirty {
+            (t!("info.ddl_dirty").to_string(), theme.warning)
+        } else {
+            (String::new(), theme.text_muted)
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h(px(30.0))
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.editor_bg))
+            .child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .text_sm()
+                    .text_color(rgb(status_color))
+                    .child(status),
+            )
+    }
+
+    /// The toolbar's run: split the edited script into statements (capped like every run) and
+    /// apply the SQL safety rules first; a confirm-level prompt defers to
+    /// [`Self::start_info_ddl_run`].
+    fn run_info_ddl(&mut self, cx: &mut Context<'_, Self>) {
+        if self.info_ddl_running {
+            return;
+        }
+        let Some(editor) = self.info_ddl_editor.clone() else {
+            return;
+        };
+        let InfoTarget::Table(connection_index, database_index, _) = self.info_target(cx) else {
+            return;
+        };
+        if self.connection_arc(connection_index).is_none() {
+            self.info_ddl_status = Some((false, t!("info.not_connected").to_string()));
+            cx.notify();
+            return;
+        }
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        let source = editor.read(cx).live_text(cx);
+        let dialect = self.driver_dialect(connection_index);
+        let mysql = dialect == DriverDialect::Mysql;
+        let statements = self.safety_statements(connection_index, &source, dialect, mysql);
+        if statements.is_empty() {
+            return;
+        }
+        let policy = self.sql_safety_policy(connection_index);
+        if policy.enabled {
+            let findings = sql_safety::check_statements(&statements, dialect, &policy);
+            if !findings.is_empty() {
+                self.show_sql_safety_prompt(
+                    findings,
+                    PendingSafetyRun::Ddl {
+                        connection_index,
+                        database: Some(database),
+                        statements,
+                    },
+                    cx,
+                );
+                return;
+            }
+        }
+        self.start_info_ddl_run(connection_index, Some(database), statements, cx);
+    }
+
+    /// The DDL run itself: a pinned script session (`SET` statements apply to later ones), then
+    /// one statement at a time; the first error stops the run. On success the dirty flag clears,
+    /// the object's DDL and status reload from the server (the server owns the new text), and
+    /// the tree refreshes so new columns/indexes appear.
+    pub(super) fn start_info_ddl_run(
+        &mut self,
+        connection_index: usize,
+        database: Option<String>,
+        statements: Vec<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection_arc(connection_index) else {
+            self.info_ddl_status = Some((false, t!("info.not_connected").to_string()));
+            cx.notify();
+            return;
+        };
+        self.info_ddl_running = true;
+        self.info_ddl_status = None;
+        cx.notify();
+        let total = statements.len();
+        let runtime = self.runtime.clone();
+        let started = std::time::Instant::now();
+        cx.spawn(async move |this, cx| {
+            let session = {
+                let connection = connection.clone();
+                let database = database.clone();
+                runtime
+                    .spawn(async move {
+                        connection
+                            .script_session_for(database.as_deref(), None)
+                            .await
+                    })
+                    .await
+            };
+            let mut session = super::runsql::ScriptSessionGuard {
+                runtime: runtime.clone(),
+                session: match session {
+                    Ok(Ok(session)) => session,
+                    _ => None,
+                },
+            };
+            let mut failure: Option<String> = None;
+            for statement in statements {
+                let result = if let Some(active) = session.take() {
+                    let sql = statement.clone();
+                    match runtime
+                        .spawn(async move {
+                            let mut active = active;
+                            let result = active.execute(&sql).await;
+                            (result, active)
+                        })
+                        .await
+                    {
+                        Ok((result, returned)) => {
+                            session.restore(returned);
+                            result
+                        }
+                        Err(error) => Err(Error::other(error)),
+                    }
+                } else {
+                    let connection = connection.clone();
+                    let database = database.clone();
+                    let sql = statement.clone();
+                    match runtime
+                        .spawn(async move {
+                            connection.execute_query(database.as_deref(), &sql).await
+                        })
+                        .await
+                    {
+                        Ok(result) => result,
+                        Err(error) => Err(Error::other(error)),
+                    }
+                };
+                if let Err(error) = result {
+                    failure = Some(format!("{}: {}", statement.trim(), error));
+                    break;
+                }
+            }
+            drop(session);
+            let elapsed = started.elapsed();
+            let _ = this.update(cx, |app, cx| {
+                let succeeded = failure.is_none();
+                app.info_ddl_running = false;
+                app.info_ddl_status = Some(match failure {
+                    Some(error) => (false, format!("{} {}", t!("info.ddl_run_fail"), error)),
+                    None => (
+                        true,
+                        t!(
+                            "info.ddl_run_ok",
+                            count = total,
+                            elapsed = super::query_editor::format_elapsed(elapsed)
+                        )
+                        .to_string(),
+                    ),
+                });
+                if succeeded {
+                    app.info_ddl_dirty = false;
+                    app.redraw_tree(cx);
+                    app.reload_table_info(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 美化: format the DDL editor's text in place (the 编辑 text stays an unsaved change).
+    fn format_info_ddl(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(editor) = self.info_ddl_editor.clone() else {
+            return;
+        };
+        let current = editor.read(cx).live_text(cx);
+        let formatted = sql::format(&current);
+        if formatted == current {
+            return;
+        }
+        editor.update(cx, |editor, cx| editor.set_text(formatted, cx));
+        self.info_ddl_dirty = true;
+        cx.notify();
+    }
+
+    /// Copy the DDL editor's text; the status label confirms it.
+    fn copy_info_ddl(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(editor) = self.info_ddl_editor.clone() else {
+            return;
+        };
+        let text = editor.read(cx).live_text(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.info_ddl_status = Some((true, t!("info.ddl_copied").to_string()));
+        cx.notify();
+    }
+
+    /// The DDL toolbar's refresh (and the post-run reload): re-fetch the object's DDL and
+    /// status, replacing whatever the editor holds — an edited script is discarded, like
+    /// DBeaver's own refresh.
+    pub(super) fn reload_table_info(&mut self, cx: &mut Context<'_, Self>) {
+        let InfoTarget::Table(connection_index, database_index, name) = self.info_target(cx) else {
+            return;
+        };
+        self.info_table_status = Loadable::Idle;
+        self.info_table_ddl = Loadable::Idle;
+        self.info_ddl_dirty = false;
+        self.info_ddl_status = None;
+        cx.notify();
+        self.load_table_info(connection_index, database_index, name, None, cx);
+    }
+
+    /// Load the table target's status and DDL. Split out of the info pane's target load path so
+    /// the DDL toolbar's refresh (and a finished DDL run) can re-fetch without re-opening.
+    fn load_table_info(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+        wait_grid: Option<Entity<GridView>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection_arc(connection_index) else {
+            self.info_table_status = Loadable::Failed(t!("info.not_connected").to_string());
+            return;
+        };
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        // A view is scripted with the view verb; a table with the table verb.
+        let is_view = self.table_is_view(connection_index, database_index, &name);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(grid) = wait_grid {
+                while grid.update(cx, |grid, _| grid.state.loading) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
+            }
+            let status_connection = connection.clone();
+            let ddl_connection = connection.clone();
+            let status_database = database.clone();
+            let ddl_database = database.clone();
+            let status_name = name.clone();
+            let ddl_name = name.clone();
+            let status = runtime
+                .spawn(async move {
+                    status_connection
+                        .table_status(&status_database, &status_name)
+                        .await
+                })
+                .await;
+            let ddl = runtime
+                .spawn(async move {
+                    ddl_connection
+                        .object_ddl(&ddl_database, &ddl_name, is_view)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.info_table_status = match status {
+                    Ok(inner) => loadable(inner),
+                    Err(error) => Loadable::Failed(error.to_string()),
+                };
+                app.info_table_ddl = match ddl {
+                    Ok(inner) => loadable(inner),
+                    Err(error) => Loadable::Failed(error.to_string()),
+                };
+                // Keep the editable DDL editor in step: a newly loaded script replaces the
+                // previous object's text as soon as it arrives. `info_ddl_loaded` is updated
+                // first so the editor's change event (if any) still compares equal.
+                if let Some(editor) = app.info_ddl_editor.clone()
+                    && let Loadable::Loaded(Some(ddl)) = app.info_table_ddl.clone()
+                    && app.info_ddl_loaded.as_deref() != Some(ddl.as_str())
+                {
+                    app.info_ddl_loaded = Some(ddl.clone());
+                    editor.update(cx, |editor, cx| editor.set_text(ddl, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The details pane for a stored routine (the Functions tab's selection): its kind, timestamps,

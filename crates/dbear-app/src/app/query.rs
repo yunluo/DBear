@@ -1698,7 +1698,7 @@ impl AppView {
 
     /// The statements a safety pre-check sees for `source` under the connection's splitter, capped
     /// like the actual run.
-    fn safety_statements(
+    pub(super) fn safety_statements(
         &self,
         connection_index: usize,
         source: &str,

@@ -425,6 +425,7 @@ impl AppView {
     /// description/RLS/partition) above a left-hand page list and the selected page's grid.
     fn render_grid_props_page(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
+        let weak = cx.weak_entity();
         let active = self
             .grid_props_pages
             .get(&grid_id)
@@ -579,7 +580,18 @@ impl AppView {
                 .into_any_element(),
             Some(Loadable::Loaded(properties)) => {
                 let content: AnyElement = match active {
-                    GridPropsPage::Columns => self.render_props_columns_page(properties),
+                    GridPropsPage::Columns => match self.props_column_edits.get(&grid_id) {
+                        Some(PropsColumnsEdit::Loading) => div()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().small())
+                            .into_any_element(),
+                        Some(PropsColumnsEdit::Ready(_)) => {
+                            self.render_props_columns_edit(grid_id, weak.clone(), theme)
+                        }
+                        None => self.render_props_columns_page(grid_id, weak.clone(), properties),
+                    },
                     GridPropsPage::Constraints => self.render_props_constraints_page(properties),
                     GridPropsPage::ForeignKeys => self.render_props_foreign_keys_page(properties),
                     GridPropsPage::Indexes => self.render_props_indexes_page(properties),
@@ -628,7 +640,12 @@ impl AppView {
     /// The widths here must stay in step with the hand-built cells below (unlike the other
     /// 属性 pages this one does not go through `props_grid`), or every header lands over the
     /// wrong cell — the header row must not run out before the body does.
-    fn render_props_columns_page(&self, properties: &dbear_core::TableProperties) -> AnyElement {
+    fn render_props_columns_page(
+        &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
+        properties: &dbear_core::TableProperties,
+    ) -> AnyElement {
         let theme = self.theme;
         let columns = [
             (t!("grid.columns.name").to_string(), 220.0),
@@ -641,6 +658,34 @@ impl AppView {
             (t!("grid.props.col_default").to_string(), 280.0),
             (t!("grid.columns.comment").to_string(), 0.0),
         ];
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .flex_none()
+            .h(px(30.0))
+            .w_full()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(ui::button(
+                "props-col-edit",
+                t!("grid.props.edit").to_string(),
+                ButtonKind::Normal,
+                theme,
+                move |_event, _window, cx| {
+                    let _ = weak.update(cx, |app, cx| app.begin_props_columns_edit(grid_id, cx));
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.props.edit_hint").to_string()),
+            );
         let mut page = div()
             .id("props-columns-body")
             .flex()
@@ -709,7 +754,16 @@ impl AppView {
                     .child(Self::props_cell(theme, column.comment.clone(), 0.0, true)),
             );
         }
-        page.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full()
+            .child(toolbar)
+            .child(page)
+            .into_any_element()
     }
 
     /// The 约束 page: primary/unique/check/exclude constraints in DBeaver's columns.
@@ -1963,7 +2017,7 @@ impl AppView {
             .child(label)
     }
 
-    fn props_checkbox(theme: Theme, checked: bool) -> Div {
+    pub(super) fn props_checkbox(theme: Theme, checked: bool) -> Div {
         let checkbox = div()
             .flex_none()
             .w(px(13.0))
@@ -2019,7 +2073,7 @@ impl AppView {
 
     /// One metadata cell: a fixed or stretching column of text (`muted` dims it like DBeaver's
     /// non-name columns).
-    fn props_cell(theme: Theme, text: String, width: f32, muted: bool) -> Div {
+    pub(super) fn props_cell(theme: Theme, text: String, width: f32, muted: bool) -> Div {
         let cell = if width > 0.0 {
             div().flex_none().w(px(width))
         } else {
@@ -2033,7 +2087,7 @@ impl AppView {
     }
 
     /// A metadata grid's header row: `(label, width)` pairs (`0.0` = stretch).
-    fn props_header_row(theme: Theme, columns: &[(String, f32)]) -> Div {
+    pub(super) fn props_header_row(theme: Theme, columns: &[(String, f32)]) -> Div {
         let mut header = div()
             .flex()
             .flex_row()
@@ -2227,7 +2281,11 @@ impl AppView {
     /// Fetch the table's 属性 document once for the property pages (columns, constraints, foreign
     /// keys, indexes, dependencies, references, partitions, triggers, rules, policies, statistics,
     /// grants and the header form).
-    fn ensure_grid_table_properties(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+    pub(super) fn ensure_grid_table_properties(
+        &mut self,
+        grid_id: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.grid_table_properties.contains_key(&grid_id) {
             return;
         }
