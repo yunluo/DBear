@@ -2789,6 +2789,7 @@ impl AppView {
             },
             filter_expression: saved_expression,
             elapsed: None,
+            color_rules_cache: std::cell::RefCell::new(None),
         };
         let app = cx.weak_entity();
         let runtime = self.runtime.clone();

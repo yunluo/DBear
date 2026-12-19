@@ -27,6 +27,113 @@ pub(super) struct RecordView {
     /// The grid's own horizontal scroll offset before record view took over the scroll handle,
     /// restored when the view switches back.
     saved_hscroll_x: f32,
+    /// Cached per-record color-rule results (see [`RecordRuleColorsCache`]); `None` until the
+    /// first render.
+    rule_colors_cache: Option<RecordRuleColorsCache>,
+}
+
+/// Everything the per-record color-rule evaluation reads, kept alongside its result so scrolling,
+/// hovering and selecting frames reuse it instead of re-parsing every selected record's fields
+/// each frame (整页选中时每帧 O(记录×字段) 的文本重建 + 规则匹配). Compare-by-content: every
+/// input here changes rarely, and the comparisons are far cheaper than the evaluation itself.
+pub(super) struct RecordRuleColorsCache {
+    rows: Arc<Vec<Vec<CellValue>>>,
+    edits: BTreeMap<(usize, usize), Option<String>>,
+    inserts: Vec<PendingInsert>,
+    new_row_hints: Option<Arc<BTreeMap<String, grid::NewRowColumn>>>,
+    /// Display column names the rules were evaluated against (field layout changes invalidate).
+    columns_key: Vec<String>,
+    column_order: Vec<usize>,
+    field_count: usize,
+    /// The compiled rules this evaluation ran against; a stable [`Arc`] handed out by
+    /// `prepared_color_rules`, so pointer identity covers rule edits.
+    color_rules: Arc<grid_colors::PreparedColorRules>,
+    colors: Arc<Vec<grid_colors::RowRuleColors>>,
+}
+
+/// Evaluate the grid's color rules for every selected record, transposed to record view: one
+/// [`grid_colors::RowRuleColors`] per record over the visible fields. Built once and cached by
+/// [`RecordRuleColorsCache`], not per frame.
+fn compute_record_rule_colors(
+    records: &[usize],
+    inserts: &[PendingInsert],
+    rows: &[Vec<CellValue>],
+    edits: &BTreeMap<(usize, usize), Option<String>>,
+    columns: &[ColumnInfo],
+    column_order: &[usize],
+    field_count: usize,
+    new_row_hints: Option<&BTreeMap<String, grid::NewRowColumn>>,
+    color_rules: &grid_colors::PreparedColorRules,
+) -> Vec<grid_colors::RowRuleColors> {
+    records
+        .iter()
+        .map(|&display_row| {
+            let origin = row_origin(inserts, rows.len(), display_row);
+            let data_row = match origin {
+                Some(GridRow::Data(data)) => Some(data),
+                _ => None,
+            };
+            let insert = match origin {
+                Some(GridRow::Insert(index)) => inserts.get(index).map(|insert| &insert.values),
+                _ => None,
+            };
+            let mut texts = Vec::with_capacity(field_count);
+            let mut nulls = Vec::with_capacity(field_count);
+            for field in 0..field_count {
+                let column = &columns[field];
+                let source = column_order.get(field).copied().unwrap_or(field);
+                let staged = insert.and_then(|values| values.get(&field));
+                let edited = data_row.and_then(|data| edits.get(&(data, field)));
+                let is_null = if insert.is_some() {
+                    !matches!(staged, Some(Some(_)))
+                } else {
+                    match edited {
+                        Some(Some(_)) => false,
+                        Some(None) => true,
+                        None => rows
+                            .get(data_row.unwrap_or(usize::MAX))
+                            .and_then(|values| values.get(source))
+                            .is_none_or(|cell| matches!(cell, CellValue::Null)),
+                    }
+                };
+                let display = if insert.is_some() {
+                    match staged {
+                        Some(Some(value)) => value.clone(),
+                        Some(None) => String::new(),
+                        None => new_row_hints
+                            .and_then(|hints| hints.get(&column.name))
+                            .map(|column| column.hint.clone())
+                            .unwrap_or_else(|| "(Null)".to_string()),
+                    }
+                } else {
+                    match edited {
+                        Some(Some(value)) => value.clone(),
+                        Some(None) => String::new(),
+                        None => {
+                            if is_null {
+                                String::new()
+                            } else {
+                                data_row
+                                    .and_then(|data| {
+                                        rows.get(data).and_then(|values| values.get(source))
+                                    })
+                                    .map(|cell| cell.as_display())
+                                    .unwrap_or_default()
+                            }
+                        }
+                    }
+                };
+                let display = if display.contains(['\r', '\n', '\t']) {
+                    single_line(&display)
+                } else {
+                    display
+                };
+                texts.push(display);
+                nulls.push(is_null);
+            }
+            color_rules.evaluate(&texts, &nulls)
+        })
+        .collect()
 }
 
 /// Translate a record-view selection into logical grid ranges: each selected record column
@@ -319,6 +426,7 @@ impl GridView {
             selection: Some(CellSelection::new(field, record)),
             scroll: 0.0,
             saved_hscroll_x,
+            rule_colors_cache: None,
         });
         self.selecting_cells = false;
         self.select_pointer = None;
@@ -1141,9 +1249,22 @@ impl GridView {
         let col_width = self.record_col_width();
 
         // The top header: an empty corner over the field-name column, then one "Row #N" header
-        // per selected record (DBeaver's record-mode column headers).
-        let mut header_cells: Vec<AnyElement> = Vec::with_capacity(records.len());
-        for (record, &display_row) in records.iter().enumerate() {
+        // per selected record (DBeaver's record-mode column headers). Only the panned-in window
+        // is built: with a whole page selected (Ctrl+A) the record columns far outnumber the
+        // viewport, and off-window headers would be rebuilt every frame for nothing.
+        let header_first = ((scroll / col_width).floor() as usize).saturating_sub(2);
+        let header_window = ((self.record_table_width() - self.record_name_width()).max(0.0)
+            / col_width)
+            .ceil() as usize
+            + 4;
+        let header_last = (header_first + header_window).min(records.len());
+        let mut header_cells: Vec<AnyElement> = Vec::with_capacity(header_last - header_first);
+        for (record, &display_row) in records
+            .iter()
+            .enumerate()
+            .skip(header_first)
+            .take(header_last - header_first)
+        {
             let deleted = matches!(self.row_at(display_row), Some(GridRow::Data(data)) if self.state.deletes.contains(&data));
             let insert = matches!(self.row_at(display_row), Some(GridRow::Insert(_)));
             let label = t!("grid.record.row_header", row = display_row + 1).to_string();
@@ -1201,7 +1322,11 @@ impl GridView {
                     .border_r_1()
                     .border_color(rgb(theme.grid_line)),
             )
-            .child(scrolling_column_group(header_cells, scroll, header_height));
+            .child(scrolling_column_group(
+                header_cells,
+                scroll - header_first as f32 * col_width,
+                header_height,
+            ));
 
         // Snapshot everything the virtualized row closure reads so it owns no borrow of `self`.
         let rows = self.state.rows.clone();
@@ -1211,86 +1336,70 @@ impl GridView {
         let column_order = Arc::new(self.state.column_order.clone());
         let inserts = self.inserts.clone();
         let new_row_hints = self.new_row_columns.clone();
-        let color_rules = Arc::new(self.prepared_color_rules(
+        let color_rules = self.prepared_color_rules(
             cx,
             &self.state.columns[..field_count.min(self.state.columns.len())],
-        ));
+        );
         // Color rules are row-oriented in the grid but transposed here: resolve every selected
         // record's field texts once so whole-row and per-field rules can be looked up per cell.
-        let record_rule_colors: Arc<Vec<grid_colors::RowRuleColors>> = Arc::new(
-            records
-                .iter()
-                .map(|&display_row| {
-                    let origin = row_origin(&inserts, rows.len(), display_row);
-                    let data_row = match origin {
-                        Some(GridRow::Data(data)) => Some(data),
-                        _ => None,
-                    };
-                    let insert = match origin {
-                        Some(GridRow::Insert(index)) => {
-                            inserts.get(index).map(|insert| &insert.values)
-                        }
-                        _ => None,
-                    };
-                    let mut texts = Vec::with_capacity(field_count);
-                    let mut nulls = Vec::with_capacity(field_count);
-                    for field in 0..field_count {
-                        let column = &columns[field];
-                        let source = column_order.get(field).copied().unwrap_or(field);
-                        let staged = insert.and_then(|values| values.get(&field));
-                        let edited = data_row.and_then(|data| edits.get(&(data, field)));
-                        let is_null = if insert.is_some() {
-                            !matches!(staged, Some(Some(_)))
-                        } else {
-                            match edited {
-                                Some(Some(_)) => false,
-                                Some(None) => true,
-                                None => rows
-                                    .get(data_row.unwrap_or(usize::MAX))
-                                    .and_then(|values| values.get(source))
-                                    .is_none_or(|cell| matches!(cell, CellValue::Null)),
-                            }
-                        };
-                        let display = if insert.is_some() {
-                            match staged {
-                                Some(Some(value)) => value.clone(),
-                                Some(None) => String::new(),
-                                None => new_row_hints
-                                    .as_ref()
-                                    .and_then(|hints| hints.get(&column.name))
-                                    .map(|column| column.hint.clone())
-                                    .unwrap_or_else(|| "(Null)".to_string()),
-                            }
-                        } else {
-                            match edited {
-                                Some(Some(value)) => value.clone(),
-                                Some(None) => String::new(),
-                                None => {
-                                    if is_null {
-                                        String::new()
-                                    } else {
-                                        data_row
-                                            .and_then(|data| {
-                                                rows.get(data).and_then(|values| values.get(source))
-                                            })
-                                            .map(|cell| cell.as_display())
-                                            .unwrap_or_default()
-                                    }
-                                }
-                            }
-                        };
-                        let display = if display.contains(['\r', '\n', '\t']) {
-                            single_line(&display)
-                        } else {
-                            display
-                        };
-                        texts.push(display);
-                        nulls.push(is_null);
-                    }
-                    color_rules.evaluate(&texts, &nulls)
-                })
-                .collect(),
-        );
+        // The result is cached against every input it reads ([`RecordRuleColorsCache`]), so
+        // scrolling, selection and spinner frames reuse it instead of re-parsing every selected
+        // record's fields each frame.
+        let cached_rule_colors = self.record_view.as_ref().and_then(|view| {
+            let cache = view.rule_colors_cache.as_ref()?;
+            let columns_match = cache.columns_key.len() == field_count
+                && cache
+                    .columns_key
+                    .iter()
+                    .zip(self.state.columns.iter())
+                    .all(|(name, info)| name == &info.name);
+            (Arc::ptr_eq(&cache.rows, &rows)
+                && cache.edits == edits
+                && cache.inserts == inserts
+                && match (&cache.new_row_hints, &new_row_hints) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    _ => false,
+                }
+                && columns_match
+                && cache.column_order.as_slice() == column_order.as_slice()
+                && cache.field_count == field_count
+                && Arc::ptr_eq(&cache.color_rules, &color_rules))
+            .then(|| Arc::clone(&cache.colors))
+        });
+        let record_rule_colors = match cached_rule_colors {
+            Some(colors) => colors,
+            None => {
+                let colors = Arc::new(compute_record_rule_colors(
+                    &records,
+                    &inserts,
+                    &rows,
+                    &edits,
+                    &columns,
+                    &column_order,
+                    field_count,
+                    new_row_hints.as_deref(),
+                    &color_rules,
+                ));
+                if let Some(view) = self.record_view.as_mut() {
+                    view.rule_colors_cache = Some(RecordRuleColorsCache {
+                        rows: Arc::clone(&rows),
+                        edits: edits.clone(),
+                        inserts: inserts.clone(),
+                        new_row_hints: new_row_hints.clone(),
+                        columns_key: self.state.columns[..field_count]
+                            .iter()
+                            .map(|info| info.name.clone())
+                            .collect(),
+                        column_order: column_order.as_ref().clone(),
+                        field_count,
+                        color_rules: Arc::clone(&color_rules),
+                        colors: Arc::clone(&colors),
+                    });
+                }
+                colors
+            }
+        };
         let record_columns = Arc::new(records);
         let selection = Arc::new(selection);
         let action_weak = self.self_weak.clone();

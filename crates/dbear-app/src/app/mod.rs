@@ -2356,6 +2356,10 @@ struct CellEditor {
     row: usize,
     col: usize,
     cells: Vec<(usize, usize)>,
+    /// `(row, col)` lookup built once at `begin_edit`, so the render loop tests membership in
+    /// O(1) instead of scanning the whole selection per visible cell (整页选区进编辑时每帧
+    /// 数千万次比较的来源). `Arc` so the per-frame render snapshot only bumps a refcount.
+    cells_set: std::sync::Arc<std::collections::HashSet<(usize, usize)>>,
     value: String,
     /// A read-only grid (a query result that maps to no single table, a document viewer, ...)
     /// opens this as a *viewer*: the value can be focused, partly selected and copied, but nothing
@@ -3695,7 +3699,7 @@ mod form;
 mod grid;
 mod grid_calc;
 mod grid_cell;
-mod grid_colors;
+pub(crate) mod grid_colors;
 mod grid_column_menu;
 mod grid_commit;
 mod grid_document;

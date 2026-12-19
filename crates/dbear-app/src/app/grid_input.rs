@@ -1056,6 +1056,7 @@ impl GridView {
         self.cell_editor = Some(CellEditor {
             row,
             col,
+            cells_set: std::sync::Arc::new(cells.iter().copied().collect()),
             cells,
             value: value.clone(),
             readonly,

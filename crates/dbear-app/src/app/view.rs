@@ -497,6 +497,7 @@ impl AppView {
                 filters: Vec::new(),
                 filter_expression: String::new(),
                 elapsed: Some(elapsed),
+                color_rules_cache: std::cell::RefCell::new(None),
             };
             let app = cx.weak_entity();
             let runtime = self.runtime.clone();

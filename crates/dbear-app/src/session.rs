@@ -1288,6 +1288,11 @@ pub struct GridState {
     /// Wall-clock execution time of the statement that produced the rows currently on screen
     /// (a query result, or the table page's `fetch_page`), shown beside the pager.
     pub elapsed: Option<std::time::Duration>,
+    /// The grid's last compiled color-rule set together with the rule list and column names it
+    /// was compiled against, so renders reuse it instead of re-running `Regex::new` every frame.
+    /// Managed by `GridView::prepared_color_rules` (a `RefCell` because the render read of the
+    /// columns must not block the cache write); `None` until the first rule-carrying render.
+    pub color_rules_cache: std::cell::RefCell<Option<crate::app::grid_colors::ColorRulesCache>>,
 }
 
 pub fn compute_column_widths(columns: &[ColumnInfo], rows: &[Vec<CellValue>]) -> Vec<f32> {

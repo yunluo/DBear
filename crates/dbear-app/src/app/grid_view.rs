@@ -300,7 +300,7 @@ impl Render for GridView {
         // the whole table keeps the original single content strip.
         let frozen_split = self.frozen_split();
         let column_scroll = self.grid_column_scroll();
-        let color_rules = Arc::new(self.prepared_color_rules(cx, &self.state.columns));
+        let color_rules = self.prepared_color_rules(cx, &self.state.columns);
         // Display column -> the first foreign key that uses it, so FK cells can show the
         // reference-navigation arrow (DBeaver's value hint). Includes virtual foreign keys.
         let fk_column_indices: Arc<BTreeMap<usize, usize>> = Arc::new({
@@ -670,7 +670,12 @@ impl Render for GridView {
             .cell_editor
             .as_ref()
             .filter(|editor| editor.cells.len() > 1)
-            .map(|editor| (editor.cells.clone(), editor.value.clone()));
+            .map(|editor| {
+                (
+                    std::sync::Arc::clone(&editor.cells_set),
+                    editor.value.clone(),
+                )
+            });
         let widths = Arc::new(widths);
         let column_aligns: Arc<Vec<GridColumnAlign>> = Arc::new(
             self.state

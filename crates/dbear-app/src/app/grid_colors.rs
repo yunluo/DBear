@@ -18,6 +18,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::DialogButtonProps;
 use regex::{Regex, RegexBuilder};
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 /// Quick-pick colors offered beside every color field (plus the `×` clear chip and free hex text).
 const COLOR_PRESETS: [&str; 16] = [
@@ -226,8 +227,18 @@ impl PreparedRule {
 /// The compiled form of one grid's color rules, rebuilt once per render so regexes and colors
 /// are parsed once rather than once per rendered cell.
 #[derive(Clone, Default)]
-pub(super) struct PreparedColorRules {
+pub(crate) struct PreparedColorRules {
     rules: Vec<PreparedRule>,
+}
+
+/// A grid's last compiled color rules together with the exact rule list and column-name sequence
+/// they were compiled against. Renders reuse the compiled form while both are unchanged, so
+/// spinner/selection frames stop re-running `Regex::new` (正则编译是每帧重活).
+#[derive(Clone)]
+pub(crate) struct ColorRulesCache {
+    pub(crate) rules: Vec<GridColorRule>,
+    pub(crate) columns: Vec<String>,
+    pub(crate) prepared: Arc<PreparedColorRules>,
 }
 
 impl PreparedColorRules {
@@ -554,27 +565,47 @@ fn validate_color_rules(rules: &[GridColorRule]) -> Result<Vec<GridColorRule>, C
 }
 
 impl GridView {
-    /// Compile the grid's current color rules for one render. The rules live on `AppView` so the
+    /// Compile the grid's current color rules for one render, reusing the cached compilation
+    /// while the rule list and column order are unchanged. The rules live on `AppView` so the
     /// dialog can update them; reading the weak handle here keeps every grid (table tab or query
     /// result) in sync without threading them through `GridState`.
     pub(super) fn prepared_color_rules(
         &self,
         cx: &App,
         columns: &[ColumnInfo],
-    ) -> PreparedColorRules {
+    ) -> Arc<PreparedColorRules> {
         let Some(key) = color_rules_key(&self.state) else {
-            return PreparedColorRules::default();
+            *self.state.color_rules_cache.borrow_mut() = None;
+            return Arc::new(PreparedColorRules::default());
         };
         let Some(app) = self.app.upgrade() else {
-            return PreparedColorRules::default();
+            *self.state.color_rules_cache.borrow_mut() = None;
+            return Arc::new(PreparedColorRules::default());
         };
-        let rules = app
+        let rules: &[GridColorRule] = app
             .read(cx)
             .grid_color_rules
             .get(&key)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        PreparedColorRules::new(rules, columns)
+        if let Some(cache) = &*self.state.color_rules_cache.borrow() {
+            let columns_unchanged = cache.columns.len() == columns.len()
+                && cache
+                    .columns
+                    .iter()
+                    .zip(columns)
+                    .all(|(name, info)| name == &info.name);
+            if columns_unchanged && cache.rules.as_slice() == rules {
+                return Arc::clone(&cache.prepared);
+            }
+        }
+        let prepared = Arc::new(PreparedColorRules::new(rules, columns));
+        *self.state.color_rules_cache.borrow_mut() = Some(ColorRulesCache {
+            rules: rules.to_vec(),
+            columns: columns.iter().map(|info| info.name.clone()).collect(),
+            prepared: Arc::clone(&prepared),
+        });
+        prepared
     }
 }
 
