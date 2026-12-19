@@ -1,6 +1,6 @@
 use super::query::query_file_key;
+use super::ui::spinner::Spinner;
 use super::*;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{resizable_panel, v_resizable};
 
 impl AppView {

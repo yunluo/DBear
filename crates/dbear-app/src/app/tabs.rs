@@ -1,7 +1,7 @@
+use super::ui::spinner::Spinner;
 use super::*;
 use gpui::HitboxBehavior;
 use gpui::StyleRefinement;
-use gpui_kit::component::spinner::Spinner;
 use std::cell::Cell;
 use std::rc::Rc;
 

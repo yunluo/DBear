@@ -3,10 +3,10 @@ use super::oracle_tree::{
     oracle_connection_folder_id, oracle_folder_slug, oracle_schema_folder_id,
     parse_oracle_folder_id,
 };
+use super::ui::spinner::Spinner;
 use super::*;
 use gpui::HitboxBehavior;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::spinner::Spinner;
 
 /// The connection status shown by a tree row, reduced to what rendering needs.
 enum TreeStatus {
@@ -680,7 +680,21 @@ fn snapshot_database(
             // A partition of a partitioned table nests under its parent (DBeaver-style): the
             // flat list keeps only standalone tables, and each partitioned parent carries its
             // partitions as leaves.
-            Loadable::Loaded(tables) => Loadable::Loaded(
+            Loadable::Loaded(tables) => Loadable::Loaded({
+                // One pass to index partitions by parent instead of scanning the whole flat list
+                // per standalone table: a few-thousand-table database turned every snapshot
+                // rebuild (every search keystroke, every epoch bump) into O(N²) string compares
+                // (搜索每键快照重建的 O(N²) 主犯).
+                let mut partitions_by_parent: std::collections::HashMap<&str, Vec<&_>> =
+                    std::collections::HashMap::new();
+                for partition in tables.iter().filter(|table| table.partition_of.is_some()) {
+                    if let Some(parent) = partition.partition_of.as_deref() {
+                        partitions_by_parent
+                            .entry(parent)
+                            .or_default()
+                            .push(partition);
+                    }
+                }
                 tables
                     .iter()
                     .filter(|table| table.partition_of.is_none())
@@ -691,13 +705,13 @@ fn snapshot_database(
                             table_remarks.get(&table.name).map(String::as_str),
                         );
                         if !entry.is_view {
-                            entry.partitions = tables
-                                .iter()
-                                .filter(|candidate| {
-                                    candidate.partition_of.as_deref() == Some(&entry.name)
-                                })
-                                .map(|partition| tree_table(partition, None, None))
-                                .collect();
+                            if let Some(partitions) = partitions_by_parent.get(entry.name.as_str())
+                            {
+                                entry.partitions = partitions
+                                    .iter()
+                                    .map(|partition| tree_table(partition, None, None))
+                                    .collect();
+                            }
                         }
                         entry
                     })
@@ -721,8 +735,8 @@ fn snapshot_database(
                             && (remark_matches
                                 || table.schema.as_deref().is_none_or(schema_is_searchable))
                     })
-                    .collect(),
-            ),
+                    .collect()
+            }),
         }
     };
     // Routine leaves are only read when the Functions category is expanded (the tree search covers
@@ -5042,9 +5056,12 @@ impl Render for TreePane {
             // selection, remarks…), the epoch every data change (a redraw_tree call bumps it —
             // it also covers paths the hash skips, like a table's column branch). This keeps a
             // redraw that only moved the selection, or re-ran during a spinner animation, from
-            // copying hundreds of tables again.
+            // copying hundreds of tables again. `tree_revision` is the AppView's cached copy
+            // (recomputed once per AppView render by `sync_cached_children`) — recomputing the
+            // hash here would walk every expanded table name twice per frame
+            // (每帧 O(展开表数) 哈希算两遍).
             let epoch = app.tree_epoch;
-            let revision = app.tree_revision();
+            let revision = app.tree_revision;
             if self.snapshot_epoch != epoch || self.snapshot_revision != revision {
                 self.snapshot = Rc::new(snapshot_connections(app, search_query.as_deref()));
                 self.snapshot_epoch = epoch;

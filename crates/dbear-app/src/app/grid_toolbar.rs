@@ -1,10 +1,10 @@
 use super::grid_filter_completion::{filter_completion_hooks, grid_completion_source};
+use super::ui::spinner::Spinner;
 use super::*;
 use dbear_core::filter_is_effective;
 use gpui_kit::base::Placement;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::spinner::Spinner;
 
 /// Blend `over` onto `base` by `percent` (0–100), matching the theme's derived-color rule.
 fn blend_color(over: u32, base: u32, percent: u32) -> u32 {

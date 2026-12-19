@@ -20,6 +20,7 @@ use crate::theme::Theme;
 
 mod calendar;
 mod combo;
+pub(super) mod spinner;
 mod sql_editor;
 mod text_area;
 mod text_input;
@@ -449,10 +450,7 @@ pub(super) fn busy_overlay(
                 .border_1()
                 .border_color(rgb(theme.border))
                 .shadow(soft_shadow())
-                .child(
-                    gpui_kit::component::spinner::Spinner::new()
-                        .color(rgb(theme.text_muted).into()),
-                )
+                .child(spinner::Spinner::new().color(rgb(theme.text_muted).into()))
                 .child(
                     div()
                         .text_size(px(12.0))
