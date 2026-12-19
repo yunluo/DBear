@@ -42,6 +42,15 @@ pub(crate) type TextTabCallback = Rc<dyn Fn(bool, &mut Window, &mut App) + 'stat
 /// Called when the user presses Up or Down (`true` for Down). Let a search field drive the
 /// keyboard highlight of the popup it filters.
 pub(crate) type TextArrowCallback = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+/// Called first on every key down in the field. Returning `true` claims the key, so the wrapper's
+/// own Escape/Tab/Up/Down dispatch does not run for it.
+pub(crate) type TextKeyCallback =
+    Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut Context<TextInput>) -> bool + 'static>;
+/// Decorates the kit [`Input`] element on every render, handing it the inner state the wrapper
+/// created on the first one. A host attaches the kit features that need that state here (the
+/// grid filter bar's `.list`).
+pub(crate) type InputDecorator =
+    Rc<dyn Fn(Input, &Entity<InputState>, &mut Window, &mut Context<TextInput>) -> Input + 'static>;
 
 /// Construction options for [`TextInput`].
 #[derive(Default)]
@@ -151,6 +160,8 @@ pub(crate) struct TextInput {
     on_blur: Option<TextVoidCallback>,
     /// Called on Up/Down, for list popups the field filters.
     on_arrow: Option<TextArrowCallback>,
+    on_key: Option<TextKeyCallback>,
+    decorator: Option<InputDecorator>,
 }
 
 impl TextInput {
@@ -189,6 +200,8 @@ impl TextInput {
             on_tab: None,
             on_blur: None,
             on_arrow: None,
+            on_key: None,
+            decorator: None,
         }
     }
 
@@ -307,6 +320,18 @@ impl TextInput {
     /// Called on Up/Down. The field keeps its own caret behaviour; the callback runs after it.
     pub(crate) fn on_arrow(mut self, callback: TextArrowCallback) -> Self {
         self.on_arrow = Some(callback);
+        self
+    }
+
+    /// Called before the wrapper's own key handling (see [`TextKeyCallback`]).
+    pub(crate) fn on_key(mut self, callback: TextKeyCallback) -> Self {
+        self.on_key = Some(callback);
+        self
+    }
+
+    /// Decorates the kit input element on every render (see [`InputDecorator`]).
+    pub(crate) fn decorate(mut self, decorator: InputDecorator) -> Self {
+        self.decorator = Some(decorator);
         self
     }
 
@@ -494,6 +519,13 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A host's own key handling comes first, for the keys the wrapper knows nothing about (the
+        // grid filter bar's Ctrl+Space).
+        if let Some(callback) = self.on_key.clone()
+            && callback(event, window, cx)
+        {
+            return;
+        }
         // The element's listener runs inside this entity's own update, so a callback that reads or
         // rewrites the field (the pager's Escape restores the page number, its Up/Down steps the
         // page size) would be a re-entrant borrow and panic. Dispatch after the update instead,
@@ -564,6 +596,10 @@ impl Render for TextInput {
                             .path(icon)
                             .text_color(rgb(self.icon_color.unwrap_or(self.theme.text_muted))),
                     );
+                }
+                // The host's decoration comes last, so it sees the element as it is rendered.
+                if let Some(decorator) = self.decorator.clone() {
+                    input = decorator(input, state, window, cx);
                 }
                 input.into_any_element()
             }
@@ -926,5 +962,54 @@ mod tests {
             vec![true, false],
             "Down then Up should reach the callback as (down, up)"
         );
+    }
+
+    /// A host's key hook sees every key first, and a key it claims is not dispatched by the
+    /// wrapper: the claimed Escape never reaches `on_cancel`, the unclaimed Down still reaches
+    /// `on_arrow`.
+    #[gpui_kit::test]
+    fn a_key_hook_sees_every_key_and_claims_its_own(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let seen: Rc<Cell<Vec<String>>> = Rc::new(Cell::new(Vec::new()));
+        let cancelled = Rc::new(Cell::new(0));
+        let arrows: Rc<Cell<Vec<bool>>> = Rc::new(Cell::new(Vec::new()));
+        let view = cx.update(|cx| {
+            let (keys, cancels, moves) = (seen.clone(), cancelled.clone(), arrows.clone());
+            let field = cx.new(|cx| {
+                TextInput::new(Theme::light(), "sql", TextInputOptions::default(), cx)
+                    .on_key(Rc::new(move |event, _window, _cx| {
+                        let key = event.keystroke.key.clone();
+                        let mut seen = keys.take();
+                        seen.push(key.clone());
+                        keys.set(seen);
+                        key == "escape"
+                    }))
+                    .on_cancel(Rc::new(move |_window, _cx| {
+                        cancels.set(cancels.get() + 1);
+                    }))
+                    .on_arrow(Rc::new(move |down, _window, _cx| {
+                        let mut seen = moves.take();
+                        seen.push(down);
+                        moves.set(seen);
+                    }))
+            });
+            cx.new(|_cx| ArrowHarness {
+                field: field.clone(),
+            })
+        });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.update(|window, cx| {
+            let field = view.read(cx).field.clone();
+            field.update(cx, |field, cx| field.focus_state(window, cx));
+            let _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("escape down");
+        assert_eq!(seen.take(), vec!["escape", "down"]);
+        assert_eq!(cancelled.get(), 0, "the claimed Escape is not dispatched");
+        assert_eq!(arrows.take(), vec![true]);
     }
 }

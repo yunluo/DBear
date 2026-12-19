@@ -1,3 +1,4 @@
+use super::grid_filter_completion::{filter_completion_hooks, grid_completion_source};
 use super::*;
 use dbear_core::filter_is_effective;
 use gpui_kit::base::Placement;
@@ -16,7 +17,8 @@ fn blend_color(over: u32, base: u32, percent: u32) -> u32 {
 }
 
 /// The top filter bar's SQL expression input (DBeaver's result filter): Enter or the run button
-/// applies the expression as the table's `WHERE`.
+/// applies the expression as the table's `WHERE`. The field completes column names and keywords
+/// as the user types (see `grid_filter_completion`).
 pub(super) fn make_filter_expression_input(
     theme: Theme,
     weak: WeakEntity<GridView>,
@@ -29,9 +31,12 @@ pub(super) fn make_filter_expression_input(
         ..Default::default()
     };
     let change = weak.clone();
-    let submit = weak;
+    let submit = weak.clone();
+    let completion = filter_completion_hooks(grid_completion_source(weak), theme);
     cx.new(move |cx| {
         TextInput::new(theme, "", options, cx)
+            .decorate(completion.decorator)
+            .on_key(completion.on_key)
             .on_change(Rc::new(move |text, _window, cx| {
                 let _ = change.update(cx, |grid, cx| {
                     grid.filter_expression_text = text.to_string();

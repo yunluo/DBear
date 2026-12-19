@@ -30,7 +30,7 @@ pub(crate) use calendar::{compact_calendar, picker_date, picker_time};
 pub(crate) use combo::{ComboBox, ComboOption};
 pub(crate) use sql_editor::{SqlEditor, SqlEditorOptions, syntax_style};
 pub(crate) use text_area::{TextArea, TextAreaOptions};
-pub(crate) use text_input::{TextInput, TextInputOptions};
+pub(crate) use text_input::{InputDecorator, TextInput, TextInputOptions, TextKeyCallback};
 pub(crate) use titlebar::{action_cluster, bar_title, title_bar, window_options, window_title_bar};
 pub(super) use views::{
     ColumnGrid, DETAIL_BADGE_SIZE, DetailColumns, DetailList, DetailScroll, DetailSort, SortKey,

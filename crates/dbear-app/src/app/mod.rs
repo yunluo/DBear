@@ -3681,6 +3681,7 @@ mod grid_commit;
 mod grid_document;
 mod grid_fields;
 mod grid_fill;
+mod grid_filter_completion;
 mod grid_input;
 mod grid_key;
 mod grid_menu;
