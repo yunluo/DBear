@@ -19,7 +19,7 @@ members = [
     "tools/dbbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
-exclude = ["vendor/sqlx-mysql", "vendor/sqlx-sqlite", "vendor/mongodb", "vendor/oracledb"]
+exclude = ["vendor/sqlx-mysql", "vendor/sqlx-sqlite", "vendor/oracledb"]
 
 [workspace.package]
 version = "0.1.26"
