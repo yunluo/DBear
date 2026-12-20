@@ -80,9 +80,10 @@ struct TreeDatabase {
     expanded_schemas: BTreeSet<String>,
     /// The key-value namespaces (Redis key prefixes) under this database.
     namespaces: Loadable<Vec<dbear_core::ObjectNamespace>>,
-    /// The loaded table statuses' size column (`name -> total bytes`), kept as the flat pairs
-    /// the navigator's size column reads. Empty until the background `table_statuses` pass ends.
-    table_sizes: Vec<(String, u64)>,
+    /// The loaded table statuses' size column (`name -> total bytes`), shared by reference so
+    /// snapshot clones stay cheap and the render path probes the map directly. Empty until the
+    /// background `table_statuses` pass ends.
+    table_sizes: std::rc::Rc<std::collections::HashMap<String, u64>>,
     /// Whether this snapshot was filtered by the tree's search box. While it is, only 表/视图
     /// categories are drawn, and only when they hold a matching object.
     searching: bool,
@@ -864,15 +865,15 @@ fn snapshot_database(
     };
 
     // The size column of the navigator (DBeaver's object size): the loaded statuses' totals,
-    // flattened to `(name, bytes)` so the per-row lookup is a hash probe. Empty until the
+    // flattened to `name -> bytes` so the per-row lookup is a hash probe. Empty until the
     // background `table_statuses` pass finishes; rows simply grow their size once it lands.
-    let table_sizes = match &database.table_statuses {
+    let table_sizes = std::rc::Rc::new(match &database.table_statuses {
         Loadable::Loaded(statuses) => statuses
             .iter()
             .filter_map(|(name, status)| status.total_size.map(|size| (name.clone(), size)))
             .collect(),
-        _ => Vec::new(),
-    };
+        _ => std::collections::HashMap::new(),
+    });
 
     Some(TreeDatabase {
         index,
@@ -3523,15 +3524,10 @@ impl TreePane {
             match category {
                 Category::Tables | Category::Views | Category::MaterializedViews => {
                     if let Loadable::Loaded(tables) = &database.tables {
-                        // The navigator's size column (DBeaver's object size): one map per
-                        // rendered branch (never per row), looked up by bare name first and by
-                        // `schema.name` second — engines disagree on which shape the status key
-                        // uses.
-                        let sizes: std::collections::HashMap<&str, u64> = database
-                            .table_sizes
-                            .iter()
-                            .map(|(name, size)| (name.as_str(), *size))
-                            .collect();
+                        // The navigator's size column (DBeaver's object size): the snapshot's
+                        // shared map is probed by the stored name first and by `schema.name`
+                        // second — engines disagree on which shape the status key uses.
+                        let sizes = &database.table_sizes;
                         let (want_view, want_materialized) = match category {
                             Category::Views => (true, false),
                             Category::MaterializedViews => (true, true),
@@ -3555,7 +3551,7 @@ impl TreePane {
                                 &database.name,
                                 indent + 18.0,
                                 table,
-                                Self::nav_table_size(&sizes, table),
+                                Self::nav_table_size(sizes, table),
                                 cx,
                             );
                             // Enter opens the table's data grid, like a double-click.
@@ -3925,13 +3921,16 @@ impl TreePane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// The navigator's size for a tree table row: the bare name wins, `schema.name` is the
-    /// fallback — engines disagree on which shape the status key uses (PG/SQL Server/Oracle
-    /// prefix the schema, MySQL/SQLite don't).
+    /// The navigator's size for a tree table row: the stored full name is probed first (it
+    /// matches the status key on every shipped driver), then `schema.name` as a defensive
+    /// fallback for drivers whose two name shapes ever disagree.
     fn nav_table_size(
-        sizes: &std::collections::HashMap<&str, u64>,
+        sizes: &std::collections::HashMap<String, u64>,
         table: &TreeTable,
     ) -> Option<u64> {
+        if sizes.is_empty() {
+            return None;
+        }
         sizes.get(table.name.as_str()).copied().or_else(|| {
             table.schema.as_deref().and_then(|schema| {
                 sizes
@@ -5725,19 +5724,19 @@ mod nav_tests {
 
     #[test]
     fn a_tables_nav_size_matches_the_bare_name_then_the_schema_qualified_key() {
-        let sizes: std::collections::HashMap<&str, u64> = [
-            ("users", 2048u64),
-            ("public.users", 4096),
-            ("dbo.orders", 8192),
+        let sizes: std::collections::HashMap<String, u64> = [
+            ("users".to_string(), 2048u64),
+            ("public.users".to_string(), 4096),
+            ("dbo.orders".to_string(), 8192),
         ]
         .into_iter()
         .collect();
-        let schema_qualified = TreeTable {
-            name: "users".into(),
+        let make_table = |name: &str, schema: Option<&str>| TreeTable {
+            name: name.into(),
             display: "users".into(),
             is_view: false,
             materialized: false,
-            schema: Some("public".into()),
+            schema: schema.map(str::to_string),
             remark: None,
             expanded: false,
             columns: None,
@@ -5747,28 +5746,32 @@ mod nav_tests {
             is_partition: false,
             partitions: Vec::new(),
         };
-        // A schema-qualified engine's statuses key both shapes: the bare `users` (SQLite/MySQL)
-        // wins over `public.users` (PG/SQL Server/Oracle) when both are present.
-        assert_eq!(
-            TreePane::nav_table_size(&sizes, &schema_qualified),
-            Some(2048)
-        );
+        // The stored full name is what a schema-qualified engine (PG/SQL Server/Oracle) puts in
+        // `TreeTable.name`, so the first probe hits directly.
+        let qualified = make_table("public.users", Some("public"));
+        assert_eq!(TreePane::nav_table_size(&sizes, &qualified), Some(4096));
 
-        let only_qualified: std::collections::HashMap<&str, u64> =
-            [("public.users", 4096u64)].into_iter().collect();
+        // A bare-key engine (MySQL/SQLite) stores the bare name with no schema.
+        let bare = make_table("users", None);
+        assert_eq!(TreePane::nav_table_size(&sizes, &bare), Some(2048));
+
+        // Defensive fallback: a table whose stored name is bare while the engine's status keys
+        // are qualified — the bare probe misses, so the qualified key still resolves.
+        let mismatched = make_table("users", Some("public"));
         assert_eq!(
-            TreePane::nav_table_size(&only_qualified, &schema_qualified),
+            TreePane::nav_table_size(
+                &[("public.users".to_string(), 4096u64)]
+                    .into_iter()
+                    .collect(),
+                &mismatched
+            ),
             Some(4096)
         );
-
-        let schema_less = TreeTable {
-            schema: None,
-            ..schema_qualified
-        };
-        // No schema means no fallback key: only the bare name can match.
-        assert_eq!(TreePane::nav_table_size(&sizes, &schema_less), Some(2048));
         assert_eq!(
-            TreePane::nav_table_size(&only_qualified, &schema_less),
+            TreePane::nav_table_size(
+                &[("dbo.orders".to_string(), 8192u64)].into_iter().collect(),
+                &mismatched
+            ),
             None
         );
     }

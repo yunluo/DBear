@@ -229,10 +229,17 @@ fn install_crash_log(root: &std::path::Path) {
     }));
 }
 
-/// A hard crash that never reaches the Rust panic hook — an access violation in `unsafe` code, a
-/// stack overflow, a native assert — leaves no evidence at all: the process just vanishes. This
-/// filter appends the exception code, the faulting address and the module+offset it lands in to
-/// the same `crash.log`, so even a silent vanish tells us where to look.
+/// A hard crash that never reaches the Rust panic hook — an access violation in `unsafe` code or
+/// a stack overflow — leaves no evidence at all: the process just vanishes. This filter appends
+/// the exception code, the faulting address and the module+offset it lands in to the same
+/// `crash.log`, so even a silent vanish tells us where to look. (A CRT `assert` in a release
+/// build goes through `__fastfail`, which bypasses every user-mode filter including this one —
+/// only int3-style traps such as `__debugbreak` land here.)
+///
+/// The write path is allocation-free on purpose: the crash may have happened inside the
+/// allocator or while a lock it needs is held, and a nested fault in this filter would skip both
+/// the log and the WER handoff. Timestamps come from `GetLocalTime`, all numbers are formatted
+/// by hand into a stack buffer, and the append handle is opened once at install time.
 ///
 /// Runs on the crashing thread, so a stack overflow may not get this far (the guard page is
 /// spent); everything else writes before `EXCEPTION_CONTINUE_SEARCH` hands the process to the
@@ -246,19 +253,80 @@ fn install_hard_crash_log(root: &std::path::Path) {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleFileNameW, GetModuleHandleExW,
     };
+    use windows::Win32::System::SystemInformation::GetLocalTime;
     use windows::core::PCWSTR;
 
-    static CRASH_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    let _ = CRASH_PATH.set(root.join("crash.log"));
+    // A fresh install may not have written settings yet, so the directory may not exist —
+    // create it now, because the filter cannot afford the call at crash time.
+    let _ = std::fs::create_dir_all(root);
+    // One append handle for the process lifetime: `write_all` on it drains a stack buffer via a
+    // straight syscall, so a corrupt heap or a held allocator lock cannot cost us the evidence.
+    static CRASH_FILE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("crash.log"))
+    {
+        let _ = CRASH_FILE.set(file);
+    }
 
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        fn push(out: &mut [u8], n: &mut usize, bytes: &[u8]) {
+            let take = bytes.len().min(out.len() - *n);
+            out[*n..*n + take].copy_from_slice(&bytes[..take]);
+            *n += take;
+        }
+        fn push_u16(out: &mut [u8], n: &mut usize, value: u16) {
+            const DIGITS: [u8; 10] = *b"0123456789";
+            let mut digits = [0u8; 5];
+            let mut count = 0usize;
+            let mut rest = value;
+            loop {
+                digits[count] = DIGITS[usize::from(rest % 10)];
+                count += 1;
+                rest /= 10;
+                if rest == 0 {
+                    break;
+                }
+            }
+            let take = count.min(out.len() - *n);
+            for i in 0..take {
+                out[*n + i] = digits[count - 1 - i];
+            }
+            *n += take;
+        }
+        fn push_hex(out: &mut [u8], n: &mut usize, value: usize, min_digits: usize) {
+            const DIGITS: [u8; 16] = *b"0123456789abcdef";
+            let mut digits = [0u8; 16];
+            let mut count = 0usize;
+            let mut rest = value;
+            loop {
+                digits[count] = DIGITS[rest & 0xf];
+                count += 1;
+                rest >>= 4;
+                if rest == 0 {
+                    break;
+                }
+            }
+            let total = count.max(min_digits);
+            let take = total.min(out.len() - *n);
+            for i in 0..take {
+                out[*n + i] = if i < total - count {
+                    b'0'
+                } else {
+                    digits[count - 1 - (i - (total - count))]
+                };
+            }
+            *n += take;
+        }
+
         // Read the exception details first: nothing below may fault before they are in hand.
         let (code, address) = if info.is_null() {
-            (0, 0usize)
+            (0u32, 0usize)
         } else {
             let record = unsafe { (*info).ExceptionRecord };
             if record.is_null() {
-                (0, 0usize)
+                (0, 0)
             } else {
                 (
                     unsafe { (*record).ExceptionCode }.0 as u32,
@@ -266,9 +334,30 @@ fn install_hard_crash_log(root: &std::path::Path) {
                 )
             }
         };
+
+        let mut out = [0u8; 1024];
+        let mut n = 0usize;
+        push(&mut out, &mut n, b"[");
+        let stamp = unsafe { GetLocalTime() };
+        push_u16(&mut out, &mut n, stamp.wYear);
+        push(&mut out, &mut n, b"-");
+        push_u16(&mut out, &mut n, stamp.wMonth);
+        push(&mut out, &mut n, b"-");
+        push_u16(&mut out, &mut n, stamp.wDay);
+        push(&mut out, &mut n, b" ");
+        push_u16(&mut out, &mut n, stamp.wHour);
+        push(&mut out, &mut n, b":");
+        push_u16(&mut out, &mut n, stamp.wMinute);
+        push(&mut out, &mut n, b":");
+        push_u16(&mut out, &mut n, stamp.wSecond);
+        push(&mut out, &mut n, b"] DBear ");
+        push(&mut out, &mut n, env!("CARGO_PKG_VERSION").as_bytes());
+        push(&mut out, &mut n, b" hard crash: exception 0x");
+        push_hex(&mut out, &mut n, code as usize, 8);
+        push(&mut out, &mut n, b" at 0x");
+        push_hex(&mut out, &mut n, address, 16);
         // The module that owns the faulting address, as "name+offset" — the release exe is
-        // stripped, so a bare address says nothing.
-        let mut location = String::new();
+        // stripped, so a bare address says nothing; the offset is what maps to the kept `.pdb`.
         if address != 0 {
             let mut module = Default::default();
             let owned = unsafe {
@@ -282,29 +371,32 @@ fn install_hard_crash_log(root: &std::path::Path) {
             if owned.is_ok() {
                 let mut name = [0u16; 512];
                 let len = unsafe { GetModuleFileNameW(Some(module), &mut name) } as usize;
-                let name = String::from_utf16_lossy(&name[..len.min(512)]);
+                push(&mut out, &mut n, b" in ");
+                // Module paths are ASCII in practice; anything else degrades to `?` because a
+                // lossless UTF-16 conversion would need allocations.
+                for &unit in name.iter().take(len.min(512)) {
+                    if unit == 0 {
+                        break;
+                    }
+                    let byte = if (0x20..0x7f).contains(&unit) {
+                        unit as u8
+                    } else {
+                        b'?'
+                    };
+                    push(&mut out, &mut n, &[byte]);
+                }
                 let base = module.0 as usize;
-                location = if address >= base {
-                    format!(" in {}+0x{:x}", name, address - base)
-                } else {
-                    format!(" in {name}")
-                };
+                if address >= base {
+                    push(&mut out, &mut n, b"+0x");
+                    push_hex(&mut out, &mut n, address - base, 1);
+                }
             }
         }
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-        let report = format!(
-            "[{stamp}] DBear {} hard crash: exception 0x{:08x} at 0x{address:016x}{location}\n\n",
-            env!("CARGO_PKG_VERSION"),
-            code,
-        );
-        if let Some(path) = CRASH_PATH.get()
-            && let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-        {
+        push(&mut out, &mut n, b"\n\n");
+        if let Some(file) = CRASH_FILE.get() {
             use std::io::Write as _;
-            let _ = file.write_all(report.as_bytes());
+            let mut file = file;
+            let _ = file.write_all(&out[..n]);
         }
         // EXCEPTION_CONTINUE_SEARCH: the default handling (the OS error dialog / WER) still runs.
         0

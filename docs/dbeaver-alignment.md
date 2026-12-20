@@ -47,6 +47,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | Redis 命名空间树 | 键前缀命名空间文件夹 | ✅ | KeyValue 能力驱动 |
 | 树内搜索 | 树搜索(高亮、强制展开、命中库/连接/表/备注) | ✅ | |
 | 树多选 + 批量右键 | 多选(Ctrl/Shift)+ 组菜单 | ✅ | |
+| 导航树对象大小 | 表/视图/物化视图行右侧灰字显示总大小(各引擎自己的口径:PG `pg_total_relation_size`、MySQL data+index、SQLServer 全索引页、Oracle 表段、SQLite `dbstat`);随后台 `table_statuses` 加载补齐 (`9503a56`) | ✅ | 跨引擎数字不可横向比较;PG 分区父表显示 0 |
 | 拖拽整理(组/连接) | 连接拖入组、组排序 | ✅ | |
 | 展开/收起状态记忆 | 会话恢复(`expanded_connections`/`expanded_databases` + `restore_session`) | ✅ | |
 | 表/视图/函数对象列表 | 表/视图/函数主页签(带列布局、字段筛选) | ✅ | DBeaver 无此栏,DBear 保留 Navicat 风格;`9fbcdf5` 起不再固定为常驻页签,从连接树双击库进入 |

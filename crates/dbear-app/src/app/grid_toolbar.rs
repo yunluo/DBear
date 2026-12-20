@@ -164,6 +164,9 @@ impl GridView {
             } else {
                 theme.border
             }))
+            // The bare input paints no padding of its own, so the frame carries the inset the
+            // XSmall input would have had (the kit's 4px) and text starts off the border.
+            .px(px(4.0))
             .overflow_hidden();
         if filter_available {
             bar = bar.child(
@@ -236,7 +239,6 @@ impl GridView {
                         .items_center()
                         .flex_1()
                         .h_full()
-                        .px_2()
                         .text_size(px(12.0))
                         .text_color(rgb(theme.text_muted))
                         .child(t!("grid.filter_expression_not_supported").to_string()),

@@ -19,7 +19,11 @@ impl VirtualExpr {
     /// localized message.
     pub(super) fn parse(text: &str) -> Result<Self, String> {
         let tokens = tokenize(text)?;
-        let mut parser = Parser { tokens, pos: 0 };
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+        };
         let root = parser.parse_expr(0)?;
         if parser.peek().is_some() {
             return Err(format!(
@@ -549,9 +553,15 @@ fn precedence(op: &str) -> Option<(u8, u8)> {
     })
 }
 
+/// The nesting budget for `(`, unary operators and `NOT`. Expressions are stored in settings and
+/// re-parsed on the main thread whenever a grid renders, so a pathological input must fail the
+/// parse instead of exhausting the stack (which aborts and cannot be caught).
+const EXPR_MAX_DEPTH: usize = 64;
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -580,6 +590,21 @@ impl Parser {
     }
 
     fn parse_expr(&mut self, min_binding: u8) -> Result<Expr, String> {
+        self.enter()?;
+        let result = self.parse_expr_at_depth(min_binding);
+        self.depth -= 1;
+        result
+    }
+
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > EXPR_MAX_DEPTH {
+            return Err("expression is nested too deeply".to_string());
+        }
+        Ok(())
+    }
+
+    fn parse_expr_at_depth(&mut self, min_binding: u8) -> Result<Expr, String> {
         let mut left = self.parse_unary()?;
         while let Some(Token::Op(op)) = self.peek() {
             let Some((left_power, right_power)) = precedence(op) else {
@@ -597,6 +622,13 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
+        self.enter()?;
+        let result = self.parse_unary_at_depth();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_unary_at_depth(&mut self) -> Result<Expr, String> {
         match self.peek() {
             Some(Token::Op("-")) => {
                 self.pos += 1;
@@ -836,6 +868,24 @@ mod tests {
         assert!(VirtualExpr::parse("1 2").is_err());
         let referenced = VirtualExpr::parse("LOWER(name) + zip * 1").expect("parse");
         assert_eq!(referenced.referenced_columns(), ["name", "zip"]);
+    }
+
+    #[test]
+    fn deeply_nested_expressions_fail_the_parse_instead_of_the_stack() {
+        // Expressions persist in settings and are re-parsed per grid render, so every recursion
+        // shape (`(` groups, unary runs, `NOT` chains) must hit the depth budget with an error,
+        // never a stack overflow.
+        let parens = format!("{}1{}", "(".repeat(200), ")".repeat(200));
+        assert!(
+            VirtualExpr::parse(&parens)
+                .err()
+                .is_some_and(|e| e.contains("too deeply"))
+        );
+        assert!(VirtualExpr::parse(&format!("{}1", "-".repeat(200))).is_err());
+        assert!(VirtualExpr::parse(&format!("{}1", "NOT ".repeat(200))).is_err());
+        // A realistic nesting depth keeps parsing.
+        let modest = format!("{}1{}", "(".repeat(20), ")".repeat(20));
+        assert!(VirtualExpr::parse(&modest).is_ok());
     }
 
     #[test]

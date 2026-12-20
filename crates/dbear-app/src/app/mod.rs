@@ -7147,7 +7147,7 @@ fn next_ui_font_size(current: f32, step: f32) -> Option<f32> {
 
 /// A compact human-readable byte size for list columns, e.g. `512 B`, `2 KB`, `1.5 MB`.
 pub(super) fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
         return format!("{bytes} B");
     }
@@ -7848,6 +7848,15 @@ mod tests {
         }
     }
 
+    /// Removes the isolated config directory even when an assertion fails mid-test.
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A full [`AppView`] must survive theme switches in a real window: the render resolves the
     /// palette, flips gpui-kit's global mode, re-themes every cached input and redraws — the exact
     /// sequence a 亮色/深色 click drives. The isolated config carries one SQLite profile and no
@@ -7865,6 +7874,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("config root");
+        let _cleanup = TempDirGuard(root.clone());
         let profile = serde_json::json!({
             "version": 2,
             "profiles": [{
@@ -7907,11 +7917,16 @@ mod tests {
                     cx,
                 );
             });
-            let _ = cx.update_window(handle, |_, window, cx| {
-                let _ = window.draw(cx);
-            });
+            cx.update_window(handle, |_, window, cx| {
+                window.draw(cx);
+            })
+            .expect("window draws");
         }
-        let _ = std::fs::remove_dir_all(&root);
+        // The draws above must not silently no-op: assert the global mode actually landed on the
+        // last flip so a regression fails the test instead of passing vacuously.
+        cx.update(|cx| {
+            assert!(!gpui_kit::component::Theme::global(cx).is_dark());
+        });
     }
 
     /// The Options window re-renders through [`AppView`] itself (`OptionsWindow::render` calls
@@ -7930,6 +7945,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("config root");
+        let _cleanup = TempDirGuard(root.clone());
 
         let view = cx.update(|cx| {
             let mut registry = DriverRegistry::new();
@@ -7966,14 +7982,19 @@ mod tests {
                 );
                 app.set_theme_scheme(dark, &scheme, cx);
             });
-            let _ = cx.update_window(main_handle, |_, window, cx| {
-                let _ = window.draw(cx);
-            });
-            let _ = cx.update_window(options_handle.into(), |_, window, cx| {
-                let _ = window.draw(cx);
-            });
+            cx.update_window(main_handle, |_, window, cx| {
+                window.draw(cx);
+            })
+            .expect("main window draws");
+            cx.update_window(options_handle.into(), |_, window, cx| {
+                window.draw(cx);
+            })
+            .expect("options window draws");
         }
-        let _ = std::fs::remove_dir_all(&root);
+        // The last flip (dark) must have landed globally — otherwise the draws silently no-op.
+        cx.update(|cx| {
+            assert!(gpui_kit::component::Theme::global(cx).is_dark());
+        });
     }
 
     /// A query editor tab is the tab a user actually sits in when they flip the theme, and the
@@ -8023,11 +8044,13 @@ mod tests {
             cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
         });
         let (handle, view) = open_test_window(cx, size(px(1100.0), px(720.0)), view);
+        let _cleanup = TempDirGuard(root.clone());
         // Draw once with a query tab open, then flip the appearance repeatedly.
         view.update(cx, |app, cx| app.open_new_query(cx));
-        let _ = cx.update_window(handle, |_, window, cx| {
-            let _ = window.draw(cx);
-        });
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx);
+        })
+        .expect("window draws");
         for dark in [true, false, true, false] {
             view.update(cx, |app, cx| {
                 app.set_theme(
@@ -8039,10 +8062,14 @@ mod tests {
                     cx,
                 );
             });
-            let _ = cx.update_window(handle, |_, window, cx| {
-                let _ = window.draw(cx);
-            });
+            cx.update_window(handle, |_, window, cx| {
+                window.draw(cx);
+            })
+            .expect("window draws");
         }
-        let _ = std::fs::remove_dir_all(&root);
+        // The last flip (light) must have landed globally — otherwise the draws silently no-op.
+        cx.update(|cx| {
+            assert!(!gpui_kit::component::Theme::global(cx).is_dark());
+        });
     }
 }

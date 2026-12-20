@@ -2456,6 +2456,9 @@ impl AppView {
                     database.table_statuses = Loadable::Loaded(statuses);
                 }
                 view.notify_object_pane(cx);
+                // The navigator snapshot keys off the tree epoch, so without a redraw the size
+                // badges would only appear on the user's next tree interaction.
+                view.redraw_tree(cx);
                 cx.notify();
             });
         })
