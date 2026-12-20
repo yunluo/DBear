@@ -14,16 +14,15 @@ Russian ones.
 
 ### Changed
 
-- Properties: the table-properties pane drops its self-invented bottom action bar — DBeaver's
-  object editor has none. Column/index/foreign-key/unique-key/check/trigger actions moved to the
-  grid's right-click menu (Create New Column / Drop column / Revert changes); a right click on a
-  read-only page opens the edit session and replays the action once the schema is in.
-- Properties: saving an edit session now runs through the pane's Ctrl+S and confirms in a
-  "Persist Changes" dialog with the generated SQL (Copy / Cancel / Proceed), matching DBeaver's
-  persist preview. The standalone SQL preview entry is gone; validation and save failures surface
-  as toasts.
+- Properties: the table-properties pane carries DBeaver's persistent bottom toolbar —
+  刷新 / 保存 / SQL 预览 / 撤销, then the page's row actions (创建新列 / 删除列 / …) and the
+  item count on the right, on every page. Saving is greyed out with no pending changes (like
+  DBeaver), works from anywhere (the pane's Ctrl+S does the same), and writes straight to the
+  server; 撤销 asks before discarding a dirty draft; a right click on the grid offers the same
+  create/delete actions, and a non-session page's create opens the edit session automatically.
 - Tabs: a table tab shows ` *` in its title while its properties edit session has unsaved
   changes, the same dirty marker DBeaver puts on the editor tab.
+- Properties: read-only pages (依赖关系 / 参考 / 权限 / …) no longer pop an empty context menu.
 
 ## [0.1.26] - 2026-12-19
 

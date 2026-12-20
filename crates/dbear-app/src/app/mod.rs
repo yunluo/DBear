@@ -314,6 +314,8 @@ pub(super) struct PropsColumnsReady {
     pub(super) selected_extra: usize,
     pub(super) dirty: bool,
     pub(super) saving: bool,
+    /// The bottom bar's status line: `Some((ok, message))` while a result is showing.
+    pub(super) status: Option<(bool, String)>,
 }
 
 /// Fetch state for a columns-page edit session: the schema is still loading.

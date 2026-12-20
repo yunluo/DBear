@@ -2108,10 +2108,6 @@ impl AppView {
                 {
                     return items;
                 }
-                let open = matches!(
-                    self.props_column_edits.get(&grid_id),
-                    Some(PropsColumnsEdit::Ready(_))
-                );
                 // One create per list (the 约束 page offers both its 唯一键 and 检查 lists);
                 // 分区 is a single clause, so it has no row actions.
                 let (creates, deletes): (Vec<(PropsEditSection, String)>, _) = match page {
@@ -2197,9 +2193,6 @@ impl AppView {
                             cx.notify();
                         }),
                     ));
-                    if open {
-                        items = items.child(PopupMenuItem::separator());
-                    }
                 }
                 for (section, label) in creates {
                     let id = format!("props-create-{}", props_menu_section_id(section));
@@ -2248,19 +2241,6 @@ impl AppView {
                             }),
                         ));
                     }
-                }
-                if open {
-                    items = items
-                        .child(PopupMenuItem::separator())
-                        .child(self.context_item(
-                            "props-revert",
-                            t!("grid.props.revert").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                this.cancel_props_columns_edit(grid_id, cx);
-                                cx.notify();
-                            }),
-                        ));
                 }
             }
             ContextTarget::GridColumnMenu { grid_id, column } => {

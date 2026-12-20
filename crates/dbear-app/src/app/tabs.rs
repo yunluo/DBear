@@ -291,15 +291,15 @@ impl AppView {
             .overflow_hidden()
             .key_context(PAGE_CONTEXT)
             // DBeaver's save lives at the editor level: Ctrl+S anywhere inside the page saves
-            // the active table's 属性 edit session through its SQL preview confirm. The query,
+            // the active table's 属性 edit session, like the bottom bar's 保存. The query,
             // designer and row-form contexts bind their own Ctrl+S deeper, shadowing this one.
-            .on_action(cx.listener(move |this, _: &SaveProps, window, cx| {
+            .on_action(cx.listener(move |this, _: &SaveProps, _window, cx| {
                 let active = this.active_grid;
                 if let Some(grid) = active
                     .and_then(|index| this.grids.get(index))
                     .map(|grid| grid.read(cx).state.id)
                 {
-                    this.save_props_columns(grid, window, cx);
+                    this.save_props_columns(grid, cx);
                 }
             }))
             .bg(rgb(theme.editor_bg))
@@ -704,10 +704,11 @@ impl AppView {
                         self.render_props_virtual_page(grid_id, properties, cx)
                     }
                 };
-                // DBeaver's object editor has no per-page bottom bar: the 创建/删除 actions are
-                // the page's right-click menu, and the save is the page's Ctrl+S (the
-                // `props.save` binding at the PAGE_CONTEXT container) with its SQL preview
-                // confirm.
+                // DBeaver's list toolbar lives at the pane's bottom edge (刷新/保存/撤销 plus
+                // the page's row actions and the item count), under the category list as well
+                // as the page. The save also answers the page's Ctrl+S.
+                let blank_supports_partition_edit = active != GridPropsPage::Partitions
+                    || self.grid_supports_partition_edit(grid_id, cx);
                 let blank_app = cx.weak_entity();
                 div()
                     .flex()
@@ -729,6 +730,8 @@ impl AppView {
                             .child(
                                 // The page's blank-area right click opens the same 创建 menu a
                                 // row's menu carries, without a delete (a blank has no row).
+                                // Pages without object actions (依赖关系 / 权限 / ...) open
+                                // nothing rather than an empty menu.
                                 div()
                                     .flex()
                                     .flex_col()
@@ -739,6 +742,19 @@ impl AppView {
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         move |event: &MouseDownEvent, _window, cx| {
+                                            let has_actions = matches!(
+                                                active,
+                                                GridPropsPage::Columns
+                                                    | GridPropsPage::Constraints
+                                                    | GridPropsPage::ForeignKeys
+                                                    | GridPropsPage::Indexes
+                                                    | GridPropsPage::Triggers
+                                            ) || (active
+                                                == GridPropsPage::Partitions
+                                                && blank_supports_partition_edit);
+                                            if !has_actions {
+                                                return;
+                                            }
                                             let _ = blank_app.update(cx, |app, cx| {
                                                 app.context_menu = Some(ContextMenu {
                                                     target: ContextTarget::PropsPage {
@@ -756,6 +772,14 @@ impl AppView {
                                     .child(content),
                             ),
                     )
+                    .child(self.props_page_bottom_bar(
+                        grid_id,
+                        active,
+                        properties,
+                        weak.clone(),
+                        theme,
+                        cx,
+                    ))
                     .into_any_element()
             }
         };

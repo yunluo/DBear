@@ -514,6 +514,7 @@ impl AppView {
                                 selected_extra: 0,
                                 dirty: false,
                                 saving: false,
+                                status: None,
                             }),
                         );
                         this.replay_pending_props_action(grid_id, cx);
@@ -545,9 +546,79 @@ impl AppView {
         }
     }
 
-    /// 取消: drop the edit session (and any open cell editor); the page returns to read-only.
-    /// DBeaver's 撤销修改 (the command context reset) — the pane's right-click menu keeps it.
-    pub(super) fn cancel_props_columns_edit(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+    /// 撤销 (DBeaver's revert): drop the edit session and its draft. With unsaved changes this
+    /// asks first, exactly like DBeaver's `confirm.entity_reject` dialog.
+    pub(super) fn cancel_props_columns_edit(
+        &mut self,
+        grid_id: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let dirty = matches!(
+            self.props_column_edits.get(&grid_id),
+            Some(PropsColumnsEdit::Ready(ready)) if ready.dirty
+        );
+        if !dirty {
+            self.discard_props_columns_edit(grid_id, cx);
+            return;
+        }
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = app.read(cx).theme;
+            let discard_app = app.downgrade();
+            dialog
+                .entrance(DialogEntrance::Fade)
+                .title(t!("unsaved.title").to_string())
+                .width(px(420.0))
+                .centered()
+                .content(move |content, _window, _cx| {
+                    content.child(
+                        div()
+                            .flex()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.text))
+                            .child(t!("unsaved.message").to_string()),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "props-revert-cancel",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, window, cx| {
+                                window.close_dialog(cx);
+                            },
+                        ))
+                        .child(ui::button(
+                            "props-revert-discard",
+                            t!("unsaved.discard").to_string(),
+                            ButtonKind::Default,
+                            theme,
+                            move |_event, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = discard_app.update(cx, |app, cx| {
+                                    app.discard_props_columns_edit(grid_id, cx)
+                                });
+                            },
+                        )),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.cancel").to_string())
+                        .on_ok(|_, _window, _cx| true),
+                )
+        });
+    }
+
+    /// The unconditional half of 撤销: drop the session, its draft and any open cell editor.
+    fn discard_props_columns_edit(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
         self.props_column_edits.remove(&grid_id);
         self.props_edit_pending.remove(&grid_id);
         if self
@@ -674,6 +745,7 @@ impl AppView {
             _ => ready.selected = last,
         }
         ready.dirty = true;
+        ready.status = None;
         cx.notify();
     }
 
@@ -727,6 +799,7 @@ impl AppView {
             _ => ready.selected = ready.selected.min(last),
         }
         ready.dirty = true;
+        ready.status = None;
         cx.notify();
     }
 
@@ -824,6 +897,7 @@ impl AppView {
             set_props_cell_field_value(&mut ready.working, row, field, text);
             if !ready.dirty {
                 ready.dirty = true;
+                ready.status = None;
                 cx.notify();
             }
         }
@@ -885,6 +959,7 @@ impl AppView {
             PropsColumnFlag::AutoIncrement => column.auto_increment = !column.auto_increment,
         }
         ready.dirty = true;
+        ready.status = None;
         cx.notify();
     }
 
@@ -903,20 +978,16 @@ impl AppView {
         };
         index.unique = !index.unique;
         ready.dirty = true;
+        ready.status = None;
         cx.notify();
     }
 
     // ----- save / preview -----------------------------------------------------------------
 
-    /// 保存 (the pane's Ctrl+S, DBeaver's persist): build the engine-dialect change script from
-    /// the diff and confirm it in the 预览 dialog before it runs — DBeaver's `Persist Changes`
-    /// preview, which is on by default (`navigator.editor.show.preview`).
-    pub(super) fn save_props_columns(
-        &mut self,
-        grid_id: u64,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    /// 保存 (the bottom bar's button and the pane's Ctrl+S): validate the draft, build the
+    /// engine-dialect change script from the diff and run it on the connection, exactly like the
+    /// table designer's save.
+    pub(super) fn save_props_columns(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
         let Some(grid) = self
             .grids
             .iter()
@@ -940,8 +1011,8 @@ impl AppView {
             if let Some(row) = row {
                 ready.selected = row;
             }
+            ready.status = Some((false, message));
             cx.notify();
-            self.toast(ToastKind::Error, message, cx);
             return;
         }
         let (connection, database, table) = {
@@ -960,25 +1031,125 @@ impl AppView {
         );
         if sql.trim().is_empty() {
             ready.dirty = false;
+            ready.status = Some((true, t!("design.no_changes").to_string()));
             self.close_props_cell_edit();
             cx.notify();
-            self.toast(ToastKind::Info, t!("design.no_changes").to_string(), cx);
             return;
         }
+        if let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) {
+            ready.saving = true;
+            ready.status = None;
+        }
+        let (original, working) = {
+            let PropsColumnsEdit::Ready(ready) =
+                self.props_column_edits.get(&grid_id).expect("just checked")
+            else {
+                unreachable!()
+            };
+            (ready.original.clone(), ready.working.clone())
+        };
         self.close_props_cell_edit();
         cx.notify();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = {
+                let connection = connection.clone();
+                let database = database.clone();
+                let table = table.clone();
+                match runtime
+                    .spawn(async move {
+                        connection
+                            .save_table_schema(&database, &table, Some(&original), &working)
+                            .await
+                    })
+                    .await
+                {
+                    Ok(inner) => inner,
+                    Err(error) => Err(Error::other(error)),
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(PropsColumnsEdit::Ready(ready)) =
+                    this.props_column_edits.get_mut(&grid_id)
+                {
+                    ready.saving = false;
+                }
+                match result {
+                    Ok(()) => {
+                        this.props_column_edits.remove(&grid_id);
+                        this.props_cell_edit = None;
+                        this.props_cell_blur = None;
+                        // The server owns new text: reload the property document, the grid's
+                        // own columns and the tree.
+                        this.grid_table_properties.remove(&grid_id);
+                        this.ensure_grid_table_properties(grid_id, cx);
+                        this.refresh_table_grids(&connection, &database, &table, cx);
+                        this.redraw_tree(cx);
+                        this.toast(ToastKind::Success, t!("design.saved").to_string(), cx);
+                    }
+                    Err(error) => {
+                        if let Some(PropsColumnsEdit::Ready(ready)) =
+                            this.props_column_edits.get_mut(&grid_id)
+                        {
+                            ready.status = Some((
+                                false,
+                                format!("{}: {}", t!("grid.props.save_failed"), error),
+                            ));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// SQL 预览: the change script the save would run, in a read-only dialog with a copy
+    /// button — the DBeaver `Persist Changes` preview, kept as an explicit action.
+    pub(super) fn preview_props_columns_sql(
+        &mut self,
+        grid_id: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) else {
+            return;
+        };
+        if ready.saving {
+            return;
+        }
+        let Some(grid) = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+        else {
+            return;
+        };
+        let (connection, database, table) = {
+            let state = &grid.read(cx).state;
+            (
+                state.connection.clone(),
+                state.database.clone(),
+                state.table.clone(),
+            )
+        };
+        let sql = connection.table_schema_script(
+            &database,
+            &table,
+            Some(&ready.original),
+            &ready.working,
+        );
         let app = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let theme = app.read(cx).theme;
             let copy_app = app.downgrade();
-            let run_app = app.downgrade();
             // The dialog closure is `Fn` (it re-renders), so each consumer gets its own copy —
             // `move`-ing `sql` itself out of it is refused.
             let sql_body = sql.clone();
             let sql_copy = sql.clone();
             dialog
                 .entrance(DialogEntrance::Fade)
-                .title(t!("grid.props.persist_title").to_string())
+                .title(t!("grid.props.preview_title").to_string())
                 .width(px(680.0))
                 .centered()
                 .content(move |content, _window, _cx| {
@@ -1023,113 +1194,21 @@ impl AppView {
                             },
                         ))
                         .child(ui::button(
-                            "props-persist-cancel",
-                            t!("form.cancel").to_string(),
+                            "props-preview-close",
+                            t!("form.close").to_string(),
                             ButtonKind::Normal,
                             theme,
-                            move |_event, _window, _cx| {},
-                        ))
-                        .child(ui::button(
-                            "props-persist-run",
-                            t!("grid.props.persist_run").to_string(),
-                            ButtonKind::Default,
-                            theme,
-                            move |_event, _window, cx| {
-                                let _ = run_app.update(cx, |app, cx| {
-                                    app.execute_props_columns_save(grid_id, cx)
-                                });
+                            move |_event, window, cx| {
+                                window.close_dialog(cx);
                             },
                         )),
                 )
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text(t!("form.cancel").to_string())
-                        .on_ok(|_, _, _cx| true),
+                        .ok_text(t!("form.close").to_string())
+                        .on_ok(|_, _window, _cx| true),
                 )
         });
-    }
-
-    /// The confirmed half of the save: run the change script on the connection, then reload the
-    /// property document, the grid's own columns and the tree.
-    fn execute_props_columns_save(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
-        let Some(grid) = self
-            .grids
-            .iter()
-            .find(|grid| grid.read(cx).state.id == grid_id)
-        else {
-            return;
-        };
-        let (connection, database, table) = {
-            let state = &grid.read(cx).state;
-            (
-                state.connection.clone(),
-                state.database.clone(),
-                state.table.clone(),
-            )
-        };
-        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) else {
-            return;
-        };
-        if ready.saving {
-            return;
-        }
-        ready.saving = true;
-        let (original, working) = (ready.original.clone(), ready.working.clone());
-        cx.notify();
-        let runtime = self.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let result = {
-                let connection = connection.clone();
-                let database = database.clone();
-                let table = table.clone();
-                match runtime
-                    .spawn(async move {
-                        connection
-                            .save_table_schema(&database, &table, Some(&original), &working)
-                            .await
-                    })
-                    .await
-                {
-                    Ok(inner) => inner,
-                    Err(error) => Err(Error::other(error)),
-                }
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(PropsColumnsEdit::Ready(ready)) =
-                    this.props_column_edits.get_mut(&grid_id)
-                {
-                    ready.saving = false;
-                }
-                match result {
-                    Ok(()) => {
-                        this.props_column_edits.remove(&grid_id);
-                        this.props_cell_edit = None;
-                        this.props_cell_blur = None;
-                        // The server owns new text: reload the property document, the grid's
-                        // own columns and the tree.
-                        this.grid_table_properties.remove(&grid_id);
-                        this.ensure_grid_table_properties(grid_id, cx);
-                        this.refresh_table_grids(&connection, &database, &table, cx);
-                        this.redraw_tree(cx);
-                        this.toast(ToastKind::Success, t!("design.saved").to_string(), cx);
-                    }
-                    Err(error) => {
-                        if let Some(PropsColumnsEdit::Ready(ready)) =
-                            this.props_column_edits.get_mut(&grid_id)
-                        {
-                            ready.saving = false;
-                        }
-                        this.toast(
-                            ToastKind::Error,
-                            format!("{}: {}", t!("grid.props.save_failed"), error),
-                            cx,
-                        );
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     // ----- rendering ----------------------------------------------------------------------
@@ -1795,6 +1874,321 @@ impl AppView {
         // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
         grid.into_any_element()
     }
+
+    /// The 属性 pane's bottom bar (DBeaver's list toolbar): 刷新 | 保存 / SQL 预览 / 撤销, then
+    /// the page's row actions, the status line, and the item count on the right. Always drawn,
+    /// so 保存/撤销 stay reachable whatever holds the focus; a greyed 保存 mirrors DBeaver's
+    /// disabled save with no pending changes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn props_page_bottom_bar(
+        &self,
+        grid_id: u64,
+        page: GridPropsPage,
+        properties: &dbear_core::TableProperties,
+        weak: WeakEntity<AppView>,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let edit = match self.props_column_edits.get(&grid_id) {
+            Some(PropsColumnsEdit::Ready(ready)) => Some(ready),
+            _ => None,
+        };
+        let (dirty, saving, status) = edit
+            .map(|ready| (ready.dirty, ready.saving, ready.status.clone()))
+            .unwrap_or((false, false, None));
+        // The 分区 page only enters edit mode where the driver can save the clause.
+        let partitions_editable =
+            page != GridPropsPage::Partitions || self.grid_supports_partition_edit(grid_id, cx);
+        let actions: Vec<(PropsEditSection, String, bool)> = if partitions_editable {
+            match page {
+                GridPropsPage::Columns => vec![
+                    (
+                        PropsEditSection::Columns,
+                        t!("grid.props.add_column").to_string(),
+                        true,
+                    ),
+                    (
+                        PropsEditSection::Columns,
+                        t!("grid.props.delete_column").to_string(),
+                        false,
+                    ),
+                ],
+                GridPropsPage::Constraints => vec![
+                    (
+                        PropsEditSection::UniqueKeys,
+                        t!("grid.props.add_unique_key").to_string(),
+                        true,
+                    ),
+                    (
+                        PropsEditSection::UniqueKeys,
+                        t!("grid.props.delete_unique_key").to_string(),
+                        false,
+                    ),
+                    (
+                        PropsEditSection::Checks,
+                        t!("grid.props.add_check").to_string(),
+                        true,
+                    ),
+                    (
+                        PropsEditSection::Checks,
+                        t!("grid.props.delete_check").to_string(),
+                        false,
+                    ),
+                ],
+                GridPropsPage::ForeignKeys => vec![
+                    (
+                        PropsEditSection::ForeignKeys,
+                        t!("grid.props.add_foreign_key").to_string(),
+                        true,
+                    ),
+                    (
+                        PropsEditSection::ForeignKeys,
+                        t!("grid.props.delete_foreign_key").to_string(),
+                        false,
+                    ),
+                ],
+                GridPropsPage::Indexes => vec![
+                    (
+                        PropsEditSection::Indexes,
+                        t!("grid.props.add_index").to_string(),
+                        true,
+                    ),
+                    (
+                        PropsEditSection::Indexes,
+                        t!("grid.props.delete_index").to_string(),
+                        false,
+                    ),
+                ],
+                GridPropsPage::Triggers => vec![
+                    (
+                        PropsEditSection::Triggers,
+                        t!("grid.props.add_trigger").to_string(),
+                        true,
+                    ),
+                    (
+                        PropsEditSection::Triggers,
+                        t!("grid.props.delete_trigger").to_string(),
+                        false,
+                    ),
+                ],
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        let delete_ready = |row_section: PropsEditSection| {
+            edit.as_ref()
+                .is_some_and(|ready| Self::props_edit_row_count(&ready.working, row_section) > 0)
+        };
+        let count = match (&edit, page) {
+            (Some(ready), GridPropsPage::Columns) => Some(ready.working.columns.len()),
+            (Some(ready), GridPropsPage::Constraints) => {
+                Some(ready.working.unique_keys.len() + ready.working.checks.len())
+            }
+            (Some(ready), GridPropsPage::ForeignKeys) => Some(ready.working.foreign_keys.len()),
+            (Some(ready), GridPropsPage::Indexes) => Some(ready.working.indexes.len()),
+            (Some(ready), GridPropsPage::Triggers) => Some(ready.working.triggers.len()),
+            (
+                None,
+                GridPropsPage::Columns
+                | GridPropsPage::Constraints
+                | GridPropsPage::ForeignKeys
+                | GridPropsPage::Indexes
+                | GridPropsPage::Triggers,
+            ) => Some(Self::props_readonly_row_count(page, properties)),
+            _ => None,
+        };
+        let status = if saving {
+            (t!("grid.props.saving").to_string(), theme.text_muted)
+        } else if let Some((ok, message)) = &status {
+            let color = if *ok { theme.success } else { theme.danger };
+            (message.clone(), color)
+        } else if dirty {
+            (t!("grid.props.unsaved").to_string(), theme.warning)
+        } else {
+            (String::new(), theme.text_muted)
+        };
+
+        let refresh_weak = weak.clone();
+        let save_weak = weak.clone();
+        let preview_weak = weak.clone();
+        let revert_weak = weak.clone();
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(32.0))
+            .w_full()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.editor_bg))
+            // 刷新 reloads the document; a dirty draft asks first (the 撤销 confirm).
+            .child(ui::button(
+                format!("props-refresh-{grid_id}"),
+                t!("grid.refresh").to_string(),
+                ButtonKind::Normal,
+                theme,
+                move |_event, _window, cx| {
+                    let _ = refresh_weak
+                        .update(cx, |app, cx| app.reload_grid_table_properties(grid_id, cx));
+                },
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.0))
+                    .h(px(16.0))
+                    .bg(rgb(theme.border)),
+            );
+        bar = bar.child(ui::button(
+            format!("props-save-{grid_id}"),
+            t!("common.save").to_string(),
+            if dirty && !saving {
+                ButtonKind::Default
+            } else {
+                ButtonKind::Disabled
+            },
+            theme,
+            move |_event, _window, cx| {
+                let _ = save_weak.update(cx, |app, cx| app.save_props_columns(grid_id, cx));
+            },
+        ));
+        bar = bar.child(ui::button(
+            format!("props-preview-{grid_id}"),
+            t!("grid.props.preview_sql").to_string(),
+            if edit.as_ref().is_some_and(|ready| !ready.saving) {
+                ButtonKind::Normal
+            } else {
+                ButtonKind::Disabled
+            },
+            theme,
+            move |_event, window, cx| {
+                let _ = preview_weak.update(cx, |app, cx| {
+                    app.preview_props_columns_sql(grid_id, window, cx)
+                });
+            },
+        ));
+        bar = bar.child(ui::button(
+            format!("props-revert-{grid_id}"),
+            t!("grid.props.revert").to_string(),
+            if edit.is_some() {
+                ButtonKind::Normal
+            } else {
+                ButtonKind::Disabled
+            },
+            theme,
+            move |_event, window, cx| {
+                let _ = revert_weak.update(cx, |app, cx| {
+                    app.cancel_props_columns_edit(grid_id, window, cx)
+                });
+            },
+        ));
+        bar = bar.child(
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(px(16.0))
+                .bg(rgb(theme.border)),
+        );
+        for (row_section, label, is_add) in actions {
+            let action_weak = weak.clone();
+            let action_id = SharedString::from(format!(
+                "props-bar-{grid_id}-{}-{}",
+                props_section_id(row_section),
+                if is_add { "add" } else { "del" }
+            ));
+            // A non-session page's 添加 opens the edit session (the action is replayed once the
+            // schema is in); 删除 needs a session with at least one row in its list.
+            let enabled = is_add || delete_ready(row_section);
+            bar = bar.child(ui::button(
+                action_id,
+                label,
+                if enabled {
+                    ButtonKind::Normal
+                } else {
+                    ButtonKind::Disabled
+                },
+                theme,
+                move |_event, _window, cx| {
+                    let _ = action_weak.update(cx, |app, cx| {
+                        if app.props_column_edits.contains_key(&grid_id) {
+                            if is_add {
+                                app.props_edit_add_row(grid_id, row_section, cx);
+                            } else {
+                                app.props_edit_delete_row(grid_id, row_section, cx);
+                            }
+                        } else if is_add {
+                            app.begin_props_columns_edit(
+                                grid_id,
+                                Some(PropsPendingAction::AddRow(row_section)),
+                                cx,
+                            );
+                        }
+                    });
+                },
+            ));
+        }
+        bar = bar.child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(12.0))
+                .text_color(rgb(status.1))
+                .child(status.0),
+        );
+        if let Some(count) = count {
+            bar = bar.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(if count == 0 {
+                        t!("grid.props.no_items").to_string()
+                    } else {
+                        t!("grid.props.item_count", count = count).to_string()
+                    }),
+            );
+        }
+        bar.into_any_element()
+    }
+
+    /// The read-only page's item count (DBeaver's `12 项` label) for the pages that show one.
+    fn props_readonly_row_count(
+        page: GridPropsPage,
+        properties: &dbear_core::TableProperties,
+    ) -> usize {
+        match page {
+            GridPropsPage::Columns => properties.columns.len(),
+            GridPropsPage::Constraints => properties.constraints.len(),
+            GridPropsPage::ForeignKeys => properties.foreign_keys.len(),
+            GridPropsPage::Indexes => properties.indexes.len(),
+            GridPropsPage::Triggers => properties.triggers.len(),
+            _ => 0,
+        }
+    }
+
+    /// Reload the table's 属性 document from the server (the bar's 刷新): a pending edit
+    /// session is dropped first, like DBeaver's refresh discards the editor draft.
+    pub(super) fn reload_grid_table_properties(
+        &mut self,
+        grid_id: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .props_column_edits
+            .get(&grid_id)
+            .is_some_and(|edit| matches!(edit, PropsColumnsEdit::Ready(ready) if ready.dirty))
+        {
+            self.discard_props_columns_edit(grid_id, cx);
+        }
+        self.grid_table_properties.remove(&grid_id);
+        self.ensure_grid_table_properties(grid_id, cx);
+    }
 }
 
 /// Stable short ids for the clickable cells (unique per grid/row/column).
@@ -1834,6 +2228,19 @@ fn props_field_id(field: PropsCellField) -> &'static str {
             PropsTriggerField::Statement => "trg-statement",
         },
         PropsCellField::PartitionClause => "partition-clause",
+    }
+}
+
+/// Short ids for the bottom bar's row-action buttons.
+fn props_section_id(section: PropsEditSection) -> &'static str {
+    match section {
+        PropsEditSection::Columns => "columns",
+        PropsEditSection::Indexes => "indexes",
+        PropsEditSection::ForeignKeys => "foreign-keys",
+        PropsEditSection::UniqueKeys => "unique-keys",
+        PropsEditSection::Checks => "checks",
+        PropsEditSection::Triggers => "triggers",
+        PropsEditSection::Partitions => "partitions",
     }
 }
 
