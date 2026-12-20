@@ -10,6 +10,21 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [Unreleased]
+
+### Changed
+
+- Properties: the table-properties pane drops its self-invented bottom action bar — DBeaver's
+  object editor has none. Column/index/foreign-key/unique-key/check/trigger actions moved to the
+  grid's right-click menu (Create New Column / Drop column / Revert changes); a right click on a
+  read-only page opens the edit session and replays the action once the schema is in.
+- Properties: saving an edit session now runs through the pane's Ctrl+S and confirms in a
+  "Persist Changes" dialog with the generated SQL (Copy / Cancel / Proceed), matching DBeaver's
+  persist preview. The standalone SQL preview entry is gone; validation and save failures surface
+  as toasts.
+- Tabs: a table tab shows ` *` in its title while its properties edit session has unsaved
+  changes, the same dirty marker DBeaver puts on the editor tab.
+
 ## [0.1.26] - 2026-12-19
 
 ### Changed

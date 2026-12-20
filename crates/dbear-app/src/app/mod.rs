@@ -95,6 +95,11 @@ gpui::actions!(grid, [NextCell, PrevCell, MoveCellUp, MoveCellDown]);
 // `on_key_down` never sees that keystroke.
 gpui::actions!(rowform, [SaveRowForm]);
 
+// The 属性 pane's own save command. DBeaver persists object-structure edits through the editor's
+// Ctrl+S (with the SQL preview confirm), not a per-page button bar, so the pane carries the same
+// keystroke: the confirm dialog opens from the action handler.
+gpui::actions!(propspane, [SaveProps]);
+
 // Backup-list actions. `Root` binds `ctrl-c` to a copy action in the `"Root"` context, which
 // would swallow the keystroke before `on_key_down`; binding our own actions in a deeper context
 // (the backup list) takes precedence, like the grid's Tab binding above. `SelectAllBackups` lets
@@ -309,13 +314,19 @@ pub(super) struct PropsColumnsReady {
     pub(super) selected_extra: usize,
     pub(super) dirty: bool,
     pub(super) saving: bool,
-    pub(super) status: Option<(bool, String)>,
 }
 
 /// Fetch state for a columns-page edit session: the schema is still loading.
 pub(super) enum PropsColumnsEdit {
     Loading,
     Ready(PropsColumnsReady),
+}
+
+/// An edit-session request that arrived before its schema loaded (a right-click 创建/删除 on a
+/// read-only page opens the session): replayed once the session is `Ready`.
+pub(super) enum PropsPendingAction {
+    AddRow(props_edit::PropsEditSection),
+    DeleteRow(props_edit::PropsEditSection, usize),
 }
 
 /// One open cell editor on a 属性 edit page (a bare `TextInput` rendered in place).
@@ -510,6 +521,7 @@ const NAV_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 /// Key context applied to the table designer, so Ctrl+S saves it and Tab walks its cells while the
 /// designer (or one of its cell editors) holds focus.
 const DESIGNER_CONTEXT: &str = "TableDesigner";
+const PROPS_CONTEXT: &str = "PropsPane";
 
 /// Key context applied to a designer cell that owns the in-place editor.
 const DESIGNER_CELL_CONTEXT: &str = "TableDesignerCell";
@@ -1848,6 +1860,14 @@ enum ContextTarget {
         grid_id: u64,
         column: usize,
     },
+    /// A 属性 pane page (创建新列 / 删除列 / 撤销修改, DBeaver's right-click object actions).
+    /// `row` names the clicked row with its list (`None` for the blank page area — a delete
+    /// needs a row, a create does not).
+    PropsPage {
+        grid_id: u64,
+        page: GridPropsPage,
+        row: Option<(props_edit::PropsEditSection, usize)>,
+    },
     /// A node of the bottom resources tree (bookmark / dashboard / folder, by its global id).
     ResourceNode {
         id: u64,
@@ -2940,6 +2960,10 @@ pub struct AppView {
     grid_table_properties: std::collections::HashMap<u64, Loadable<dbear_core::TableProperties>>,
     /// An active 列 edit session per grid (表属性 → 列): absent = the page is read-only.
     props_column_edits: std::collections::HashMap<u64, PropsColumnsEdit>,
+    /// A right-click 创建/删除 that opened its edit session; replayed once the schema is loaded.
+    props_edit_pending: std::collections::HashMap<u64, PropsPendingAction>,
+    /// The 属性 pane's focus, so its Ctrl+S (the DBeaver save) resolves in the pane's context.
+    props_focus: gpui::FocusHandle,
     /// The one open cell editor on a columns page.
     props_cell_edit: Option<PropsCellEdit>,
     /// The blur subscription of the open columns-page cell editor; dropped with the edit.
@@ -4217,6 +4241,8 @@ impl AppView {
             grid_props_pages: std::collections::HashMap::new(),
             grid_table_properties: std::collections::HashMap::new(),
             props_column_edits: std::collections::HashMap::new(),
+            props_edit_pending: std::collections::HashMap::new(),
+            props_focus: cx.focus_handle(),
             props_cell_edit: None,
             props_cell_blur: None,
             grid_props_header: std::collections::HashMap::new(),
@@ -6037,6 +6063,12 @@ impl AppView {
             grid.state.sql.is_some().hash(&mut hasher);
             grid.state.table.hash(&mut hasher);
             grid.state.database.hash(&mut hasher);
+            // The tab title carries the 属性 edit session's dirty `*`.
+            matches!(
+                self.props_column_edits.get(&grid.state.id),
+                Some(PropsColumnsEdit::Ready(ready)) if ready.dirty
+            )
+            .hash(&mut hasher);
         }
         self.designs.len().hash(&mut hasher);
         for design in &self.designs {

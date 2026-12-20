@@ -1,3 +1,4 @@
+use super::props_edit::PropsEditSection;
 use super::ui::spinner::Spinner;
 use super::*;
 use gpui::HitboxBehavior;
@@ -691,13 +692,24 @@ impl AppView {
                         self.render_props_virtual_page(grid_id, properties, cx)
                     }
                 };
-                let mut pane = div()
+                // DBeaver's object editor has no per-page bottom bar: the 创建/删除 actions are
+                // the page's right-click menu, the save is the pane's Ctrl+S with its SQL
+                // preview confirm, so the pane only carries the focus/context pair.
+                let focus = self.props_focus.clone();
+                let blank_focus = focus.clone();
+                let blank_app = cx.weak_entity();
+                div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
                     .overflow_hidden()
+                    .track_focus(&focus)
+                    .key_context(PROPS_CONTEXT)
+                    .on_action(cx.listener(move |this, _: &SaveProps, window, cx| {
+                        this.save_props_columns(grid_id, window, cx);
+                    }))
                     .child(self.props_header_form(grid_id, properties, cx))
                     .child(
                         div()
@@ -708,62 +720,42 @@ impl AppView {
                             .min_h(px(0.0))
                             .overflow_hidden()
                             .child(list)
-                            .child(content),
-                    );
-                // DBeaver keeps the editor toolbar on the 属性 pane's bottom edge, under the
-                // category list as well as the page: the edit-session bar while an edit session
-                // is open, otherwise the 编辑 entry of the pages that have one.
-                let bottom =
-                    match self.props_page_bottom_bar(grid_id, active, weak.clone(), theme, cx) {
-                        Some(bar) => Some(bar),
-                        None if self.props_page_has_edit_entry(grid_id, active, cx) => Some(
-                            self.props_edit_toolbar(grid_id, weak, theme)
-                                .into_any_element(),
-                        ),
-                        None => None,
-                    };
-                if let Some(bar) = bottom {
-                    pane = pane.child(bar);
-                }
-                pane.into_any_element()
+                            .child(
+                                // The page's blank-area right click opens the same 创建 menu a
+                                // row's menu carries, without a delete (a blank has no row).
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .min_h(px(0.0))
+                                    .overflow_hidden()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        move |event: &MouseDownEvent, window, cx| {
+                                            window.focus(&blank_focus, cx);
+                                            let _ = blank_app.update(cx, |app, cx| {
+                                                app.context_menu = Some(ContextMenu {
+                                                    target: ContextTarget::PropsPage {
+                                                        grid_id,
+                                                        page: active,
+                                                        row: None,
+                                                    },
+                                                    position: event.position,
+                                                });
+                                                cx.notify();
+                                            });
+                                            cx.stop_propagation();
+                                        },
+                                    )
+                                    .child(content),
+                            ),
+                    )
+                    .into_any_element()
             }
         };
 
         body
-    }
-
-    /// The shared 编辑 toolbar of a read-only property page: the edit button plus the hint. It
-    /// sits at the pane's bottom edge (DBeaver keeps its editor toolbar there), so the border is
-    /// on its top.
-    fn props_edit_toolbar(&self, grid_id: u64, weak: WeakEntity<AppView>, theme: Theme) -> Div {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .flex_none()
-            .h(px(30.0))
-            .w_full()
-            .border_t_1()
-            .border_color(rgb(theme.border))
-            .child(ui::button(
-                SharedString::from(format!("props-edit-{grid_id}")),
-                t!("grid.props.edit").to_string(),
-                ButtonKind::Normal,
-                theme,
-                move |_event, _window, cx| {
-                    let _ = weak.update(cx, |app, cx| app.begin_props_columns_edit(grid_id, cx));
-                },
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!("grid.props.edit_hint").to_string()),
-            )
     }
 
     /// Whether the table's driver can save a changed `PARTITION BY …` clause: only MySQL/
@@ -784,35 +776,20 @@ impl AppView {
             })
     }
 
-    /// Whether the page offers the 编辑 entry in the pane's bottom bar — exactly the pages the
-    /// shell draws the edit-session bar for; 分区 only where the driver can save the clause.
-    fn props_page_has_edit_entry(
-        &self,
-        grid_id: u64,
-        page: GridPropsPage,
-        cx: &Context<'_, Self>,
-    ) -> bool {
-        matches!(
-            page,
-            GridPropsPage::Columns
-                | GridPropsPage::Constraints
-                | GridPropsPage::ForeignKeys
-                | GridPropsPage::Indexes
-                | GridPropsPage::Triggers
-        ) || (page == GridPropsPage::Partitions && self.grid_supports_partition_edit(grid_id, cx))
-    }
-
     /// The 列 page: DBeaver's column grid (列名/#/数据类型/标识/排序规则/非空/默认值/注释).
     /// The widths here must stay in step with the hand-built cells below (unlike the other
     /// 属性 pages this one does not go through `props_grid`), or every header lands over the
-    /// wrong cell — the header row must not run out before the body does.
+    /// wrong cell — the header row must not run out before the body does. A row's right click
+    /// opens the 创建/删除 menu; 删除 names the clicked row through the pending action.
     fn render_props_columns_page(
         &self,
-        _grid_id: u64,
-        _weak: WeakEntity<AppView>,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
         properties: &dbear_core::TableProperties,
     ) -> AnyElement {
         let theme = self.theme;
+        let focus = self.props_focus.clone();
+        let menu_app = weak;
         let columns = [
             (t!("grid.columns.name").to_string(), 220.0),
             ("#".to_string(), 36.0),
@@ -835,7 +812,9 @@ impl AppView {
             .overflow_x_scroll()
             .text_size(px(12.0));
         page = page.child(Self::props_header_row(theme, &columns));
-        for column in &properties.columns {
+        for (row, column) in properties.columns.iter().enumerate() {
+            let row_focus = focus.clone();
+            let row_menu = menu_app.clone();
             let identity = !column.identity.is_empty() || column.auto_increment;
             page = page.child(
                 div()
@@ -847,6 +826,24 @@ impl AppView {
                     .border_b_1()
                     .border_color(rgb(theme.grid_line))
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        move |event: &MouseDownEvent, window, cx| {
+                            window.focus(&row_focus, cx);
+                            let _ = row_menu.update(cx, |app, cx| {
+                                app.context_menu = Some(ContextMenu {
+                                    target: ContextTarget::PropsPage {
+                                        grid_id,
+                                        page: GridPropsPage::Columns,
+                                        row: Some((PropsEditSection::Columns, row)),
+                                    },
+                                    position: event.position,
+                                });
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        },
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -892,8 +889,6 @@ impl AppView {
                     .child(Self::props_cell(theme, column.comment.clone(), 0.0, true)),
             );
         }
-        // The 编辑 entry lives in the pane's bottom bar, drawn by the shell (see
-        // `props_edit_toolbar`).
         page.into_any_element()
     }
 
@@ -3617,6 +3612,18 @@ impl Render for TabBar {
                     let color = app
                         .connection_index_of(&grid.state.connection)
                         .and_then(|connection| app.connection_color(connection));
+                    // DBeaver marks a dirty editor with `*` in the tab title; the 属性 edit
+                    // session is the table tab's unsaved state.
+                    let dirty_mark = if matches!(
+                        app.props_column_edits.get(&grid.state.id),
+                        Some(PropsColumnsEdit::Ready(ready)) if ready.dirty
+                    ) {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    let title = format!("{title}{dirty_mark}");
+                    let tooltip = format!("{tooltip}{dirty_mark}");
                     Some((
                         index,
                         grid.state.id,

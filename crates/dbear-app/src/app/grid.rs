@@ -90,6 +90,7 @@ impl AppView {
         self.grid_props_pages.retain(|id, _| live.contains(id));
         self.grid_table_properties.retain(|id, _| live.contains(id));
         self.props_column_edits.retain(|id, _| live.contains(id));
+        self.props_edit_pending.retain(|id, _| live.contains(id));
         if let Some(cell_edit) = &self.props_cell_edit
             && !live.contains(&cell_edit.grid_id)
         {

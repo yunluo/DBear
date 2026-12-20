@@ -28,12 +28,12 @@ use super::{
     GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
     ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown,
     ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenTransferConfig,
-    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
+    PAGE_CONTEXT, PROPS_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
     QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
-    RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign, SaveQuery, SaveRowForm,
-    SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllTransfers, SwapLineUp,
-    TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment, TreeCollapse, TreeDown, TreeEnd,
-    TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename,
+    RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign, SaveProps, SaveQuery,
+    SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllTransfers,
+    SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment, TreeCollapse, TreeDown,
+    TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename,
     TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
@@ -448,6 +448,17 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-s"],
         mac_defaults: None,
         bind: bind!(SaveRowForm),
+    },
+    Command {
+        // DBeaver's object-structure save: the 属性 pane's Ctrl+S opens the SQL preview
+        // confirm instead of a per-page save button (the pane has no bottom bar).
+        id: "props.save",
+        label_key: "keymap.props.save",
+        group: CommandGroup::TableGrid,
+        context: PROPS_CONTEXT,
+        defaults: &["secondary-s"],
+        mac_defaults: None,
+        bind: bind!(SaveProps),
     },
     editor_command!(
         "query.toggle_comment",

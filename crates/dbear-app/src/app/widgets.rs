@@ -1,3 +1,4 @@
+use super::props_edit::PropsEditSection;
 use super::query::GenSqlKind;
 use super::*;
 use gpui::{ElementId, Focusable as _};
@@ -2093,6 +2094,175 @@ impl AppView {
                         ));
                 }
             }
+            // The 属性 pane's right-click object actions (DBeaver's editor: 创建/删除 on the
+            // clicked row, 撤销修改 on an open session; the save itself is the pane's Ctrl+S,
+            // so the menu carries no save). A read-only page's menu opens the edit session with
+            // the action replayed once its schema is in.
+            ContextTarget::PropsPage { grid_id, page, row } => {
+                let grid_id = *grid_id;
+                let page = *page;
+                let row = *row;
+                // The 分区 page only enters edit mode where the driver can save the clause.
+                if page == GridPropsPage::Partitions
+                    && !self.grid_supports_partition_edit(grid_id, cx)
+                {
+                    return items;
+                }
+                let open = matches!(
+                    self.props_column_edits.get(&grid_id),
+                    Some(PropsColumnsEdit::Ready(_))
+                );
+                // One create per list (the 约束 page offers both its 唯一键 and 检查 lists);
+                // 分区 is a single clause, so it has no row actions.
+                let (creates, deletes): (Vec<(PropsEditSection, String)>, _) = match page {
+                    GridPropsPage::Columns => (
+                        vec![(
+                            PropsEditSection::Columns,
+                            t!("grid.props.add_column").to_string(),
+                        )],
+                        vec![(
+                            PropsEditSection::Columns,
+                            t!("grid.props.delete_column").to_string(),
+                        )],
+                    ),
+                    GridPropsPage::Constraints => (
+                        vec![
+                            (
+                                PropsEditSection::UniqueKeys,
+                                t!("grid.props.add_unique_key").to_string(),
+                            ),
+                            (
+                                PropsEditSection::Checks,
+                                t!("grid.props.add_check").to_string(),
+                            ),
+                        ],
+                        vec![
+                            (
+                                PropsEditSection::UniqueKeys,
+                                t!("grid.props.delete_unique_key").to_string(),
+                            ),
+                            (
+                                PropsEditSection::Checks,
+                                t!("grid.props.delete_check").to_string(),
+                            ),
+                        ],
+                    ),
+                    GridPropsPage::ForeignKeys => (
+                        vec![(
+                            PropsEditSection::ForeignKeys,
+                            t!("grid.props.add_foreign_key").to_string(),
+                        )],
+                        vec![(
+                            PropsEditSection::ForeignKeys,
+                            t!("grid.props.delete_foreign_key").to_string(),
+                        )],
+                    ),
+                    GridPropsPage::Indexes => (
+                        vec![(
+                            PropsEditSection::Indexes,
+                            t!("grid.props.add_index").to_string(),
+                        )],
+                        vec![(
+                            PropsEditSection::Indexes,
+                            t!("grid.props.delete_index").to_string(),
+                        )],
+                    ),
+                    GridPropsPage::Triggers => (
+                        vec![(
+                            PropsEditSection::Triggers,
+                            t!("grid.props.add_trigger").to_string(),
+                        )],
+                        vec![(
+                            PropsEditSection::Triggers,
+                            t!("grid.props.delete_trigger").to_string(),
+                        )],
+                    ),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                // The read-only pages (依赖关系 / 参考 / 权限 / ...) have no object actions: no
+                // menu rather than an empty one. 分区's menu is the 编辑分区 entry alone.
+                if creates.is_empty() && row.is_none() && page != GridPropsPage::Partitions {
+                    return items;
+                }
+                if page == GridPropsPage::Partitions {
+                    // 编辑分区: open (or reuse) the clause's edit session; no row actions.
+                    items = items.child(self.context_item(
+                        "props-edit-partition",
+                        t!("grid.props.edit_partition").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            if !this.props_column_edits.contains_key(&grid_id) {
+                                this.begin_props_columns_edit(grid_id, None, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                    if open {
+                        items = items.child(PopupMenuItem::separator());
+                    }
+                }
+                for (section, label) in creates {
+                    let id = format!("props-create-{}", props_menu_section_id(section));
+                    items = items.child(self.context_item(
+                        id,
+                        label,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            if this.props_column_edits.contains_key(&grid_id) {
+                                this.props_edit_add_row(grid_id, section, cx);
+                            } else {
+                                this.begin_props_columns_edit(
+                                    grid_id,
+                                    Some(PropsPendingAction::AddRow(section)),
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                // A delete needs a row: it acts on the clicked one (select then drop, the
+                // selection following the click as DBeaver's does).
+                if let Some((section, clicked)) = row {
+                    if let Some((_, label)) = deletes
+                        .iter()
+                        .find(|(delete_section, _)| delete_section == &section)
+                    {
+                        let label = label.clone();
+                        items = items.child(self.context_item(
+                            "props-delete-row",
+                            label,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                if this.props_column_edits.contains_key(&grid_id) {
+                                    this.props_edit_select_row(grid_id, section, clicked, cx);
+                                    this.props_edit_delete_row(grid_id, section, cx);
+                                } else {
+                                    this.begin_props_columns_edit(
+                                        grid_id,
+                                        Some(PropsPendingAction::DeleteRow(section, clicked)),
+                                        cx,
+                                    );
+                                }
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+                if open {
+                    items = items
+                        .child(PopupMenuItem::separator())
+                        .child(self.context_item(
+                            "props-revert",
+                            t!("grid.props.revert").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.cancel_props_columns_edit(grid_id, cx);
+                                cx.notify();
+                            }),
+                        ));
+                }
+            }
             ContextTarget::GridColumnMenu { grid_id, column } => {
                 // DBeaver's column menu (the header funnel): built from a snapshot of the column.
                 items = self.grid_column_menu_items(*grid_id, *column, cx);
@@ -3073,5 +3243,18 @@ impl AppView {
                 let _ = grid.update(cx, |grid, cx| action(grid, window, cx));
             });
         }
+    }
+}
+
+/// Stable short id for one 属性 edit-session list, in the right-click menu's item ids.
+fn props_menu_section_id(section: PropsEditSection) -> &'static str {
+    match section {
+        PropsEditSection::Columns => "columns",
+        PropsEditSection::Indexes => "indexes",
+        PropsEditSection::ForeignKeys => "foreign-keys",
+        PropsEditSection::UniqueKeys => "unique-keys",
+        PropsEditSection::Checks => "checks",
+        PropsEditSection::Triggers => "triggers",
+        PropsEditSection::Partitions => "partitions",
     }
 }
