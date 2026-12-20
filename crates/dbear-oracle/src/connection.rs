@@ -1092,10 +1092,15 @@ impl Connection for OracleConnection {
         self.with_conn(|connection| {
             let cursor = connection
                 .query(
-                    "SELECT t.owner, t.table_name, t.num_rows, c.comments \
+                    "SELECT t.owner, t.table_name, t.num_rows, c.comments, seg.sz \
                      FROM all_tables t \
                      LEFT JOIN all_tab_comments c \
                        ON c.owner = t.owner AND c.table_name = t.table_name \
+                     LEFT JOIN (SELECT owner, segment_name, SUM(bytes) sz FROM all_segments \
+                                WHERE segment_type IN ('TABLE', 'TABLE PARTITION', \
+                                                       'TABLE SUBPARTITION') \
+                                GROUP BY owner, segment_name) seg \
+                       ON seg.owner = t.owner AND seg.segment_name = t.table_name \
                      ORDER BY t.owner, t.table_name",
                     &[],
                 )
@@ -1120,6 +1125,11 @@ impl Connection for OracleConnection {
                     format!("{owner}.{name}"),
                     TableStatus {
                         rows: number_from_row(&row, 2),
+                        // The table's segment bytes (the navigator's size column). Index
+                        // segments live under the index names, so they are not part of this
+                        // number; `all_segments` access needs the SELECT privileges a plain
+                        // schema user has by default for its own objects.
+                        total_size: number_from_row(&row, 4),
                         comment: row.get::<Option<String>>(3).ok().flatten(),
                         ..Default::default()
                     },

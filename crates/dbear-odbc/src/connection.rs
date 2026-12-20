@@ -1310,6 +1310,20 @@ impl Connection for OdbcConnection {
                     .filter(|value| !value.is_empty())
                     .map(str::to_string)
             };
+            let parse = |index: Option<usize>| {
+                index
+                    .and_then(|index| row.get(index))
+                    .and_then(cell_text)
+                    .and_then(|value| value.parse().ok())
+            };
+            let index_length: Option<u64> = parse(index_length_index);
+            let data_length: Option<u64> = parse(data_length_index);
+            // The navigator's size column: data + index (MySQL-shaped sources only; the total
+            // stays empty for engines without SHOW TABLE STATUS).
+            let total_size = match (data_length, index_length) {
+                (None, None) => None,
+                (data, index) => Some(data.unwrap_or(0) + index.unwrap_or(0)),
+            };
             statuses.push((
                 name.to_string(),
                 TableStatus {
@@ -1320,14 +1334,15 @@ impl Connection for OdbcConnection {
                     created: text(created_index),
                     updated: text(updated_index),
                     checked: text(checked_index),
-                    index_length: text(index_length_index).and_then(|value| value.parse().ok()),
-                    data_length: text(data_length_index).and_then(|value| value.parse().ok()),
+                    index_length,
+                    data_length,
                     max_data_length: text(max_data_length_index)
                         .and_then(|value| value.parse().ok()),
                     data_free: text(data_free_index).and_then(|value| value.parse().ok()),
                     collation: text(collation_index),
                     create_options: text(options_index),
                     comment: text(comment_index),
+                    total_size,
                     ..TableStatus::default()
                 },
             ));

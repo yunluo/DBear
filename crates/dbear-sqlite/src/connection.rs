@@ -718,6 +718,9 @@ impl Connection for SqliteConnection {
             engine: Some("SQLite".to_string()),
             rows,
             data_length,
+            // The navigator's size column: the dbstat pages above are SQLite's own per-table
+            // total (index pages live under the index names and are not included).
+            total_size: data_length,
             auto_increment,
             ..Default::default()
         })

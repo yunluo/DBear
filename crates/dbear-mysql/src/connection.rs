@@ -596,7 +596,7 @@ impl MysqlConnection {
                 connection,
                 database,
                 "SELECT table_name, engine, table_rows, auto_increment, update_time, data_length, \
-                        table_comment \
+                        table_comment, data_length + index_length \
                  FROM information_schema.tables \
                  WHERE table_schema = ? AND table_type <> 'VIEW' \
                  ORDER BY table_name",
@@ -626,6 +626,9 @@ impl MysqlConnection {
                     auto_increment: optional_u64(row, 3),
                     updated,
                     data_length: optional_u64(row, 5),
+                    // The navigator's size column: data + index (the catalog query's own
+                    // `data_length` above is the data file only).
+                    total_size: optional_u64(row, 7),
                     comment: row.try_get(6).unwrap_or(None),
                     ..TableStatus::default()
                 },
@@ -661,7 +664,8 @@ impl MysqlConnection {
             else {
                 continue;
             };
-            statuses.push((name, table_status_from(&columns, &values)));
+            let status = table_status_from(&columns, &values);
+            statuses.push((name, status));
         }
         Ok(statuses)
     }
@@ -3495,6 +3499,14 @@ fn table_status_from(columns: &[ColumnInfo], row: &[CellValue]) -> TableStatus {
         collation: value("Collation").and_then(text_value),
         create_options: value("Create_options").and_then(text_value),
         comment: value("Comment").and_then(text_value),
+        // The navigator's size column: data + index from the same SHOW row.
+        total_size: match (
+            value("Data_length").and_then(u64_value),
+            value("Index_length").and_then(u64_value),
+        ) {
+            (None, None) => None,
+            (data, index) => Some(data.unwrap_or(0) + index.unwrap_or(0)),
+        },
         ttl: None,
         preview: None,
     }

@@ -985,6 +985,12 @@ pub struct TableStatus {
     pub collation: Option<String>,
     pub create_options: Option<String>,
     pub comment: Option<String>,
+    /// The object's total on-disk size in the engine's own terms (PostgreSQL's
+    /// `pg_total_relation_size`, MySQL's data+index, SQLite's `dbstat` pages) — the number the
+    /// navigator shows beside a table row. The older `data_length` fields keep each engine's
+    /// catalog semantics and differ in what they include, so the tree reads this one. `None`
+    /// where the engine reports no per-object size.
+    pub total_size: Option<u64>,
     /// A key-value object's remaining lifetime in seconds (`-1` = it never expires). `None` for
     /// engines and objects without a TTL concept.
     pub ttl: Option<i64>,

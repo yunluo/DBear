@@ -98,6 +98,8 @@ async fn round_trips_a_sqlite_database() {
         .data_length
         .expect("dbstat reports the table's pages");
     assert!(data_length > 0, "data length should be reported");
+    // The navigator's size column mirrors the same number.
+    assert_eq!(status.total_size, Some(data_length));
     // `id INTEGER PRIMARY KEY AUTOINCREMENT` with ids 1 and 2 inserted: the next id is 3.
     assert_eq!(status.auto_increment, Some(3));
 

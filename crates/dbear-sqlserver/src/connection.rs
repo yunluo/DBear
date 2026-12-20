@@ -1046,6 +1046,8 @@ impl Connection for SqlServerConnection {
     }
 
     async fn table_statuses(&self, database: &str) -> Result<Vec<(String, TableStatus)>> {
+        // Rows keep the (0, 1) aggregation (heap + clustered, counted once); the total size
+        // aggregates every index_id so secondary indexes are included too.
         let sql = format!(
             "SELECT s.name, o.name, SUM(ps.row_count), SUM(ps.used_page_count) * 8192, \
                     CONVERT(nvarchar(19), o.create_date, 120), \
@@ -1058,7 +1060,27 @@ impl Connection for SqlServerConnection {
              ORDER BY s.name, o.name",
             db = quote_identifier(database)
         );
+        let total_sql = format!(
+            "SELECT s.name, o.name, SUM(ps.used_page_count) * 8192 \
+             FROM {db}.sys.dm_db_partition_stats ps \
+             JOIN {db}.sys.objects o ON o.object_id = ps.object_id \
+             JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id \
+             WHERE o.type = 'U' \
+             GROUP BY s.name, o.name",
+            db = quote_identifier(database)
+        );
         let result = self.run(None, &sql, &[]).await?;
+        let totals: std::collections::HashMap<String, u64> = self
+            .run(None, &total_sql, &[])
+            .await?
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let key = format!("{}.{}", text_cell(row, 0), text_cell(row, 1));
+                let size = u64_cell(row, 2)?;
+                Some((key, size))
+            })
+            .collect();
         Ok(result
             .rows
             .iter()
@@ -1069,6 +1091,11 @@ impl Connection for SqlServerConnection {
                         engine: Some("SQL Server".to_string()),
                         rows: u64_cell(row, 1),
                         data_length: u64_cell(row, 2),
+                        // The navigator's size column: every index included (the catalog
+                        // `data_length` above only covers heap + clustered).
+                        total_size: totals
+                            .get(&format!("{}.{}", text_cell(row, 0), text_cell(row, 1)))
+                            .copied(),
                         created: Some(text_cell(row, 3)).filter(|value| !value.is_empty()),
                         updated: Some(text_cell(row, 4)).filter(|value| !value.is_empty()),
                         ..Default::default()

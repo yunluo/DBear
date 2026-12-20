@@ -1260,6 +1260,13 @@ impl Connection for PostgresConnection {
                             .try_get::<i64, _>(3)
                             .ok()
                             .map(|value| value.max(0) as u64),
+                        // `pg_total_relation_size` already includes the indexes and TOAST, so
+                        // this is the total the navigator shows (the catalog `data_length`
+                        // above intentionally keeps the same total semantics).
+                        total_size: row
+                            .try_get::<i64, _>(3)
+                            .ok()
+                            .map(|value| value.max(0) as u64),
                         index_length: row
                             .try_get::<i64, _>(5)
                             .ok()
