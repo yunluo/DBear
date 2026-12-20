@@ -305,6 +305,8 @@ pub(super) struct PropsColumnsReady {
     pub(super) original: dbear_core::TableSchema,
     pub(super) working: dbear_core::TableSchema,
     pub(super) selected: usize,
+    /// The 约束 page's 检查 grid keeps its own selection slot.
+    pub(super) selected_extra: usize,
     pub(super) dirty: bool,
     pub(super) saving: bool,
     pub(super) status: Option<(bool, String)>,
@@ -316,11 +318,11 @@ pub(super) enum PropsColumnsEdit {
     Ready(PropsColumnsReady),
 }
 
-/// One open cell editor on the columns page (a bare `TextInput` rendered in place).
+/// One open cell editor on a 属性 edit page (a bare `TextInput` rendered in place).
 pub(super) struct PropsCellEdit {
     pub(super) grid_id: u64,
     pub(super) row: usize,
-    pub(super) field: props_edit::PropsColumnField,
+    pub(super) field: props_edit::PropsCellField,
     pub(super) input: Entity<TextInput>,
 }
 

@@ -592,9 +592,46 @@ impl AppView {
                         }
                         None => self.render_props_columns_page(grid_id, weak.clone(), properties),
                     },
-                    GridPropsPage::Constraints => self.render_props_constraints_page(properties),
-                    GridPropsPage::ForeignKeys => self.render_props_foreign_keys_page(properties),
-                    GridPropsPage::Indexes => self.render_props_indexes_page(properties),
+                    GridPropsPage::Constraints => match self.props_column_edits.get(&grid_id) {
+                        Some(PropsColumnsEdit::Loading) => div()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().small())
+                            .into_any_element(),
+                        Some(PropsColumnsEdit::Ready(_)) => {
+                            self.render_props_constraints_edit(grid_id, weak.clone(), theme)
+                        }
+                        None => {
+                            self.render_props_constraints_page(grid_id, weak.clone(), properties)
+                        }
+                    },
+                    GridPropsPage::ForeignKeys => match self.props_column_edits.get(&grid_id) {
+                        Some(PropsColumnsEdit::Loading) => div()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().small())
+                            .into_any_element(),
+                        Some(PropsColumnsEdit::Ready(_)) => {
+                            self.render_props_foreign_keys_edit(grid_id, weak.clone(), theme)
+                        }
+                        None => {
+                            self.render_props_foreign_keys_page(grid_id, weak.clone(), properties)
+                        }
+                    },
+                    GridPropsPage::Indexes => match self.props_column_edits.get(&grid_id) {
+                        Some(PropsColumnsEdit::Loading) => div()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().small())
+                            .into_any_element(),
+                        Some(PropsColumnsEdit::Ready(_)) => {
+                            self.render_props_indexes_edit(grid_id, weak.clone(), theme)
+                        }
+                        None => self.render_props_indexes_page(grid_id, weak.clone(), properties),
+                    },
                     GridPropsPage::Dependencies => self.render_props_dependencies_page(properties),
                     GridPropsPage::References => self.render_props_references_page(properties),
                     GridPropsPage::Partitions => self.render_props_partitions_page(properties),
@@ -636,6 +673,38 @@ impl AppView {
         body
     }
 
+    /// The shared 编辑 toolbar of a read-only property page: the edit button plus the hint.
+    fn props_edit_toolbar(&self, grid_id: u64, weak: WeakEntity<AppView>, theme: Theme) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .flex_none()
+            .h(px(30.0))
+            .w_full()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(ui::button(
+                SharedString::from(format!("props-edit-{grid_id}")),
+                t!("grid.props.edit").to_string(),
+                ButtonKind::Normal,
+                theme,
+                move |_event, _window, cx| {
+                    let _ = weak.update(cx, |app, cx| app.begin_props_columns_edit(grid_id, cx));
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.props.edit_hint").to_string()),
+            )
+    }
+
     /// The 列 page: DBeaver's column grid (列名/#/数据类型/标识/排序规则/非空/默认值/注释).
     /// The widths here must stay in step with the hand-built cells below (unlike the other
     /// 属性 pages this one does not go through `props_grid`), or every header lands over the
@@ -658,34 +727,7 @@ impl AppView {
             (t!("grid.props.col_default").to_string(), 280.0),
             (t!("grid.columns.comment").to_string(), 0.0),
         ];
-        let toolbar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .flex_none()
-            .h(px(30.0))
-            .w_full()
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(ui::button(
-                "props-col-edit",
-                t!("grid.props.edit").to_string(),
-                ButtonKind::Normal,
-                theme,
-                move |_event, _window, cx| {
-                    let _ = weak.update(cx, |app, cx| app.begin_props_columns_edit(grid_id, cx));
-                },
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!("grid.props.edit_hint").to_string()),
-            );
+        let toolbar = self.props_edit_toolbar(grid_id, weak, theme);
         let mut page = div()
             .id("props-columns-body")
             .flex()
@@ -769,6 +811,8 @@ impl AppView {
     /// The 约束 page: primary/unique/check/exclude constraints in DBeaver's columns.
     fn render_props_constraints_page(
         &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
         properties: &dbear_core::TableProperties,
     ) -> AnyElement {
         let theme = self.theme;
@@ -789,23 +833,34 @@ impl AppView {
                 )
             })
             .collect::<Vec<_>>();
-        Self::props_grid(
-            theme,
-            &[
-                (t!("grid.props.col_name").to_string(), 160.0),
-                (t!("grid.props.col_attribute").to_string(), 55.0),
-                (t!("grid.props.col_owner").to_string(), 90.0),
-                (t!("grid.props.col_type").to_string(), 85.0),
-                (t!("grid.props.col_expression").to_string(), 0.0),
-                (t!("grid.columns.comment").to_string(), 100.0),
-            ],
-            rows,
-        )
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full()
+            .child(self.props_edit_toolbar(grid_id, weak, theme))
+            .child(Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_name").to_string(), 160.0),
+                    (t!("grid.props.col_attribute").to_string(), 55.0),
+                    (t!("grid.props.col_owner").to_string(), 90.0),
+                    (t!("grid.props.col_type").to_string(), 85.0),
+                    (t!("grid.props.col_expression").to_string(), 0.0),
+                    (t!("grid.columns.comment").to_string(), 100.0),
+                ],
+                rows,
+            ))
+            .into_any_element()
     }
 
     /// The 外键 page: outgoing foreign keys in DBeaver's columns.
     fn render_props_foreign_keys_page(
         &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
         properties: &dbear_core::TableProperties,
     ) -> AnyElement {
         let theme = self.theme;
@@ -814,7 +869,16 @@ impl AppView {
             .iter()
             .map(Self::props_foreign_key_row)
             .collect::<Vec<_>>();
-        Self::props_foreign_key_grid(theme, rows)
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full()
+            .child(self.props_edit_toolbar(grid_id, weak, theme))
+            .child(Self::props_foreign_key_grid(theme, rows))
+            .into_any_element()
     }
 
     /// The 参考 page: foreign keys that point at this table.
@@ -864,7 +928,12 @@ impl AppView {
     }
 
     /// The 索引 page: every declared index in DBeaver's columns.
-    fn render_props_indexes_page(&self, properties: &dbear_core::TableProperties) -> AnyElement {
+    fn render_props_indexes_page(
+        &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
+        properties: &dbear_core::TableProperties,
+    ) -> AnyElement {
         let theme = self.theme;
         let rows = properties
             .indexes
@@ -916,22 +985,31 @@ impl AppView {
                 )
             })
             .collect::<Vec<_>>();
-        Self::props_grid(
-            theme,
-            &[
-                (t!("grid.props.col_index_name").to_string(), 130.0),
-                (t!("grid.props.col_columns").to_string(), 80.0),
-                (t!("grid.props.col_table").to_string(), 70.0),
-                (t!("grid.props.col_ascending").to_string(), 40.0),
-                (t!("grid.props.col_nullable").to_string(), 50.0),
-                (t!("grid.props.col_unique").to_string(), 40.0),
-                (t!("grid.props.col_operator_class").to_string(), 60.0),
-                (t!("grid.props.col_predicate").to_string(), 80.0),
-                (t!("grid.props.col_relative_size").to_string(), 50.0),
-                (t!("grid.props.col_access_method").to_string(), 50.0),
-            ],
-            rows,
-        )
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full()
+            .child(self.props_edit_toolbar(grid_id, weak, theme))
+            .child(Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_index_name").to_string(), 130.0),
+                    (t!("grid.props.col_columns").to_string(), 80.0),
+                    (t!("grid.props.col_table").to_string(), 70.0),
+                    (t!("grid.props.col_ascending").to_string(), 40.0),
+                    (t!("grid.props.col_nullable").to_string(), 50.0),
+                    (t!("grid.props.col_unique").to_string(), 40.0),
+                    (t!("grid.props.col_operator_class").to_string(), 60.0),
+                    (t!("grid.props.col_predicate").to_string(), 80.0),
+                    (t!("grid.props.col_relative_size").to_string(), 50.0),
+                    (t!("grid.props.col_access_method").to_string(), 50.0),
+                ],
+                rows,
+            ))
+            .into_any_element()
     }
 
     /// The 触发器 page: DBeaver's trigger grid.
