@@ -29,7 +29,8 @@ impl GridView {
         (table - self.gutter_width() - self.frozen_width()).max(0.0)
     }
 
-    /// How far the non-frozen columns can pan; zero when they already fit.
+    /// How far the non-frozen columns can pan; zero when they already fit. The virtual
+    /// (expression) columns pan with the real ones, so their width counts too.
     pub(super) fn grid_scroll_max(&self) -> f32 {
         if self.record_view.is_some() {
             return self.record_scroll_max();
@@ -41,7 +42,12 @@ impl GridView {
             .iter()
             .take(self.state.visible_columns)
             .skip(split)
-            .sum();
+            .sum::<f32>()
+            + self
+                .column_derivatives
+                .as_ref()
+                .map(|cached| cached.virtual_columns_width())
+                .unwrap_or(0.0);
         (total - self.grid_scroll_viewport()).max(0.0)
     }
 

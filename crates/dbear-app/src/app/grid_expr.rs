@@ -101,6 +101,25 @@ impl Expr {
                 None => CellValue::Null,
             },
             Expr::Binary(op, left, right) => {
+                // `&&`/`||` short-circuit when the left side alone decides (SQL AND/OR), so an
+                // expensive right side is never walked needlessly.
+                if *op == "&&" || *op == "||" {
+                    let left_truth = truthy(&left.eval(lookup));
+                    if *op == "&&" && left_truth == Some(false) {
+                        return CellValue::Bool(false);
+                    }
+                    if *op == "||" && left_truth == Some(true) {
+                        return CellValue::Bool(true);
+                    }
+                    let right_truth = truthy(&right.eval(lookup));
+                    return match (*op, left_truth, right_truth) {
+                        ("&&", Some(false), _) | ("&&", _, Some(false)) => CellValue::Bool(false),
+                        ("&&", Some(true), Some(true)) => CellValue::Bool(true),
+                        ("||", Some(true), _) | ("||", _, Some(true)) => CellValue::Bool(true),
+                        ("||", Some(false), Some(false)) => CellValue::Bool(false),
+                        _ => CellValue::Null,
+                    };
+                }
                 let (lhs, rhs) = (left.eval(lookup), right.eval(lookup));
                 binary(*op, lhs, rhs)
             }
@@ -130,27 +149,19 @@ fn truthy(value: &CellValue) -> Option<bool> {
         CellValue::Bool(value) => Some(*value),
         CellValue::Int(value) => Some(*value != 0),
         CellValue::Uint(value) => Some(*value != 0),
-        CellValue::Float(value) => Some(*value != 0.0),
+        CellValue::Float(value) => Some(!value.is_nan() && *value != 0.0),
         _ => Some(false),
     }
 }
 
 fn binary(op: &'static str, lhs: CellValue, rhs: CellValue) -> CellValue {
     match op {
-        "&&" => match (truthy(&lhs), truthy(&rhs)) {
-            // SQL three-valued logic: false dominates, then unknown.
-            (Some(false), _) | (_, Some(false)) => CellValue::Bool(false),
-            (Some(true), Some(true)) => CellValue::Bool(true),
-            _ => CellValue::Null,
-        },
-        "||" => match (truthy(&lhs), truthy(&rhs)) {
-            (Some(true), _) | (_, Some(true)) => CellValue::Bool(true),
-            (Some(false), Some(false)) => CellValue::Bool(false),
-            _ => CellValue::Null,
-        },
         "+" => {
             // Adding text on either side concatenates (the numeric view of the other side is its
-            // display form), otherwise it is arithmetic.
+            // display form), otherwise it is arithmetic. NULL propagates on both paths.
+            if matches!(lhs, CellValue::Null) || matches!(rhs, CellValue::Null) {
+                return CellValue::Null;
+            }
             let text = matches!(&lhs, CellValue::Text(_)) || matches!(&rhs, CellValue::Text(_));
             if text {
                 return CellValue::Text(format!("{}{}", lhs.as_display(), rhs.as_display()));
@@ -186,6 +197,8 @@ fn binary(op: &'static str, lhs: CellValue, rhs: CellValue) -> CellValue {
                 a.cmp(b)
             } else {
                 match (numeric(&lhs), numeric(&rhs)) {
+                    // NaN has no ordering (num-float-compare): every comparison of it is unknown.
+                    (Some(a), Some(b)) if a.is_nan() || b.is_nan() => return CellValue::Null,
                     (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal),
                     _ => return CellValue::Null,
                 }
@@ -354,21 +367,25 @@ fn call(
                         if matches!(value, CellValue::Null) {
                             continue;
                         }
+                        // Texts compare as texts; a mixed (text vs non-numeric) pair is not
+                        // comparable and is skipped, so the result never depends on order.
                         let keep = match &best {
                             None => true,
-                            Some(current) => {
-                                let (a, b) = (numeric(current), numeric(value));
-                                match (a, b) {
-                                    (Some(a), Some(b)) => {
-                                        if name == "MIN" {
-                                            b < a
-                                        } else {
-                                            b > a
-                                        }
+                            Some(current) => match (current, value) {
+                                (CellValue::Text(a), CellValue::Text(b)) => {
+                                    if name == "MIN" {
+                                        b < a
+                                    } else {
+                                        b > a
+                                    }
+                                }
+                                _ => match (numeric(current), numeric(value)) {
+                                    (Some(a), Some(b)) if !a.is_nan() && !b.is_nan() => {
+                                        if name == "MIN" { b < a } else { b > a }
                                     }
                                     _ => false,
-                                }
-                            }
+                                },
+                            },
                         };
                         if keep {
                             best = Some(value.clone());
@@ -421,7 +438,24 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
                 }
                 tokens.push(Token::Str(value));
             }
-            '0'..='9' | '.' if chars.peek().is_some_and(|ch| ch.is_ascii_digit()) => {
+            '0'..='9' => {
+                let mut number = String::new();
+                while let Some(&ch) = chars.peek() {
+                    if ch.is_ascii_digit() || ch == '.' {
+                        number.push(ch);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                let value = number
+                    .parse::<f64>()
+                    .map_err(|_| format!("bad number `{number}`"))?;
+                tokens.push(Token::Num(value));
+            }
+            // `.5`-style literals: a leading dot starts a number only when a digit follows
+            // (otherwise the dot belongs to a bare identifier).
+            '.' if chars.clone().nth(1).is_some_and(|ch| ch.is_ascii_digit()) => {
                 let mut number = String::new();
                 while let Some(&ch) = chars.peek() {
                     if ch.is_ascii_digit() || ch == '.' {
@@ -581,10 +615,12 @@ impl Parser {
                 self.pos += 1;
                 Ok(Expr::Not(Box::new(self.parse_unary()?)))
             }
-            // `NOT` is a keyword prefix, not a column reference.
+            // `NOT` is a keyword prefix whose operand is a whole comparison (SQL precedence:
+            // `NOT` binds weaker than comparisons, stronger than `&&`), so `NOT score == 60`
+            // parses as `NOT (score == 60)` and `NOT a && b` as `(NOT a) && b`.
             Some(Token::Ident(name)) if name.eq_ignore_ascii_case("not") => {
                 self.pos += 1;
-                Ok(Expr::Not(Box::new(self.parse_unary()?)))
+                Ok(Expr::Not(Box::new(self.parse_expr(5)?)))
             }
             _ => self.parse_atom(),
         }
@@ -817,5 +853,45 @@ mod tests {
             eval_text("text * 2", &[("text", CellValue::Text("21".to_string()))]),
             "42"
         );
+        // Concatenation propagates NULL instead of spelling it out.
+        assert_eq!(
+            eval_text("name + ' x'", &[("name", CellValue::Null)]),
+            "NULL"
+        );
+        assert_eq!(eval_text("'a' + missing", &[]), "NULL");
+    }
+
+    #[test]
+    fn leading_dot_numbers_and_not_precedence() {
+        let price = CellValue::Float(9.5);
+        // `.5` is a number, not a column reference.
+        assert_eq!(eval_text("price * .5", &[("price", price.clone())]), "4.75");
+        assert_eq!(eval_text(".5 + .25", &[]), "0.75");
+        // `NOT` owns the whole comparison on its right.
+        let score = CellValue::Int(72);
+        assert_eq!(
+            eval_text("NOT score == 60", &[("score", score.clone())]),
+            "true"
+        );
+        assert_eq!(
+            eval_text("NOT score == 72", &[("score", score.clone())]),
+            "false"
+        );
+        // ...but sits above `&&`, so its operand stays the comparison.
+        assert_eq!(
+            eval_text("NOT score == 60 && true", &[("score", score)]),
+            "true"
+        );
+    }
+
+    #[test]
+    fn min_max_compare_texts_and_skip_mixed_pairs() {
+        assert_eq!(eval_text("MAX('a', 'b')", &[]), "b");
+        assert_eq!(eval_text("MIN('b', 'a')", &[]), "a");
+        // A text/number pair is not comparable; neither side wins, in either order.
+        assert_eq!(eval_text("MIN('a', 3)", &[]), "a");
+        assert_eq!(eval_text("MIN(3, 'a')", &[]), "3");
+        // NULLs are skipped like everywhere else.
+        assert_eq!(eval_text("MIN(missing, 5)", &[]), "5");
     }
 }

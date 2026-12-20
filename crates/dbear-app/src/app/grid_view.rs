@@ -31,6 +31,14 @@ pub(super) struct ColumnDerivatives {
     virtual_structure: GridVirtualStructure,
 }
 
+impl ColumnDerivatives {
+    /// The total width of the trailing virtual (expression) columns, each at its fixed default
+    /// width. Part of the pan range, or the virtual columns could never be scrolled into view.
+    pub(super) fn virtual_columns_width(&self) -> f32 {
+        self.vcolumns.len() as f32 * GRID_COLUMN_WIDTH
+    }
+}
+
 impl GridView {
     /// The key-value detail header above the grid: type badge, key name, type, TTL and memory.
     /// Shown only for a Redis key (a SQL table grid has no `key_status`).
@@ -307,40 +315,12 @@ impl Render for GridView {
         // `visible_columns` entries are drawn. The table's virtual (expression) columns follow
         // them at a default width each.
         let visible_count = self.state.visible_columns.min(self.state.columns.len());
-        let (vcolumns, exprs) = self
-            .column_derivatives
-            .as_ref()
-            .map(|cached| (Arc::clone(&cached.vcolumns), Arc::clone(&cached.exprs)))
-            .unwrap_or_default();
-        let vcol_count = vcolumns.len();
-        // Only the visible slice is materialized: the whole widths vector used to be cloned every
-        // frame and then sliced again (每帧全列宽克隆).
-        let widths: Arc<Vec<f32>> = Arc::new({
-            let mut widths = if self.state.column_widths.len() == self.state.columns.len() {
-                self.state
-                    .column_widths
-                    .iter()
-                    .take(visible_count)
-                    .copied()
-                    .collect::<Vec<f32>>()
-            } else {
-                vec![GRID_COLUMN_WIDTH; visible_count]
-            };
-            widths.resize(visible_count + vcol_count, GRID_COLUMN_WIDTH);
-            widths
-        });
-        let gutter_width = self.gutter_width();
-        let content_width: f32 = (gutter_width + widths.iter().sum::<f32>()).max(1.0);
-        // With a frozen field the trailing columns live in their own clipped, horizontally panned
-        // group (the tracked `hscroll` would move the frozen block along with them). Without one
-        // the whole table keeps the original single content strip.
-        let frozen_split = self.frozen_split();
-        let column_scroll = self.grid_column_scroll();
-        let color_rules = self.prepared_color_rules(cx, &self.state.columns);
         // Display column -> the first foreign key that uses it, so FK cells can show the
         // reference-navigation arrow (DBeaver's value hint). Includes virtual foreign keys.
         // Cached on the view and rebuilt only when the columns, the loaded foreign keys or the
-        // virtual structure change; the names/aligns below share this cache.
+        // virtual structure change; the names/aligns and the virtual columns below share this
+        // cache — everything reads *after* the rebuild so a rebuild frame never renders stale
+        // derivatives.
         let real_fks: &[dbear_core::ForeignKeyDef] = match &self.foreign_keys {
             Some(Loadable::Loaded(fks)) => fks,
             _ => &[],
@@ -426,6 +406,36 @@ impl Render for GridView {
                 virtual_structure: self.virtual_structure.clone(),
             });
         }
+        let (vcolumns, exprs) = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| (Arc::clone(&cached.vcolumns), Arc::clone(&cached.exprs)))
+            .unwrap_or_default();
+        let vcol_count = vcolumns.len();
+        // Only the visible slice is materialized: the whole widths vector used to be cloned every
+        // frame and then sliced again (每帧全列宽克隆).
+        let widths: Arc<Vec<f32>> = Arc::new({
+            let mut widths = if self.state.column_widths.len() == self.state.columns.len() {
+                self.state
+                    .column_widths
+                    .iter()
+                    .take(visible_count)
+                    .copied()
+                    .collect::<Vec<f32>>()
+            } else {
+                vec![GRID_COLUMN_WIDTH; visible_count]
+            };
+            widths.resize(visible_count + vcol_count, GRID_COLUMN_WIDTH);
+            widths
+        });
+        let gutter_width = self.gutter_width();
+        let content_width: f32 = (gutter_width + widths.iter().sum::<f32>()).max(1.0);
+        // With a frozen field the trailing columns live in their own clipped, horizontally panned
+        // group (the tracked `hscroll` would move the frozen block along with them). Without one
+        // the whole table keeps the original single content strip.
+        let frozen_split = self.frozen_split();
+        let column_scroll = self.grid_column_scroll();
+        let color_rules = self.prepared_color_rules(cx, &self.state.columns);
         let fk_column_indices = self
             .column_derivatives
             .as_ref()
@@ -903,7 +913,9 @@ impl Render for GridView {
                             row_index >= start_row
                                 && row_index <= end_row
                                 && start_col == 0
-                                && end_col + 1 == column_count
+                                // Full-row selections span the real columns only (selections never
+                                // reach the virtual ones), so compare against `visible_count`.
+                                && end_col + 1 == visible_count
                         });
                         let current_row = selection
                             .as_ref()
@@ -916,8 +928,9 @@ impl Render for GridView {
                         for index in 0..column_count {
                             if index >= visible_count {
                                 // A virtual (expression) column: evaluated over this row's live
-                                // values — staged and edited cells participate, so the computed
-                                // column follows what the user is typing. NULL renders empty.
+                                // values — staged, previewed and edited cells participate, so the
+                                // computed column follows what the user is typing. NULL renders
+                                // empty.
                                 let value = exprs
                                     .get(index - visible_count)
                                     .and_then(|expr| {
@@ -939,6 +952,11 @@ impl Render for GridView {
                                                         }
                                                         None => CellValue::Null,
                                                     });
+                                                }
+                                                if let Some((cells, value)) = preview.as_ref()
+                                                    && cells.contains(&(row_index, position))
+                                                {
+                                                    return Some(CellValue::Text(value.clone()));
                                                 }
                                                 if let Some(edited) = data_row
                                                     .and_then(|data| edits.get(&(data, position)))
@@ -968,10 +986,15 @@ impl Render for GridView {
                                     })
                                     .unwrap_or(CellValue::Null);
                                 let is_null = matches!(value, CellValue::Null);
-                                display_texts.push(if is_null {
+                                let rendered = if is_null {
                                     String::new()
                                 } else {
                                     value.as_display()
+                                };
+                                display_texts.push(if rendered.contains(['\r', '\n', '\t']) {
+                                    single_line(&rendered)
+                                } else {
+                                    rendered
                                 });
                                 null_flags.push(is_null);
                                 continue;

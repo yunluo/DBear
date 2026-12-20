@@ -2127,6 +2127,35 @@ mod tests {
         list.iter().map(|name| name.to_string()).collect()
     }
 
+    fn vcolumn(name: &str, expression: &str) -> VirtualColumn {
+        VirtualColumn {
+            name: name.to_string(),
+            expression: expression.to_string(),
+        }
+    }
+
+    #[test]
+    fn virtual_column_validation_rejects_bad_definitions() {
+        // Names are trimmed, deduplicated case-insensitively and must be non-empty; expressions
+        // must be non-empty and parse.
+        assert!(validate_virtual_columns(&[]).is_ok());
+        let trimmed = validate_virtual_columns(&[vcolumn(" total ", " price * 2 ")]).expect("ok");
+        assert_eq!(trimmed[0].name, "total");
+        assert_eq!(trimmed[0].expression, "price * 2");
+
+        assert!(validate_virtual_columns(&[vcolumn("  ", "1")]).is_err());
+        assert!(validate_virtual_columns(&[vcolumn("a", "")]).is_err());
+        assert!(validate_virtual_columns(&[vcolumn("a", "1 +")]).is_err());
+        assert!(
+            validate_virtual_columns(&[vcolumn("a", "1"), vcolumn("A", "2")]).is_err(),
+            "duplicate names are rejected case-insensitively"
+        );
+        assert!(
+            validate_virtual_columns(&[vcolumn("a", "1"), vcolumn("b", "2")]).is_ok(),
+            "distinct names pass"
+        );
+    }
+
     #[test]
     fn virtual_structure_key_needs_a_real_table() {
         assert_eq!(
