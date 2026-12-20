@@ -14,12 +14,15 @@ Russian ones.
 
 ### Changed
 
+- Properties: switching to the 属性 page opens the edit session directly — edit any cell in
+  place and hit the bottom bar's 保存. Saving re-bases a fresh session so the grid stays
+  editable; 撤销 restores the draft in place (asking first when there are unsaved changes);
+  刷新 reloads the document and the session. Drivers without schema support stay read-only.
 - Properties: the table-properties pane carries DBeaver's persistent bottom toolbar —
   刷新 / 保存 / SQL 预览 / 撤销, then the page's row actions (创建新列 / 删除列 / …) and the
   item count on the right, on every page. Saving is greyed out with no pending changes (like
   DBeaver), works from anywhere (the pane's Ctrl+S does the same), and writes straight to the
-  server; 撤销 asks before discarding a dirty draft; a right click on the grid offers the same
-  create/delete actions, and a non-session page's create opens the edit session automatically.
+  server; a right click on the grid offers the same create/delete actions.
 - Tabs: a table tab shows ` *` in its title while its properties edit session has unsaved
   changes, the same dirty marker DBeaver puts on the editor tab.
 - Properties: read-only pages (依赖关系 / 参考 / 权限 / …) no longer pop an empty context menu.

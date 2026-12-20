@@ -2459,6 +2459,10 @@ impl AppView {
         self.grid_sub_tabs.insert(grid_id, tab);
         if tab == GridSubTab::Properties {
             self.ensure_grid_table_properties(grid_id, cx);
+            // The 属性 grid is directly editable (edit a cell, hit 底部 保存), so switching to
+            // the page opens the edit session on its own; `begin` keeps its own guards (query
+            // grids and Redis stay read-only).
+            self.begin_props_columns_edit(grid_id, None, cx);
         }
         cx.notify();
     }

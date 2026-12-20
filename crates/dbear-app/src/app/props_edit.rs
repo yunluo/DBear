@@ -483,6 +483,7 @@ impl AppView {
                 state.table.clone(),
             )
         };
+        let user_initiated = pending.is_some();
         if let Some(pending) = pending {
             self.props_edit_pending.insert(grid_id, pending);
         }
@@ -522,7 +523,12 @@ impl AppView {
                     Err(error) => {
                         this.props_column_edits.remove(&grid_id);
                         this.props_edit_pending.remove(&grid_id);
-                        this.toast(ToastKind::Info, error.to_string(), cx);
+                        // The 属性 page opens its session on its own (sub-tab switch, post-save
+                        // re-base): a driver without schema support (ODBC/Access) stays
+                        // read-only silently. Only a user action (创建/删除) reports the failure.
+                        if user_initiated {
+                            this.toast(ToastKind::Info, error.to_string(), cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -546,8 +552,10 @@ impl AppView {
         }
     }
 
-    /// 撤销 (DBeaver's revert): drop the edit session and its draft. With unsaved changes this
-    /// asks first, exactly like DBeaver's `confirm.entity_reject` dialog.
+    /// 撤销 (DBeaver's revert): restore the working copy from the server schema the session
+    /// was opened against. With unsaved changes this asks first, exactly like DBeaver's
+    /// `confirm.entity_reject` dialog. The session stays open, so the grid remains directly
+    /// editable afterwards.
     pub(super) fn cancel_props_columns_edit(
         &mut self,
         grid_id: u64,
@@ -559,7 +567,6 @@ impl AppView {
             Some(PropsColumnsEdit::Ready(ready)) if ready.dirty
         );
         if !dirty {
-            self.discard_props_columns_edit(grid_id, cx);
             return;
         }
         let app = cx.entity();
@@ -604,7 +611,7 @@ impl AppView {
                             move |_event, window, cx| {
                                 window.close_dialog(cx);
                                 let _ = discard_app.update(cx, |app, cx| {
-                                    app.discard_props_columns_edit(grid_id, cx)
+                                    app.revert_props_columns_edit(grid_id, cx)
                                 });
                             },
                         )),
@@ -617,9 +624,14 @@ impl AppView {
         });
     }
 
-    /// The unconditional half of 撤销: drop the session, its draft and any open cell editor.
-    fn discard_props_columns_edit(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
-        self.props_column_edits.remove(&grid_id);
+    /// The unconditional half of 撤销: restore the working copy from `original` and drop any
+    /// open cell editor; the session stays open.
+    fn revert_props_columns_edit(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+        if let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) {
+            ready.working = ready.original.clone();
+            ready.dirty = false;
+            ready.status = None;
+        }
         self.props_edit_pending.remove(&grid_id);
         if self
             .props_cell_edit
@@ -1086,6 +1098,9 @@ impl AppView {
                         this.refresh_table_grids(&connection, &database, &table, cx);
                         this.redraw_tree(cx);
                         this.toast(ToastKind::Success, t!("design.saved").to_string(), cx);
+                        // The grid stays directly editable: re-base a fresh session on the
+                        // server's schema.
+                        this.begin_props_columns_edit(grid_id, None, cx);
                     }
                     Err(error) => {
                         if let Some(PropsColumnsEdit::Ready(ready)) =
@@ -2172,22 +2187,25 @@ impl AppView {
         }
     }
 
-    /// Reload the table's 属性 document from the server (the bar's 刷新): a pending edit
-    /// session is dropped first, like DBeaver's refresh discards the editor draft.
+    /// Reload the table's 属性 document from the server (the bar's 刷新): the draft is
+    /// dropped and the edit session re-bases on a fresh schema, like DBeaver's refresh.
     pub(super) fn reload_grid_table_properties(
         &mut self,
         grid_id: u64,
         cx: &mut Context<'_, Self>,
     ) {
+        self.props_column_edits.remove(&grid_id);
+        self.props_edit_pending.remove(&grid_id);
         if self
-            .props_column_edits
-            .get(&grid_id)
-            .is_some_and(|edit| matches!(edit, PropsColumnsEdit::Ready(ready) if ready.dirty))
+            .props_cell_edit
+            .as_ref()
+            .is_some_and(|edit| edit.grid_id == grid_id)
         {
-            self.discard_props_columns_edit(grid_id, cx);
+            self.close_props_cell_edit();
         }
         self.grid_table_properties.remove(&grid_id);
         self.ensure_grid_table_properties(grid_id, cx);
+        self.begin_props_columns_edit(grid_id, None, cx);
     }
 }
 
