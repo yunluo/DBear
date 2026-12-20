@@ -521,7 +521,6 @@ const NAV_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 /// Key context applied to the table designer, so Ctrl+S saves it and Tab walks its cells while the
 /// designer (or one of its cell editors) holds focus.
 const DESIGNER_CONTEXT: &str = "TableDesigner";
-const PROPS_CONTEXT: &str = "PropsPane";
 
 /// Key context applied to a designer cell that owns the in-place editor.
 const DESIGNER_CELL_CONTEXT: &str = "TableDesignerCell";
@@ -2962,8 +2961,6 @@ pub struct AppView {
     props_column_edits: std::collections::HashMap<u64, PropsColumnsEdit>,
     /// A right-click 创建/删除 that opened its edit session; replayed once the schema is loaded.
     props_edit_pending: std::collections::HashMap<u64, PropsPendingAction>,
-    /// The 属性 pane's focus, so its Ctrl+S (the DBeaver save) resolves in the pane's context.
-    props_focus: gpui::FocusHandle,
     /// The one open cell editor on a columns page.
     props_cell_edit: Option<PropsCellEdit>,
     /// The blur subscription of the open columns-page cell editor; dropped with the edit.
@@ -4242,7 +4239,6 @@ impl AppView {
             grid_table_properties: std::collections::HashMap::new(),
             props_column_edits: std::collections::HashMap::new(),
             props_edit_pending: std::collections::HashMap::new(),
-            props_focus: cx.focus_handle(),
             props_cell_edit: None,
             props_cell_blur: None,
             grid_props_header: std::collections::HashMap::new(),

@@ -1137,7 +1137,7 @@ impl AppView {
     /// One editable text cell of an edit grid: the click target (a single click selects the
     /// row, a double click opens the in-place editor) with the value or the live editor inside.
     /// A right click selects the row and opens the page's 创建/删除 menu (DBeaver's object
-    /// actions) with the pane focused, so Ctrl+S saves the session right after.
+    /// actions); the save itself is the page's Ctrl+S, independent of this cell's focus.
     #[allow(clippy::too_many_arguments)]
     fn props_edit_text_cell(
         grid_id: u64,
@@ -1148,12 +1148,10 @@ impl AppView {
         value: String,
         editing_input: Option<Entity<TextInput>>,
         weak: WeakEntity<AppView>,
-        focus: &gpui::FocusHandle,
         theme: Theme,
     ) -> AnyElement {
         let cell_weak = weak.clone();
         let menu_weak = weak.clone();
-        let cell_focus = focus.clone();
         let cell_id = SharedString::from(format!(
             "props-cell-{grid_id}-{row}-{}",
             props_field_id(field)
@@ -1182,8 +1180,7 @@ impl AppView {
             })
             .on_mouse_down(
                 MouseButton::Right,
-                move |event: &MouseDownEvent, window, cx| {
-                    window.focus(&cell_focus, cx);
+                move |event: &MouseDownEvent, _window, cx| {
                     let _ = menu_weak.update(cx, |app, cx| {
                         app.props_edit_select_row(grid_id, props_cell_section(field), row, cx);
                         app.context_menu = Some(ContextMenu {
@@ -1271,7 +1268,6 @@ impl AppView {
         weak: WeakEntity<AppView>,
         theme: Theme,
     ) -> AnyElement {
-        let focus = self.props_focus.clone();
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
@@ -1325,7 +1321,6 @@ impl AppView {
                     props_field_value(column, field),
                     editing_input,
                     weak.clone(),
-                    &focus,
                     theme,
                 ));
             }
@@ -1377,7 +1372,6 @@ impl AppView {
         weak: WeakEntity<AppView>,
         theme: Theme,
     ) -> AnyElement {
-        let focus = self.props_focus.clone();
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
@@ -1430,7 +1424,6 @@ impl AppView {
                     index_field_value(index, field),
                     editing_input,
                     weak.clone(),
-                    &focus,
                     theme,
                 );
                 line = line.child(cell);
@@ -1470,7 +1463,6 @@ impl AppView {
         weak: WeakEntity<AppView>,
         theme: Theme,
     ) -> AnyElement {
-        let focus = self.props_focus.clone();
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
@@ -1526,7 +1518,6 @@ impl AppView {
                     foreign_key_field_value(foreign_key, field),
                     editing_input,
                     weak.clone(),
-                    &focus,
                     theme,
                 );
                 line = line.child(cell);
@@ -1545,7 +1536,6 @@ impl AppView {
         weak: WeakEntity<AppView>,
         theme: Theme,
     ) -> AnyElement {
-        let focus = self.props_focus.clone();
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
@@ -1595,7 +1585,6 @@ impl AppView {
                 key.name.clone(),
                 name_editing,
                 weak.clone(),
-                &focus,
                 theme,
             ));
             let columns_editing = self
@@ -1616,7 +1605,6 @@ impl AppView {
                 key.columns.join(", "),
                 columns_editing,
                 weak.clone(),
-                &focus,
                 theme,
             ));
             grid = grid.child(line);
@@ -1663,7 +1651,6 @@ impl AppView {
                     value,
                     editing_input,
                     weak.clone(),
-                    &focus,
                     theme,
                 ));
             }
@@ -1682,7 +1669,6 @@ impl AppView {
         weak: WeakEntity<AppView>,
         theme: Theme,
     ) -> AnyElement {
-        let focus = self.props_focus.clone();
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
@@ -1734,7 +1720,6 @@ impl AppView {
                     trigger_field_value(trigger, field),
                     editing_input,
                     weak.clone(),
-                    &focus,
                     theme,
                 );
                 line = line.child(cell);
@@ -1754,7 +1739,6 @@ impl AppView {
         weak: WeakEntity<AppView>,
         theme: Theme,
     ) -> AnyElement {
-        let focus = self.props_focus.clone();
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
@@ -1805,7 +1789,6 @@ impl AppView {
             ready.working.partitioning.clone(),
             editing_input,
             weak.clone(),
-            &focus,
             theme,
         ));
         grid = grid.child(line);

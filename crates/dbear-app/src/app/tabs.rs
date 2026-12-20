@@ -290,6 +290,18 @@ impl AppView {
             .h_full()
             .overflow_hidden()
             .key_context(PAGE_CONTEXT)
+            // DBeaver's save lives at the editor level: Ctrl+S anywhere inside the page saves
+            // the active table's 属性 edit session through its SQL preview confirm. The query,
+            // designer and row-form contexts bind their own Ctrl+S deeper, shadowing this one.
+            .on_action(cx.listener(move |this, _: &SaveProps, window, cx| {
+                let active = this.active_grid;
+                if let Some(grid) = active
+                    .and_then(|index| this.grids.get(index))
+                    .map(|grid| grid.read(cx).state.id)
+                {
+                    this.save_props_columns(grid, window, cx);
+                }
+            }))
             .bg(rgb(theme.editor_bg))
             .text_size(px(main_font_size));
         if let Some(font) = main_font {
@@ -693,10 +705,9 @@ impl AppView {
                     }
                 };
                 // DBeaver's object editor has no per-page bottom bar: the 创建/删除 actions are
-                // the page's right-click menu, the save is the pane's Ctrl+S with its SQL
-                // preview confirm, so the pane only carries the focus/context pair.
-                let focus = self.props_focus.clone();
-                let blank_focus = focus.clone();
+                // the page's right-click menu, and the save is the page's Ctrl+S (the
+                // `props.save` binding at the PAGE_CONTEXT container) with its SQL preview
+                // confirm.
                 let blank_app = cx.weak_entity();
                 div()
                     .flex()
@@ -705,11 +716,6 @@ impl AppView {
                     .min_w(px(0.0))
                     .min_h(px(0.0))
                     .overflow_hidden()
-                    .track_focus(&focus)
-                    .key_context(PROPS_CONTEXT)
-                    .on_action(cx.listener(move |this, _: &SaveProps, window, cx| {
-                        this.save_props_columns(grid_id, window, cx);
-                    }))
                     .child(self.props_header_form(grid_id, properties, cx))
                     .child(
                         div()
@@ -732,8 +738,7 @@ impl AppView {
                                     .overflow_hidden()
                                     .on_mouse_down(
                                         MouseButton::Right,
-                                        move |event: &MouseDownEvent, window, cx| {
-                                            window.focus(&blank_focus, cx);
+                                        move |event: &MouseDownEvent, _window, cx| {
                                             let _ = blank_app.update(cx, |app, cx| {
                                                 app.context_menu = Some(ContextMenu {
                                                     target: ContextTarget::PropsPage {
@@ -788,7 +793,6 @@ impl AppView {
         properties: &dbear_core::TableProperties,
     ) -> AnyElement {
         let theme = self.theme;
-        let focus = self.props_focus.clone();
         let menu_app = weak;
         let columns = [
             (t!("grid.columns.name").to_string(), 220.0),
@@ -813,7 +817,6 @@ impl AppView {
             .text_size(px(12.0));
         page = page.child(Self::props_header_row(theme, &columns));
         for (row, column) in properties.columns.iter().enumerate() {
-            let row_focus = focus.clone();
             let row_menu = menu_app.clone();
             let identity = !column.identity.is_empty() || column.auto_increment;
             page = page.child(
@@ -828,8 +831,7 @@ impl AppView {
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        move |event: &MouseDownEvent, window, cx| {
-                            window.focus(&row_focus, cx);
+                        move |event: &MouseDownEvent, _window, cx| {
                             let _ = row_menu.update(cx, |app, cx| {
                                 app.context_menu = Some(ContextMenu {
                                     target: ContextTarget::PropsPage {

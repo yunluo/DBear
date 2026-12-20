@@ -28,7 +28,7 @@ use super::{
     GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
     ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown,
     ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenTransferConfig,
-    PAGE_CONTEXT, PROPS_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
+    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
     QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
     RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign, SaveProps, SaveQuery,
     SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllTransfers,
@@ -450,12 +450,14 @@ pub(super) const COMMANDS: &[Command] = &[
         bind: bind!(SaveRowForm),
     },
     Command {
-        // DBeaver's object-structure save: the 属性 pane's Ctrl+S opens the SQL preview
-        // confirm instead of a per-page save button (the pane has no bottom bar).
+        // DBeaver's object-structure save: the editor's Ctrl+S opens the SQL preview confirm
+        // instead of a per-page save button (the pane has no bottom bar). Bound at the page
+        // level, so it works wherever the table tab holds focus — the query/designer/row-form
+        // contexts shadow it with their own Ctrl+S when they apply.
         id: "props.save",
         label_key: "keymap.props.save",
         group: CommandGroup::TableGrid,
-        context: PROPS_CONTEXT,
+        context: PAGE_CONTEXT,
         defaults: &["secondary-s"],
         mac_defaults: None,
         bind: bind!(SaveProps),
