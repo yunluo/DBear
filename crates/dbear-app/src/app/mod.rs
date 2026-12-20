@@ -7847,4 +7847,202 @@ mod tests {
             });
         }
     }
+
+    /// A full [`AppView`] must survive theme switches in a real window: the render resolves the
+    /// palette, flips gpui-kit's global mode, re-themes every cached input and redraws — the exact
+    /// sequence a 亮色/深色 click drives. The isolated config carries one SQLite profile and no
+    /// session, so the view never connects; the theme path itself is what is under test.
+    #[gpui_kit::test]
+    fn switching_the_theme_over_a_full_app_view_draws_every_mode(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-theme-switch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+        let profile = serde_json::json!({
+            "version": 2,
+            "profiles": [{
+                "id": "fx",
+                "name": "theme-test",
+                "driver": "sqlite",
+                "host": "",
+                "port": 0,
+                "username": "",
+                "database": root.join("demo.db").display().to_string(),
+                "options": {},
+                "settings": {},
+            }]
+        });
+        std::fs::write(
+            root.join("connections.json"),
+            serde_json::to_string(&profile).expect("profile json"),
+        )
+        .expect("profiles");
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        let (handle, view) = open_test_window(cx, size(px(1100.0), px(720.0)), view);
+
+        for dark in [true, false, true, false] {
+            view.update(cx, |app, cx| {
+                app.set_theme(
+                    if dark {
+                        ThemeSetting::Dark
+                    } else {
+                        ThemeSetting::Light
+                    },
+                    cx,
+                );
+            });
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The Options window re-renders through [`AppView`] itself (`OptionsWindow::render` calls
+    /// `app.update`), so a theme flip while it is open redraws both windows from one refresh —
+    /// the heaviest theme path a user can trigger. Both must draw without a re-entrance panic.
+    #[gpui_kit::test]
+    fn switching_the_theme_with_the_options_window_open_draws_both(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-theme-options-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        let (main_handle, view) = open_test_window(cx, size(px(1100.0), px(720.0)), view);
+        view.update(cx, |app, cx| app.open_options(cx));
+        cx.run_until_parked();
+        let options_handle = view
+            .read_with(cx, |app, _| app.options_window)
+            .expect("options window opened");
+
+        for dark in [true, false, true] {
+            view.update(cx, |app, cx| {
+                let scheme = if dark {
+                    crate::theme::catalog::dark_themes().next()
+                } else {
+                    crate::theme::catalog::light_themes().next()
+                }
+                .map(|entry| entry.id.to_string())
+                .expect("built-in theme");
+                app.set_theme(
+                    if dark {
+                        ThemeSetting::Dark
+                    } else {
+                        ThemeSetting::Light
+                    },
+                    cx,
+                );
+                app.set_theme_scheme(dark, &scheme, cx);
+            });
+            let _ = cx.update_window(main_handle, |_, window, cx| {
+                let _ = window.draw(cx);
+            });
+            let _ = cx.update_window(options_handle.into(), |_, window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A query editor tab is the tab a user actually sits in when they flip the theme, and the
+    /// editor's syntax highlighter is rebuilt from the gpui-kit highlight theme on every flip
+    /// (see `install_editor_highlight_theme`). The flip must redraw the whole view — editor,
+    /// tab strip, toolbar — without crashing.
+    #[gpui_kit::test]
+    fn switching_the_theme_with_an_open_query_editor_draws(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-theme-query-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+        let profile = serde_json::json!({
+            "version": 2,
+            "profiles": [{
+                "id": "fx",
+                "name": "theme-test",
+                "driver": "sqlite",
+                "host": "",
+                "port": 0,
+                "username": "",
+                "database": root.join("demo.db").display().to_string(),
+                "options": {},
+                "settings": {},
+            }]
+        });
+        std::fs::write(
+            root.join("connections.json"),
+            serde_json::to_string(&profile).expect("profile json"),
+        )
+        .expect("profiles");
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        let (handle, view) = open_test_window(cx, size(px(1100.0), px(720.0)), view);
+        // Draw once with a query tab open, then flip the appearance repeatedly.
+        view.update(cx, |app, cx| app.open_new_query(cx));
+        let _ = cx.update_window(handle, |_, window, cx| {
+            let _ = window.draw(cx);
+        });
+        for dark in [true, false, true, false] {
+            view.update(cx, |app, cx| {
+                app.set_theme(
+                    if dark {
+                        ThemeSetting::Dark
+                    } else {
+                        ThemeSetting::Light
+                    },
+                    cx,
+                );
+            });
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let _ = window.draw(cx);
+            });
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

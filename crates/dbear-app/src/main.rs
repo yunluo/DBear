@@ -73,6 +73,8 @@ fn main() {
         dbear_config::ConfigStore::new().expect("failed to resolve the configuration directory"),
     );
     install_crash_log(config.root());
+    #[cfg(target_os = "windows")]
+    install_hard_crash_log(config.root());
     let runtime = Arc::new(Runtime::new());
 
     let settings = app::load_startup_settings(&config);
@@ -225,6 +227,91 @@ fn install_crash_log(root: &std::path::Path) {
         }
         default_hook(info);
     }));
+}
+
+/// A hard crash that never reaches the Rust panic hook — an access violation in `unsafe` code, a
+/// stack overflow, a native assert — leaves no evidence at all: the process just vanishes. This
+/// filter appends the exception code, the faulting address and the module+offset it lands in to
+/// the same `crash.log`, so even a silent vanish tells us where to look.
+///
+/// Runs on the crashing thread, so a stack overflow may not get this far (the guard page is
+/// spent); everything else writes before `EXCEPTION_CONTINUE_SEARCH` hands the process to the
+/// default handling.
+#[cfg(target_os = "windows")]
+fn install_hard_crash_log(root: &std::path::Path) {
+    use windows::Win32::System::Diagnostics::Debug::{
+        EXCEPTION_POINTERS, SetUnhandledExceptionFilter,
+    };
+    use windows::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    use windows::core::PCWSTR;
+
+    static CRASH_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let _ = CRASH_PATH.set(root.join("crash.log"));
+
+    unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        // Read the exception details first: nothing below may fault before they are in hand.
+        let (code, address) = if info.is_null() {
+            (0, 0usize)
+        } else {
+            let record = unsafe { (*info).ExceptionRecord };
+            if record.is_null() {
+                (0, 0usize)
+            } else {
+                (
+                    unsafe { (*record).ExceptionCode }.0 as u32,
+                    unsafe { (*record).ExceptionAddress } as usize,
+                )
+            }
+        };
+        // The module that owns the faulting address, as "name+offset" — the release exe is
+        // stripped, so a bare address says nothing.
+        let mut location = String::new();
+        if address != 0 {
+            let mut module = Default::default();
+            let owned = unsafe {
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    PCWSTR(address as *const u16),
+                    &mut module,
+                )
+            };
+            if owned.is_ok() {
+                let mut name = [0u16; 512];
+                let len = unsafe { GetModuleFileNameW(Some(module), &mut name) } as usize;
+                let name = String::from_utf16_lossy(&name[..len.min(512)]);
+                let base = module.0 as usize;
+                location = if address >= base {
+                    format!(" in {}+0x{:x}", name, address - base)
+                } else {
+                    format!(" in {name}")
+                };
+            }
+        }
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let report = format!(
+            "[{stamp}] DBear {} hard crash: exception 0x{:08x} at 0x{address:016x}{location}\n\n",
+            env!("CARGO_PKG_VERSION"),
+            code,
+        );
+        if let Some(path) = CRASH_PATH.get()
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        {
+            use std::io::Write as _;
+            let _ = file.write_all(report.as_bytes());
+        }
+        // EXCEPTION_CONTINUE_SEARCH: the default handling (the OS error dialog / WER) still runs.
+        0
+    }
+    unsafe {
+        SetUnhandledExceptionFilter(Some(filter));
+    }
 }
 
 /// Register the SQL editing rules for gpui-kit's `Editor`. `set_language_config` replaces the
