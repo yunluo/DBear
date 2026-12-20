@@ -634,8 +634,40 @@ impl AppView {
                     },
                     GridPropsPage::Dependencies => self.render_props_dependencies_page(properties),
                     GridPropsPage::References => self.render_props_references_page(properties),
-                    GridPropsPage::Partitions => self.render_props_partitions_page(properties),
-                    GridPropsPage::Triggers => self.render_props_triggers_page(properties),
+                    GridPropsPage::Partitions => {
+                        // Only MySQL/MariaDB can save a changed `PARTITION BY …` clause; the
+                        // other engines keep the page read-only.
+                        let editable = self.grid_supports_partition_edit(grid_id, cx);
+                        match self.props_column_edits.get(&grid_id) {
+                            Some(PropsColumnsEdit::Loading) => div()
+                                .flex_1()
+                                .items_center()
+                                .justify_center()
+                                .child(Spinner::new().small())
+                                .into_any_element(),
+                            Some(PropsColumnsEdit::Ready(_)) if editable => {
+                                self.render_props_partitions_edit(grid_id, weak.clone(), theme)
+                            }
+                            _ => self.render_props_partitions_page(
+                                grid_id,
+                                weak.clone(),
+                                properties,
+                                editable,
+                            ),
+                        }
+                    }
+                    GridPropsPage::Triggers => match self.props_column_edits.get(&grid_id) {
+                        Some(PropsColumnsEdit::Loading) => div()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().small())
+                            .into_any_element(),
+                        Some(PropsColumnsEdit::Ready(_)) => {
+                            self.render_props_triggers_edit(grid_id, weak.clone(), theme)
+                        }
+                        None => self.render_props_triggers_page(grid_id, weak.clone(), properties),
+                    },
                     GridPropsPage::Rules => self.render_props_rules_page(properties),
                     GridPropsPage::Policies => self.render_props_policies_page(properties),
                     GridPropsPage::Statistics => self.render_props_statistics_page(properties),
@@ -703,6 +735,20 @@ impl AppView {
                     .text_color(rgb(theme.text_muted))
                     .child(t!("grid.props.edit_hint").to_string()),
             )
+    }
+
+    /// Whether the table's driver can save a changed `PARTITION BY …` clause: only MySQL/
+    /// MariaDB diff the partitioning; the other engines expose it read-only.
+    fn grid_supports_partition_edit(&self, grid_id: u64, cx: &Context<'_, Self>) -> bool {
+        self.grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+            .is_some_and(|grid| {
+                matches!(
+                    grid.read(cx).state.connection.driver_id().as_str(),
+                    "mysql" | "mariadb"
+                )
+            })
     }
 
     /// The 列 page: DBeaver's column grid (列名/#/数据类型/标识/排序规则/非空/默认值/注释).
@@ -1013,7 +1059,12 @@ impl AppView {
     }
 
     /// The 触发器 page: DBeaver's trigger grid.
-    fn render_props_triggers_page(&self, properties: &dbear_core::TableProperties) -> AnyElement {
+    fn render_props_triggers_page(
+        &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
+        properties: &dbear_core::TableProperties,
+    ) -> AnyElement {
         let theme = self.theme;
         let rows = properties
             .triggers
@@ -1036,22 +1087,31 @@ impl AppView {
                 )
             })
             .collect::<Vec<_>>();
-        Self::props_grid(
-            theme,
-            &[
-                (t!("grid.props.col_name").to_string(), 140.0),
-                (t!("grid.props.col_timing").to_string(), 45.0),
-                (t!("grid.props.col_manipulation").to_string(), 70.0),
-                (t!("grid.props.col_type").to_string(), 50.0),
-                (t!("grid.props.col_columns").to_string(), 55.0),
-                (t!("grid.props.col_enabled").to_string(), 50.0),
-                (t!("grid.props.col_object_id").to_string(), 50.0),
-                (t!("grid.props.col_when").to_string(), 90.0),
-                (t!("grid.props.col_function").to_string(), 80.0),
-                (t!("grid.props.col_description").to_string(), 0.0),
-            ],
-            rows,
-        )
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full()
+            .child(self.props_edit_toolbar(grid_id, weak, theme))
+            .child(Self::props_grid(
+                theme,
+                &[
+                    (t!("grid.props.col_name").to_string(), 140.0),
+                    (t!("grid.props.col_timing").to_string(), 45.0),
+                    (t!("grid.props.col_manipulation").to_string(), 70.0),
+                    (t!("grid.props.col_type").to_string(), 50.0),
+                    (t!("grid.props.col_columns").to_string(), 55.0),
+                    (t!("grid.props.col_enabled").to_string(), 50.0),
+                    (t!("grid.props.col_object_id").to_string(), 50.0),
+                    (t!("grid.props.col_when").to_string(), 90.0),
+                    (t!("grid.props.col_function").to_string(), 80.0),
+                    (t!("grid.props.col_description").to_string(), 0.0),
+                ],
+                rows,
+            ))
+            .into_any_element()
     }
 
     /// The 依赖关系 page: the table's own attributes/constraints/indexes plus the sequences and
@@ -1090,8 +1150,15 @@ impl AppView {
         )
     }
 
-    /// The 分区 page: the table's partitions, as DBeaver lists them.
-    fn render_props_partitions_page(&self, properties: &dbear_core::TableProperties) -> AnyElement {
+    /// The 分区 page: the table's partitions, as DBeaver lists them. `editable` (MySQL/MariaDB)
+    /// adds the 编辑 button that opens the `PARTITION BY …` clause editor.
+    fn render_props_partitions_page(
+        &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
+        properties: &dbear_core::TableProperties,
+        editable: bool,
+    ) -> AnyElement {
         let theme = self.theme;
         let rows = properties
             .partitions
@@ -1110,7 +1177,17 @@ impl AppView {
                 )
             })
             .collect::<Vec<_>>();
-        Self::props_grid(
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full();
+        if editable {
+            page = page.child(self.props_edit_toolbar(grid_id, weak, theme));
+        }
+        page.child(Self::props_grid(
             theme,
             &[
                 (t!("grid.props.col_table").to_string(), 140.0),
@@ -1121,7 +1198,8 @@ impl AppView {
                 (t!("grid.props.col_description").to_string(), 0.0),
             ],
             rows,
-        )
+        ))
+        .into_any_element()
     }
 
     /// The 规则 page: rewrite rules in DBeaver's columns.

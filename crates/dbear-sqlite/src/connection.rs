@@ -1160,6 +1160,19 @@ impl Connection for SqliteConnection {
         }
     }
 
+    /// The `DROP`/`CREATE TRIGGER` statements that accompany a table change: SQLite has no
+    /// `ALTER TRIGGER`, so a changed trigger is dropped and its stored statement text is run
+    /// again (each trigger is one complete `CREATE TRIGGER` statement).
+    fn table_schema_trigger_sql(
+        &self,
+        _database: &str,
+        _table: &str,
+        original: Option<&TableSchema>,
+        modified: &TableSchema,
+    ) -> Vec<String> {
+        trigger_sql(original, modified)
+    }
+
     async fn view_details(&self, _database: &str, name: &str) -> Result<ViewDetails> {
         let row = sqlx::query("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?")
             .bind(name)
@@ -1592,6 +1605,57 @@ fn decode_cell_fallback(row: &SqliteRow, index: usize) -> CellValue {
         };
     }
     CellValue::Null
+}
+
+/// The `DROP`/`CREATE TRIGGER` statements that turn `original.triggers` into
+/// `modified.triggers`. SQLite stores each trigger as one complete `CREATE TRIGGER` statement,
+/// so the diff drops the ones that changed and re-runs the statement text itself; a new row
+/// whose statement is empty is skipped rather than sent as a broken statement.
+fn trigger_sql(original: Option<&TableSchema>, modified: &TableSchema) -> Vec<String> {
+    let mut statements = Vec::new();
+    let original_triggers = original
+        .map(|schema| schema.triggers.as_slice())
+        .unwrap_or(&[]);
+    for trigger in original_triggers {
+        if trigger.name.trim().is_empty() {
+            continue;
+        }
+        let unchanged = modified
+            .triggers
+            .iter()
+            .find(|candidate| candidate.name == trigger.name)
+            .is_some_and(|candidate| candidate == trigger);
+        if !unchanged {
+            statements.push(format!(
+                "DROP TRIGGER IF EXISTS {}",
+                quote_identifier(&trigger.name)
+            ));
+        }
+    }
+    for trigger in &modified.triggers {
+        if trigger.statement.trim().is_empty() {
+            continue;
+        }
+        let unchanged = original
+            .map(|schema| schema.triggers.as_slice())
+            .is_some_and(|triggers| {
+                triggers
+                    .iter()
+                    .find(|candidate| candidate.name == trigger.name)
+                    .is_some_and(|candidate| candidate == trigger)
+            });
+        if !unchanged {
+            statements.push(
+                trigger
+                    .statement
+                    .trim()
+                    .trim_end_matches(';')
+                    .trim_end()
+                    .to_string(),
+            );
+        }
+    }
+    statements
 }
 
 fn quote_identifier(identifier: &str) -> String {
@@ -2378,11 +2442,11 @@ fn map_query_error(error: sqlx::Error) -> Error {
 mod tests {
     use super::{
         create_table_statement, filter_clause, order_clause, parse_declared_type, quote_identifier,
-        returns_result_set, split_statements,
+        returns_result_set, split_statements, trigger_sql,
     };
     use dbear_core::{
         ColumnDef, FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator,
-        PageRequest, SortColumn, TableSchema,
+        PageRequest, SortColumn, TableSchema, TriggerDef,
     };
 
     fn condition(column: &str, operator: FilterOperator, value: &str) -> FilterCondition {
@@ -2575,6 +2639,52 @@ mod tests {
         assert!(statements[0].starts_with("CREATE TRIGGER"));
         assert!(statements[0].ends_with("END"));
         assert_eq!(statements[1], "SELECT 1");
+    }
+
+    #[test]
+    fn trigger_sql_drops_and_recreates_changed_triggers() {
+        let trigger = TriggerDef {
+            name: "trg".to_string(),
+            timing: String::new(),
+            event: String::new(),
+            statement: "CREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END".to_string(),
+        };
+        let original = TableSchema {
+            triggers: vec![trigger],
+            ..TableSchema::default()
+        };
+        // Nothing changed.
+        assert!(trigger_sql(Some(&original), &original).is_empty());
+        // A changed body: drop the old one, re-run the new statement.
+        let mut modified = original.clone();
+        modified.triggers[0].statement =
+            "CREATE TRIGGER trg AFTER UPDATE ON t BEGIN SELECT 2; END".to_string();
+        let sql = trigger_sql(Some(&original), &modified);
+        assert_eq!(sql.len(), 2);
+        assert_eq!(sql[0], "DROP TRIGGER IF EXISTS \"trg\"");
+        assert_eq!(
+            sql[1],
+            "CREATE TRIGGER trg AFTER UPDATE ON t BEGIN SELECT 2; END"
+        );
+        // A deleted trigger is dropped; an added one is created as-is.
+        let mut removed = original.clone();
+        removed.triggers.clear();
+        assert_eq!(
+            trigger_sql(Some(&original), &removed),
+            vec!["DROP TRIGGER IF EXISTS \"trg\"".to_string()]
+        );
+        let mut added = TableSchema::default();
+        added.triggers.push(TriggerDef {
+            statement: "CREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END".to_string(),
+            ..TriggerDef::default()
+        });
+        assert_eq!(
+            trigger_sql(None, &added),
+            vec!["CREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END".to_string()]
+        );
+        // An empty statement is never sent.
+        added.triggers[0].statement = "   ".to_string();
+        assert!(trigger_sql(None, &added).is_empty());
     }
 
     #[test]

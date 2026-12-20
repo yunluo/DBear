@@ -47,17 +47,29 @@ pub(crate) enum PropsFkField {
     OnUpdate,
 }
 
-/// Any editable cell across the 属性 edit pages (列 / 索引 / 外键 / 约束): the edit session's
-/// working schema holds every list, so one cell editor serves them all.
+/// Which text cell of a triggers-page row is open for editing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PropsTriggerField {
+    Name,
+    Timing,
+    Event,
+    Statement,
+}
+
+/// Any editable cell across the 属性 edit pages (列 / 索引 / 外键 / 约束 / 触发器 / 分区): the
+/// edit session's working schema holds every list, so one cell editor serves them all.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PropsCellField {
     Column(PropsColumnField),
     Index(PropsIndexField),
     ForeignKey(PropsFkField),
+    Trigger(PropsTriggerField),
     UniqueKeyName,
     UniqueKeyColumns,
     CheckName,
     CheckExpression,
+    /// The whole `PARTITION BY …` clause (MySQL/MariaDB only) — a single value, not a row list.
+    PartitionClause,
 }
 
 /// Which list of the edit session a toolbar button or a row click acts on.
@@ -68,6 +80,9 @@ pub(super) enum PropsEditSection {
     ForeignKeys,
     UniqueKeys,
     Checks,
+    Triggers,
+    /// The 分区 page's clause cell — never a row-action target, only selection.
+    Partitions,
 }
 
 /// The columns-page edit grid's layout: `(label, width)` pairs (`0.0` = stretch).
@@ -185,6 +200,31 @@ fn set_foreign_key_field_value(
     }
 }
 
+/// Read one text cell of a trigger definition. MySQL splits the statement into timing/event/
+/// body; the other engines keep the complete `CREATE TRIGGER` statement in the statement cell.
+fn trigger_field_value(trigger: &dbear_core::TriggerDef, field: PropsTriggerField) -> String {
+    match field {
+        PropsTriggerField::Name => trigger.name.clone(),
+        PropsTriggerField::Timing => trigger.timing.clone(),
+        PropsTriggerField::Event => trigger.event.clone(),
+        PropsTriggerField::Statement => trigger.statement.clone(),
+    }
+}
+
+/// Write one text cell of a trigger definition.
+fn set_trigger_field_value(
+    trigger: &mut dbear_core::TriggerDef,
+    field: PropsTriggerField,
+    text: &str,
+) {
+    match field {
+        PropsTriggerField::Name => trigger.name = text.to_string(),
+        PropsTriggerField::Timing => trigger.timing = text.to_string(),
+        PropsTriggerField::Event => trigger.event = text.to_string(),
+        PropsTriggerField::Statement => trigger.statement = text.to_string(),
+    }
+}
+
 /// A comma-separated cell value: the trimmed, non-empty names in order.
 fn split_column_list(text: &str) -> Vec<String> {
     text.split(',')
@@ -221,6 +261,11 @@ fn props_cell_field_value(
         PropsCellField::CheckExpression => {
             schema.checks.get(row).map(|check| check.expression.clone())
         }
+        PropsCellField::Trigger(field) => schema
+            .triggers
+            .get(row)
+            .map(|trigger| trigger_field_value(trigger, field)),
+        PropsCellField::PartitionClause => Some(schema.partitioning.clone()),
     }
 }
 
@@ -267,6 +312,12 @@ fn set_props_cell_field_value(
                 check.expression = text.to_string();
             }
         }
+        PropsCellField::Trigger(field) => {
+            if let Some(trigger) = schema.triggers.get_mut(row) {
+                set_trigger_field_value(trigger, field, text);
+            }
+        }
+        PropsCellField::PartitionClause => schema.partitioning = text.to_string(),
     }
 }
 
@@ -276,16 +327,23 @@ fn props_cell_section(field: PropsCellField) -> PropsEditSection {
         PropsCellField::Column(_) => PropsEditSection::Columns,
         PropsCellField::Index(_) => PropsEditSection::Indexes,
         PropsCellField::ForeignKey(_) => PropsEditSection::ForeignKeys,
+        PropsCellField::Trigger(_) => PropsEditSection::Triggers,
         PropsCellField::UniqueKeyName | PropsCellField::UniqueKeyColumns => {
             PropsEditSection::UniqueKeys
         }
         PropsCellField::CheckName | PropsCellField::CheckExpression => PropsEditSection::Checks,
+        PropsCellField::PartitionClause => PropsEditSection::Partitions,
     }
 }
 
 /// The first validation problem in the working copy, if any. Column problems keep their row
-/// number so the grid can select it; the other lists only carry the message.
-fn props_invalid_schema(schema: &dbear_core::TableSchema) -> Option<(Option<usize>, String)> {
+/// number so the grid can select it; the other lists only carry the message. `mysql_dialect`
+/// selects the trigger rule: MySQL assembles the statement from the parts, so a named trigger
+/// needs timing/event/statement; the other engines run the statement text itself.
+fn props_invalid_schema(
+    schema: &dbear_core::TableSchema,
+    mysql_dialect: bool,
+) -> Option<(Option<usize>, String)> {
     for (row, column) in schema.columns.iter().enumerate() {
         if column.name.trim().is_empty() {
             return Some((Some(row), t!("grid.props.name_required").to_string()));
@@ -342,6 +400,33 @@ fn props_invalid_schema(schema: &dbear_core::TableSchema) -> Option<(Option<usiz
         }
     }
     if props_has_duplicate_name(schema.checks.iter().map(|check| &check.name)) {
+        return Some((None, t!("grid.props.name_duplicate").to_string()));
+    }
+    // Triggers: MySQL silently skips a named row with an empty part, and the other engines
+    // skip an empty statement — either would drop the trigger without telling the user.
+    for trigger in &schema.triggers {
+        let named = !trigger.name.trim().is_empty();
+        if mysql_dialect && named {
+            if trigger.statement.trim().is_empty() {
+                return Some((
+                    None,
+                    t!("grid.props.trigger_statement_required").to_string(),
+                ));
+            }
+            if trigger.timing.trim().is_empty() {
+                return Some((None, t!("grid.props.trigger_timing_required").to_string()));
+            }
+            if trigger.event.trim().is_empty() {
+                return Some((None, t!("grid.props.trigger_event_required").to_string()));
+            }
+        } else if named && trigger.statement.trim().is_empty() {
+            return Some((
+                None,
+                t!("grid.props.trigger_statement_required").to_string(),
+            ));
+        }
+    }
+    if props_has_duplicate_name(schema.triggers.iter().map(|trigger| &trigger.name)) {
         return Some((None, t!("grid.props.name_duplicate").to_string()));
     }
     None
@@ -463,7 +548,7 @@ impl AppView {
         }
     }
 
-    /// The row count of one list of the working copy.
+    /// The row count of one list of the working copy (the 分区 clause is a single value).
     fn props_edit_row_count(schema: &dbear_core::TableSchema, section: PropsEditSection) -> usize {
         match section {
             PropsEditSection::Columns => schema.columns.len(),
@@ -471,6 +556,8 @@ impl AppView {
             PropsEditSection::ForeignKeys => schema.foreign_keys.len(),
             PropsEditSection::UniqueKeys => schema.unique_keys.len(),
             PropsEditSection::Checks => schema.checks.len(),
+            PropsEditSection::Triggers => schema.triggers.len(),
+            PropsEditSection::Partitions => 1,
         }
     }
 
@@ -538,6 +625,20 @@ impl AppView {
                 .unique_keys
                 .push(dbear_core::UniqueKeyDef::default()),
             PropsEditSection::Checks => ready.working.checks.push(dbear_core::CheckDef::default()),
+            PropsEditSection::Triggers => {
+                let names: Vec<String> = ready
+                    .working
+                    .triggers
+                    .iter()
+                    .map(|trigger| trigger.name.clone())
+                    .collect();
+                ready.working.triggers.push(dbear_core::TriggerDef {
+                    name: fresh("trg", &names),
+                    ..Default::default()
+                });
+            }
+            // The 分区 clause is one value — there is no row to add.
+            PropsEditSection::Partitions => {}
         }
         let last = Self::props_edit_row_count(&ready.working, section).saturating_sub(1);
         match section {
@@ -587,6 +688,11 @@ impl AppView {
             PropsEditSection::Checks => {
                 ready.working.checks.remove(row);
             }
+            PropsEditSection::Triggers => {
+                ready.working.triggers.remove(row);
+            }
+            // The 分区 clause is one value — there is no row to delete.
+            PropsEditSection::Partitions => {}
         }
         let last = Self::props_edit_row_count(&ready.working, section).saturating_sub(1);
         match section {
@@ -777,20 +883,6 @@ impl AppView {
     /// 保存: build the engine-dialect change script from the diff and run it on the connection,
     /// exactly like the table designer's save.
     pub(super) fn save_props_columns(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
-        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) else {
-            return;
-        };
-        if ready.saving {
-            return;
-        }
-        if let Some((row, message)) = props_invalid_schema(&ready.working) {
-            if let Some(row) = row {
-                ready.selected = row;
-            }
-            ready.status = Some((false, message));
-            cx.notify();
-            return;
-        }
         let Some(grid) = self
             .grids
             .iter()
@@ -798,6 +890,26 @@ impl AppView {
         else {
             return;
         };
+        // The trigger validation is dialect-specific (MySQL assembles its statements from the
+        // parts; the other engines keep the complete statement).
+        let mysql_dialect = matches!(
+            grid.read(cx).state.connection.driver_id().as_str(),
+            "mysql" | "mariadb"
+        );
+        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) else {
+            return;
+        };
+        if ready.saving {
+            return;
+        }
+        if let Some((row, message)) = props_invalid_schema(&ready.working, mysql_dialect) {
+            if let Some(row) = row {
+                ready.selected = row;
+            }
+            ready.status = Some((false, message));
+            cx.notify();
+            return;
+        }
         let (connection, database, table) = {
             let state = &grid.read(cx).state;
             (
@@ -1708,6 +1820,176 @@ impl AppView {
             ))
             .into_any_element()
     }
+
+    /// The 触发器 page in edit mode: name/timing/event/statement as editable cells. MySQL
+    /// assembles the statement from the parts; the other engines re-run the statement text
+    /// itself, which carries the complete `CREATE TRIGGER` statement.
+    pub(super) fn render_props_triggers_edit(
+        &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
+        theme: Theme,
+    ) -> AnyElement {
+        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
+            return div().into_any_element();
+        };
+        let columns = props_trigger_columns();
+        let mut grid = div()
+            .id("props-triggers-edit")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .overflow_x_scroll()
+            .text_size(px(12.0));
+        grid = grid.child(Self::props_header_row(theme, &columns));
+        for (row, trigger) in ready.working.triggers.iter().enumerate() {
+            let selected = row == ready.selected;
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .h(px(22.0))
+                .items_center()
+                .border_b_1()
+                .border_color(rgb(theme.grid_line))
+                .when(selected, |style| style.bg(rgb(theme.tree_active_bg)));
+            line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            for field in [
+                PropsTriggerField::Name,
+                PropsTriggerField::Timing,
+                PropsTriggerField::Event,
+                PropsTriggerField::Statement,
+            ] {
+                let editing_input = self
+                    .props_cell_edit
+                    .as_ref()
+                    .filter(|edit| {
+                        edit.grid_id == grid_id
+                            && edit.row == row
+                            && edit.field == PropsCellField::Trigger(field)
+                    })
+                    .map(|edit| edit.input.clone());
+                let cell = Self::props_edit_text_cell(
+                    grid_id,
+                    row,
+                    PropsCellField::Trigger(field),
+                    props_trigger_field_width(field),
+                    trigger_field_value(trigger, field),
+                    editing_input,
+                    weak.clone(),
+                    theme,
+                );
+                line = line.child(cell);
+            }
+            grid = grid.child(line);
+        }
+        let actions = [
+            (
+                PropsEditSection::Triggers,
+                t!("grid.props.add_trigger").to_string(),
+                true,
+            ),
+            (
+                PropsEditSection::Triggers,
+                t!("grid.props.delete_trigger").to_string(),
+                false,
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full()
+            .child(grid)
+            .child(Self::render_props_edit_bar(
+                ready, grid_id, weak, theme, &actions,
+            ))
+            .into_any_element()
+    }
+
+    /// The 分区 page in edit mode (MySQL/MariaDB only): the whole `PARTITION BY …` clause as
+    /// one editable cell — the schema keeps it as a single string so options the designer does
+    /// not model survive a save untouched.
+    pub(super) fn render_props_partitions_edit(
+        &self,
+        grid_id: u64,
+        weak: WeakEntity<AppView>,
+        theme: Theme,
+    ) -> AnyElement {
+        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
+            return div().into_any_element();
+        };
+        let mut grid = div()
+            .id("props-partitions-edit")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .overflow_x_scroll()
+            .text_size(px(12.0));
+        grid = grid.child(Self::props_header_row(theme, &props_partition_columns()));
+        let mut line = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h(px(22.0))
+            .items_center()
+            .border_b_1()
+            .border_color(rgb(theme.grid_line))
+            .when(ready.selected == 0, |style| {
+                style.bg(rgb(theme.tree_active_bg))
+            });
+        line = line.child(Self::props_cell(theme, "1".to_string(), 36.0, true));
+        line = line.child(Self::props_cell(
+            theme,
+            t!("grid.props.partition_clause").to_string(),
+            220.0,
+            true,
+        ));
+        let editing_input = self
+            .props_cell_edit
+            .as_ref()
+            .filter(|edit| {
+                edit.grid_id == grid_id
+                    && edit.row == 0
+                    && edit.field == PropsCellField::PartitionClause
+            })
+            .map(|edit| edit.input.clone());
+        line = line.child(Self::props_edit_text_cell(
+            grid_id,
+            0,
+            PropsCellField::PartitionClause,
+            0.0,
+            ready.working.partitioning.clone(),
+            editing_input,
+            weak.clone(),
+            theme,
+        ));
+        grid = grid.child(line);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .w_full()
+            .child(grid)
+            .child(Self::render_props_edit_bar(
+                ready,
+                grid_id,
+                weak,
+                theme,
+                &[],
+            ))
+            .into_any_element()
+    }
 }
 
 /// Stable short ids for the clickable cells (unique per grid/row/column).
@@ -1740,6 +2022,13 @@ fn props_field_id(field: PropsCellField) -> &'static str {
         PropsCellField::UniqueKeyColumns => "uk-columns",
         PropsCellField::CheckName => "check-name",
         PropsCellField::CheckExpression => "check-expression",
+        PropsCellField::Trigger(field) => match field {
+            PropsTriggerField::Name => "trg-name",
+            PropsTriggerField::Timing => "trg-timing",
+            PropsTriggerField::Event => "trg-event",
+            PropsTriggerField::Statement => "trg-statement",
+        },
+        PropsCellField::PartitionClause => "partition-clause",
     }
 }
 
@@ -1751,6 +2040,8 @@ fn props_section_id(section: PropsEditSection) -> &'static str {
         PropsEditSection::ForeignKeys => "foreign-keys",
         PropsEditSection::UniqueKeys => "unique-keys",
         PropsEditSection::Checks => "checks",
+        PropsEditSection::Triggers => "triggers",
+        PropsEditSection::Partitions => "partitions",
     }
 }
 
@@ -1839,5 +2130,35 @@ fn props_check_columns() -> Vec<(String, f32)> {
         ("#".to_string(), 36.0),
         (t!("grid.props.col_name").to_string(), 220.0),
         (t!("grid.props.col_expression").to_string(), 0.0),
+    ]
+}
+
+/// The triggers edit grid's header layout (`0.0` = stretch).
+fn props_trigger_columns() -> Vec<(String, f32)> {
+    vec![
+        ("#".to_string(), 36.0),
+        (t!("grid.props.col_name").to_string(), 170.0),
+        (t!("grid.props.col_timing").to_string(), 80.0),
+        (t!("grid.props.col_manipulation").to_string(), 90.0),
+        (t!("grid.props.col_statement").to_string(), 0.0),
+    ]
+}
+
+/// The fixed width of one text column in the triggers edit grid (`0.0` = stretch).
+fn props_trigger_field_width(field: PropsTriggerField) -> f32 {
+    match field {
+        PropsTriggerField::Name => 170.0,
+        PropsTriggerField::Timing => 80.0,
+        PropsTriggerField::Event => 90.0,
+        PropsTriggerField::Statement => 0.0,
+    }
+}
+
+/// The 分区 edit grid's single row: the clause label and the `PARTITION BY …` text.
+fn props_partition_columns() -> Vec<(String, f32)> {
+    vec![
+        ("#".to_string(), 36.0),
+        (t!("grid.props.partition_clause").to_string(), 220.0),
+        (t!("grid.props.col_value").to_string(), 0.0),
     ]
 }
