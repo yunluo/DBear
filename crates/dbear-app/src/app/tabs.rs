@@ -47,9 +47,8 @@ type QueryTabRow = (
 /// uses the room it needs; the full title is always in the tab's tooltip.
 const TAB_MAX_WIDTH: f32 = 260.0;
 
-/// The narrowest a tab shrinks to as more tabs open. Past this minimum the tabs stop shrinking and
-/// the strip scrolls instead — keeping room for the icon, a few title characters and the close
-/// button.
+/// The narrowest a tab ever is: a short title does not shrink the tab below this, keeping room for
+/// the icon, a few title characters and the close button.
 const TAB_MIN_WIDTH: f32 = 120.0;
 
 /// How close to the strip's edge a dragged tab auto-scrolls the strip, and by how much per move.
@@ -3102,6 +3101,9 @@ impl TabBar {
             .gap_1()
             .h_full()
             .px_2()
+            // DBeaver-style tabs: natural width, never squeezed by siblings — the strip scrolls
+            // once the tabs no longer fit instead of compressing them.
+            .flex_none()
             .min_w(px(TAB_MIN_WIDTH))
             .max_w(px(TAB_MAX_WIDTH))
             .overflow_hidden()
@@ -3258,6 +3260,9 @@ impl TabBar {
             .gap_1()
             .h_full()
             .px_2()
+            // DBeaver-style tabs: natural width, never squeezed by siblings — the strip scrolls
+            // once the tabs no longer fit instead of compressing them.
+            .flex_none()
             .min_w(px(TAB_MIN_WIDTH))
             .max_w(px(TAB_MAX_WIDTH))
             .overflow_hidden()
@@ -3411,6 +3416,9 @@ impl TabBar {
             .gap_1()
             .h_full()
             .px_2()
+            // DBeaver-style tabs: natural width, never squeezed by siblings — the strip scrolls
+            // once the tabs no longer fit instead of compressing them.
+            .flex_none()
             .min_w(px(TAB_MIN_WIDTH))
             .max_w(px(TAB_MAX_WIDTH))
             .overflow_hidden()
@@ -3713,9 +3721,10 @@ impl Render for TabBar {
             )
         };
 
-        // The tabs are flex items (auto width up to `TAB_MAX_WIDTH`, shrinking to
-        // `TAB_MIN_WIDTH`), so the layout itself resizes them whenever a pane changes the strip's
-        // width. The ◀ / ▶ pagers are drawn from the previous frame's overflow measurement.
+        // The tabs keep their natural width (auto, capped at `TAB_MAX_WIDTH`, floored at
+        // `TAB_MIN_WIDTH`) and never shrink: once their total width passes the strip's, the strip
+        // scrolls instead of compressing them (DBeaver-style). The ◀ / ▶ pagers are drawn from
+        // the previous frame's overflow measurement.
         let needs_scroll = self.overflow.get();
 
         // Draw the tabs in their display order (the same order Ctrl+Tab walks): the opening order,
@@ -3891,8 +3900,8 @@ impl Render for TabBar {
             }
         }
 
-        // The object tab is pinned; the arrows only appear (and wrap the scrollable tab strip)
-        // once even the minimum-width tabs no longer fit.
+        // The arrows only appear (and wrap the scrollable tab strip) once the tabs' natural widths
+        // no longer fit.
         //
         // The bar itself stays neutral; the environment colour lives on the active tab, so tabs
         // never blend into the bar.
@@ -4076,11 +4085,11 @@ mod tests {
     use gpui_kit::TestSupportExt as _;
     use gpui_kit::test::TestWindowExt as _;
 
-    /// The tab strip's layout contract: a tab sizes itself to its title, stops at
-    /// [`TAB_MAX_WIDTH`] and shrinks down to [`TAB_MIN_WIDTH`] when the tabs no longer fit, after
-    /// which the strip scrolls (the ◀ / ▶ pagers' condition). Widths come from the flexbox, so
-    /// widening the strip (a pane closing, the sidebar narrowing) grows the tabs back without
-    /// recomputing anything in Rust.
+    /// The tab strip's layout contract (DBeaver-style): a tab sizes itself to its title, stops at
+    /// [`TAB_MAX_WIDTH`], keeps short titles at [`TAB_MIN_WIDTH`] and never shrinks — once the
+    /// tabs no longer fit, the strip scrolls (the ◀ / ▶ pagers' condition). Widths come from the
+    /// flexbox, so they depend only on the tab's content, never on how wide the strip happens to
+    /// be.
     struct StripHarness {
         scroll: ScrollHandle,
         count: usize,
@@ -4113,6 +4122,7 @@ mod tests {
                     .gap_1()
                     .h_full()
                     .px_2()
+                    .flex_none()
                     .min_w(px(TAB_MIN_WIDTH))
                     .max_w(px(TAB_MAX_WIDTH))
                     .overflow_hidden()
@@ -4160,7 +4170,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn tabs_fill_the_strip_then_shrink_and_overflow(cx: &mut TestAppContext) {
+    fn tabs_keep_their_natural_width_and_scroll_when_they_overflow(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let scroll = ScrollHandle::new();
         let harness = cx.update(|cx| {
@@ -4174,17 +4184,22 @@ mod tests {
         let (handle, harness) =
             crate::app::open_test_window(cx, size(px(1000.0), px(200.0)), harness);
 
-        // Five long-title tabs share an 800px strip: (800 - 4 gaps) / 5 = 156.8 each.
+        // Five long-title tabs cannot share an 800px strip: each keeps its full 260px (the cap)
+        // and the strip overflows, which is exactly the ◀ / ▶ pagers' condition.
         let widths = tab_widths(handle, 5, cx);
         for width in &widths {
             assert!(
-                (*width - 156.8).abs() < 1.5,
-                "tabs should share the strip when their content does not fit, measured {widths:?}"
+                (width - TAB_MAX_WIDTH).abs() < 1.0,
+                "tabs must keep their natural width instead of squeezing, measured {widths:?}"
             );
         }
-        assert_eq!(scroll.max_offset().x, px(0.0), "five tabs fit");
+        window_pump(handle, cx);
+        assert!(
+            scroll.max_offset().x > px(0.0),
+            "five capped tabs on 800px must overflow (the pagers' condition)"
+        );
 
-        // Fewer long tabs size to their title and stop at the maximum.
+        // Fewer long tabs still size to their title and stop at the maximum — here they fit.
         harness.update(cx, |harness, cx| {
             harness.count = 2;
             cx.notify();
@@ -4195,6 +4210,8 @@ mod tests {
                 "a long title should reach the maximum width, measured {width}"
             );
         }
+        window_pump(handle, cx);
+        assert_eq!(scroll.max_offset().x, px(0.0), "two capped tabs fit");
 
         // A short title keeps its own (minimum) width instead of stretching to fill.
         harness.update(cx, |harness, cx| {
@@ -4209,9 +4226,10 @@ mod tests {
                 "a short title should stay at the minimum width, measured {widths:?}"
             );
         }
+        window_pump(handle, cx);
         assert_eq!(scroll.max_offset().x, px(0.0), "three short tabs fit");
 
-        // Ten long tabs at 800px would need 76px each: they stop at the minimum and scroll.
+        // Ten long tabs at 800px scroll, exactly as five did: nothing compresses.
         harness.update(cx, |harness, cx| {
             harness.count = 10;
             harness.title = LONG_TITLE;
@@ -4220,18 +4238,18 @@ mod tests {
         let widths = tab_widths(handle, 10, cx);
         for width in &widths {
             assert!(
-                (width - TAB_MIN_WIDTH).abs() < 1.0,
-                "tabs should stop at the minimum width, measured {widths:?}"
+                (width - TAB_MAX_WIDTH).abs() < 1.0,
+                "overflowing tabs must keep their natural width, measured {widths:?}"
             );
         }
         window_pump(handle, cx);
         assert!(
             scroll.max_offset().x > px(0.0),
-            "a strip of ten minimum-width tabs must overflow (the pagers' condition)"
+            "ten capped tabs must overflow (the pagers' condition)"
         );
 
-        // Widening the strip (a pane closes) grows them straight back, without any Rust-side
-        // width bookkeeping: the bug this guards is tabs staying tiny beside blank space.
+        // Widening the strip (a pane closes, the sidebar narrows) leaves the tab widths alone —
+        // the bug this guards is tabs resizing with the strip instead of scrolling.
         harness.update(cx, |harness, cx| {
             harness.width = 1600.0;
             cx.notify();
@@ -4239,12 +4257,15 @@ mod tests {
         let widths = tab_widths(handle, 10, cx);
         for width in &widths {
             assert!(
-                (width - 156.4).abs() < 1.5,
-                "tabs should grow back when the strip widens, measured {widths:?}"
+                (width - TAB_MAX_WIDTH).abs() < 1.0,
+                "tabs must not resize with the strip, measured {widths:?}"
             );
         }
         window_pump(handle, cx);
-        assert_eq!(scroll.max_offset().x, px(0.0), "ten tabs fit 1600px");
+        assert!(
+            scroll.max_offset().x > px(0.0),
+            "ten capped tabs must overflow 1600px too"
+        );
     }
 
     #[gpui_kit::test]
@@ -4288,8 +4309,7 @@ mod tests {
             );
         }
 
-        // Long titles stretch to the cap (and share the strip when squeezed); the close button
-        // stays pinned to the right edge.
+        // Long titles stretch to the cap; the close button stays pinned to the right edge.
         harness.update(cx, |harness, cx| {
             harness.title = LONG_TITLE;
             cx.notify();

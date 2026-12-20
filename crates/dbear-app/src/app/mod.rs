@@ -7834,7 +7834,7 @@ mod tests {
                 );
                 install_editor_highlight_theme(theme, cx);
             });
-            cx.update_window(handle, |_, window, cx| {
+            let _ = cx.update_window(handle, |_, window, cx| {
                 let _ = window.draw(cx);
             });
         }
