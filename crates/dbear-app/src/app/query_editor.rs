@@ -6,6 +6,7 @@
 //! undo/redo, multi-cursor, search and syntax highlighting all come from the wrapped editor.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::*;
 
@@ -75,7 +76,7 @@ impl AppView {
                 key_value,
             );
         let loader_app = cx.weak_entity();
-        let source = source.with_column_loader(Rc::new(move |cx, connection, database, table| {
+        let source = source.with_column_loader(Arc::new(move |cx, connection, database, table| {
             let _ = loader_app.update(cx, |app, cx| {
                 app.ensure_query_columns(cx, connection, &database, &table);
             });

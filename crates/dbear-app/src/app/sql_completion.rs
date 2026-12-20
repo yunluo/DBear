@@ -6,12 +6,11 @@
 //! [`CompletionSource`] the app keeps refreshed.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dbear_core::DriverDialect;
-use gpui::{App, Task, Window};
+use gpui::{App, AppContext as _, Task, Window};
 use gpui_kit::component::input::CompletionProvider;
 use gpui_kit::component::input::RopeExt as _;
 use lsp_types::{
@@ -68,12 +67,16 @@ pub(crate) struct CompletionSource {
     waited: Arc<std::sync::Mutex<std::collections::HashSet<(usize, String, String)>>>,
 }
 
-/// Asks the app to load a table's columns into the completion catalog.
-pub(crate) type ColumnLoader = Rc<dyn Fn(&mut App, usize, String, String)>;
+/// Asks the app to load a table's columns into the completion catalog. `Send` so the provider's
+/// analysis can run on the background executor while the call itself is deferred to the main
+/// thread (the loader still always runs there).
+pub(crate) type ColumnLoader = Arc<dyn Fn(&mut App, usize, String, String) + Send + Sync>;
 
 /// How long the popup waits for the columns of the statement's tables to arrive before it opens
-/// without them (they are usually there within one round trip).
-const COLUMN_WAIT: Duration = Duration::from_millis(1200);
+/// without them. The columns are usually there within one round trip; a slow or failed load must
+/// not black-hole the first popup after naming a table — it only ever costs this once per table
+/// (a later popup opens immediately and picks the columns up whenever they land).
+const COLUMN_WAIT: Duration = Duration::from_millis(500);
 
 impl CompletionSource {
     pub(crate) fn new(catalog: Arc<std::sync::RwLock<CompletionCatalog>>) -> Self {
@@ -234,81 +237,78 @@ impl CompletionProvider for SqlCompletionProvider {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<CompletionResponse>> {
-        let key_value = self
-            .source
-            .scope
-            .read()
-            .expect("completion scope lock")
-            .key_value;
-        if key_value {
-            return Task::ready(Ok(redis_completion(&self.source, text, offset)));
-        }
-        let sql_text = text.to_string();
-        let dialect = self
-            .source
-            .scope
-            .read()
-            .expect("completion scope lock")
-            .dialect;
-        let context = sql::completion_context(&sql_text, offset, dialect);
-        // Anchor the replacement range explicitly. gpui's completion menu derives it from the
-        // offset of the *first* keystroke that opened the menu (`trigger_start_offset`), so
-        // accepting "SELECT" after typing "sele" inserts at the wrong place ("seSELECT"). An
-        // explicit `text_edit` overrides that range with the real identifier fragment
-        // (`prefix_start..offset`).
-        let range = replacement_range(text, &context, offset);
-        let respond = move |source: &CompletionSource, context: &sql::SqlCompletionContext| {
-            let mut items = build_items(source, context);
-            for item in &mut items {
-                item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
-                    range,
-                    new_text: item.label.clone(),
-                }));
-            }
-            CompletionResponse::Array(items)
+        // The keystroke path: everything heavy (materializing the text, the statement scan, the
+        // `sqlparser` tokenize, the catalog filter) runs on the background executor — the UI
+        // thread here only clones the rope (an O(log N) tree share) and reads the scope, so a
+        // multi-MB buffer or a huge catalog never blocks the next keystroke (补全重活全部后台化).
+        let (key_value, dialect) = {
+            let scope = self.source.scope.read().expect("completion scope lock");
+            (scope.key_value, scope.dialect)
         };
-
-        // Where columns belong, wait (briefly) for the statement's tables' columns instead of
-        // opening on table names: the first popup after naming a table is the one that matters.
-        let missing = if context.suppress || context.kind == sql::SqlCompletionKind::Table {
-            Vec::new()
-        } else {
-            self.source
-                .missing_columns(&self.source.column_targets(&context))
-        };
-        let connection = self
-            .source
-            .scope
-            .read()
-            .expect("completion scope lock")
-            .connection_index;
-        let (Some(loader), Some(connection)) = (self.source.load_columns.clone(), connection)
-        else {
-            return Task::ready(Ok(respond(&self.source, &context)));
-        };
-        if missing.is_empty() {
-            return Task::ready(Ok(respond(&self.source, &context)));
-        }
-        for (database, table) in missing.clone() {
-            let loader = loader.clone();
-            // Deferred: the app may be mid-update while the editor asks for completions.
-            cx.defer(move |cx| loader(cx, connection, database, table));
-        }
-        // Wait for a target only the first time it is asked for: a load that failed or was too slow
-        // then does not delay every later popup by the whole COLUMN_WAIT.
-        let waiting = self.source.take_unwaited(connection, &missing);
-        if waiting.is_empty() {
-            return Task::ready(Ok(respond(&self.source, &context)));
-        }
         let source = self.source.clone();
+        let rope = text.clone();
+        if key_value {
+            return cx
+                .background_spawn(async move { Ok(redis_completion(&source, &rope, offset)) });
+        }
+        // The outer task keeps its own handle (it reads the scope / loader after the analysis),
+        // the analysis future moves the shared `Arc`-backed source in.
+        let outer = source.clone();
         cx.spawn(async move |cx| {
-            let started = std::time::Instant::now();
-            while started.elapsed() < COLUMN_WAIT && !source.missing_columns(&waiting).is_empty() {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
+            let analysis = cx.background_spawn(async move {
+                let sql_text = rope.to_string();
+                let context = sql::completion_context(&sql_text, offset, dialect);
+                // Anchor the replacement range explicitly. gpui's completion menu derives it from
+                // the offset of the *first* keystroke that opened the menu (`trigger_start_offset`),
+                // so accepting "SELECT" after typing "sele" inserts at the wrong place
+                // ("seSELECT"). An explicit `text_edit` overrides that range with the real
+                // identifier fragment (`prefix_start..offset`).
+                let range = replacement_range(&rope, &context, offset);
+                // Where columns belong, the statement's tables' columns must be in the catalog;
+                // anything missing kicks off a load below.
+                let missing = if context.suppress || context.kind == sql::SqlCompletionKind::Table {
+                    Vec::new()
+                } else {
+                    source.missing_columns(&source.column_targets(&context))
+                };
+                (context, range, missing)
+            });
+            let (context, range, missing) = analysis.await;
+
+            // Kick off the column loads and wait (briefly) for the statement's tables' columns
+            // instead of opening on table names: the first popup after naming a table is the one
+            // that matters. Loads are deferred to the main thread; the wait runs here so it never
+            // blocks a keystroke, and it only ever covers a target the first time it is asked for
+            // — a load that failed or was too slow then does not delay every later popup by the
+            // whole [`COLUMN_WAIT`].
+            let source = outer;
+            let connection = source
+                .scope
+                .read()
+                .expect("completion scope lock")
+                .connection_index;
+            if let (Some(loader), Some(connection)) = (source.load_columns.clone(), connection) {
+                if !missing.is_empty() {
+                    for (database, table) in missing.clone() {
+                        let loader = loader.clone();
+                        // Deferred: the app may be mid-update while the editor asks for completions.
+                        cx.update(|cx| cx.defer(move |cx| loader(cx, connection, database, table)));
+                    }
+                    let waiting = source.take_unwaited(connection, &missing);
+                    if !waiting.is_empty() {
+                        let started = std::time::Instant::now();
+                        while started.elapsed() < COLUMN_WAIT
+                            && !source.missing_columns(&waiting).is_empty()
+                        {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(40))
+                                .await;
+                        }
+                    }
+                }
             }
-            Ok(respond(&source, &context))
+            let respond = cx.background_spawn(async move { Ok(respond(&source, &context, range)) });
+            respond.await
         })
     }
 
@@ -325,6 +325,23 @@ impl CompletionProvider for SqlCompletionProvider {
             .key_value;
         completion_trigger_text(key_value, new_text)
     }
+}
+
+/// The completion response for a caret `context`: the ranked items, each anchored to the typed
+/// fragment's `range`.
+fn respond(
+    source: &CompletionSource,
+    context: &sql::SqlCompletionContext,
+    range: Range,
+) -> CompletionResponse {
+    let mut items = build_items(source, context);
+    for item in &mut items {
+        item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
+            range,
+            new_text: item.label.clone(),
+        }));
+    }
+    CompletionResponse::Array(items)
 }
 
 /// The completion groups, in the order the popup lists them: the fields of the statement at hand,
@@ -809,13 +826,18 @@ fn lower_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// Filter `items` by the typed `prefix`, de-duplicate, rank them and keep the popup's 64 closest
 /// candidates (the Redis path's entry point over already-built items).
 /// Build the response for a key-value (Redis) editor: commands plus the current database's keys.
-fn redis_completion(source: &CompletionSource, text: &Rope, offset: usize) -> CompletionResponse {
-    let Some((prefix, prefix_start)) = redis_prefix(&text.to_string(), offset) else {
+/// Only the caret's line is materialized — the fragment completion matches never spans lines, so
+/// copying the whole buffer per keystroke was pure waste (Redis 每键只物化当前行).
+fn redis_completion(source: &CompletionSource, rope: &Rope, offset: usize) -> CompletionResponse {
+    let point = rope.offset_to_point(offset);
+    let line = rope.slice_line(point.row).to_string();
+    let Some((prefix, prefix_start)) = redis_prefix(&line, point.column) else {
         return CompletionResponse::Array(Vec::new());
     };
+    let line_start = rope.line_start_offset(point.row);
     let range = Range::new(
-        text.offset_to_position(prefix_start),
-        text.offset_to_position(offset),
+        rope.offset_to_position(line_start + prefix_start),
+        rope.offset_to_position(offset),
     );
     let mut items = redis_items(source, &prefix);
     for item in &mut items {
@@ -1104,6 +1126,35 @@ mod tests {
         let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
         assert!(labels.contains(&"user:1"));
         assert!(labels.contains(&"user:2"));
+    }
+
+    #[test]
+    fn redis_completion_reads_only_the_carets_line() {
+        // The fragment completion matches never spans lines: with the caret on the second line the
+        // prefix and the replacement range come from that line alone, and the buffer is never
+        // materialized (per-key the provider copies one line, not the whole text).
+        let source = redis_source(&["user:1", "user:2"]);
+        let text = "GET user:1\nSET us";
+        let response = redis_completion(&source, &Rope::from(text), text.len());
+        let CompletionResponse::Array(items) = response else {
+            panic!("expected an array response");
+        };
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert!(labels.contains(&"user:1"), "{labels:?}");
+        assert!(labels.contains(&"user:2"), "{labels:?}");
+        let edit = match items
+            .iter()
+            .find(|item| item.label == "user:1")
+            .and_then(|item| item.text_edit.as_ref())
+        {
+            Some(CompletionTextEdit::Edit(edit)) => edit,
+            other => panic!("expected an explicit text edit, got {other:?}"),
+        };
+        assert_eq!(edit.new_text, "user:1");
+        assert_eq!(edit.range.start.line, 1);
+        assert_eq!(edit.range.start.character, 4); // after "SET "
+        assert_eq!(edit.range.end.line, 1);
+        assert_eq!(edit.range.end.character, 6); // "SET us".len()
     }
 
     fn schema_scope(schema: Option<&str>) -> CompletionScope {
