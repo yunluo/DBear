@@ -89,8 +89,8 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 计算列统计(分布) | Calc 面板:选中区域本地聚合 9 种函数(计数/去重计数/空值计数/求和/平均值/最小值/最大值/中位数/众数),函数添加/移除/重置,按列分组,数字/字符串比较切换,底栏 Σ 按钮 + Ctrl+Alt+F6 (`ad0ae14`) | ✅ | 对齐 DBeaver Calc 面板;DBeaver 另有独立的 Grouping(GROUP BY) 面板待做 |
 | 数据着色(行/列规则) | 自定义颜色:每表持久化规则(列、操作符 =/<>/>/>=/</<=/LIKE/NOT LIKE/ILIKE/REGEX 或数值区间渐变,整行/仅当前列,前景/背景色 #RRGGBB + 快捷色板),网格与记录视图实时着色,右键单元格/列头入口 (`a9881b1`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Color Settings;规则存 settings.json(`grid_color_rules`,设置版本 22),查询结果按连接+SQL 记忆 |
 | 引用表导航(References) | 引用导航:右键单元格/列头「引用导航」子菜单列当前表外键(跳转到被引用表并按关联列过滤,支持复合外键/SQLite 隐式主键/多选行 OR 过滤)与「引用本表的表…」弹窗(后台扫描引用当前表的表,点击跳转并按关联列过滤);外键单元格显示 ↗ 跳转按钮(DBeaver value hint);目标表复用/新开数据页签自动切到数据子页并应用过滤,脏数据走未保存确认;可编辑查询结果网格同样加载外键 (`91dc3c4`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Navigate Foreign Key/References;DBeaver 反向引用在菜单内嵌,DBear 用列表弹窗 |
-| 虚拟键(虚拟唯一键/虚拟外键) | 虚拟结构:右键网格/列头「虚拟结构」子菜单与表属性「虚拟」页可编辑;虚拟唯一键(名称+列勾选)为无主键表提供行标识,保存 UPDATE/DELETE 与生成 SQL 改用第一个可用虚拟键作 WHERE 条件;虚拟外键(名称/目标表/源列/目标列,逗号分隔按序对应)并入引用导航(网格 ↗ 图标、引用导航子菜单、引用本表反向扫描);存 settings.json `grid_virtual_structures`(设置版本 23,按连接/库/表) (`c1e887d`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Virtual Structure 的 Virtual Unique Keys / Virtual Foreign Keys;虚拟表达式列未做,列映射按顺序对应 |
-| 虚拟列(表达式) | — | ⏳ | 对齐 DBeaver Virtual Columns(JEXL 客户端表达式列) |
+| 虚拟键(虚拟唯一键/虚拟外键) | 虚拟结构:右键网格/列头「虚拟结构」子菜单与表属性「虚拟」页可编辑;虚拟唯一键(名称+列勾选)为无主键表提供行标识,保存 UPDATE/DELETE 与生成 SQL 改用第一个可用虚拟键作 WHERE 条件;虚拟外键(名称/目标表/源列/目标列,逗号分隔按序对应)并入引用导航(网格 ↗ 图标、引用导航子菜单、引用本表反向扫描);存 settings.json `grid_virtual_structures`(设置版本 27,按连接/库/表) (`c1e887d`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Virtual Structure 的 Virtual Unique Keys / Virtual Foreign Keys;列映射按顺序对应 |
+| 虚拟列(表达式) | 表属性「虚拟」页/网格右键菜单「虚拟列…」编辑对话框(名称+表达式,实时校验解析),数据网格真实列尾追加计算列(函数图标+表达式 tooltip),按行求值(暂存/编辑中的值参与),NULL 显示空;自研小型表达式求值器 `grid_expr`(列引用/算术/比较/三值逻辑/字符串拼接/IF·COALESCE·LOWER·SUBSTR·ROUND 等 17 个函数,AST 缓存零依赖),存 `grid_virtual_structures.columns` (`3854111`) | ✅ | 对齐 DBeaver Virtual Columns(JEXL);第一版仅显示:排序/过滤/编辑/导出/汇总不参与,列宽固定 |
 
 ## 4. SQL 编辑器与执行
 
@@ -223,7 +223,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-1. 虚拟列(表达式)、SQL 模板、Grouping(GROUP BY) 面板
+1. SQL 模板、Grouping(GROUP BY) 面板
 2. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
