@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 26;
+const SETTINGS_VERSION: u32 = 27;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -376,10 +376,25 @@ pub struct VirtualForeignKey {
     pub referenced_columns: Vec<String>,
 }
 
-/// The client-side virtual structures (虚拟结构) remembered for one table: virtual unique keys and
-/// virtual foreign keys. Stored per connection/database/table in settings, never in the database.
+/// One client-side virtual column for a table (DBeaver's Virtual Column): a name plus an
+/// expression over the row's real columns, evaluated for display only and never written back to
+/// the database.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualColumn {
+    #[serde(default)]
+    pub name: String,
+    /// The expression over the row's columns (bare identifiers reference column values).
+    #[serde(default)]
+    pub expression: String,
+}
+
+/// The client-side virtual structures (虚拟结构) remembered for one table: virtual columns,
+/// virtual unique keys and virtual foreign keys. Stored per connection/database/table in
+/// settings, never in the database.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GridVirtualStructure {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<VirtualColumn>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unique_keys: Vec<VirtualUniqueKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -388,7 +403,7 @@ pub struct GridVirtualStructure {
 
 impl GridVirtualStructure {
     pub fn is_empty(&self) -> bool {
-        self.unique_keys.is_empty() && self.foreign_keys.is_empty()
+        self.columns.is_empty() && self.unique_keys.is_empty() && self.foreign_keys.is_empty()
     }
 }
 
@@ -2078,6 +2093,10 @@ mod tests {
         assert!(!empty_json.contains("grid_virtual_structures"));
 
         let structure = GridVirtualStructure {
+            columns: vec![VirtualColumn {
+                name: "full_price".to_string(),
+                expression: "price * quantity".to_string(),
+            }],
             unique_keys: vec![VirtualUniqueKey {
                 name: "KEY_1".to_string(),
                 columns: vec!["code".to_string(), "region".to_string()],
@@ -2103,6 +2122,7 @@ mod tests {
         let minimal: GridVirtualStructure =
             serde_json::from_str(r#"{ "unique_keys": [{ "name": "K" }] }"#)
                 .expect("parse minimal virtual structure");
+        assert!(minimal.columns.is_empty());
         assert_eq!(minimal.unique_keys.len(), 1);
         assert!(minimal.unique_keys[0].columns.is_empty());
         assert!(minimal.foreign_keys.is_empty());

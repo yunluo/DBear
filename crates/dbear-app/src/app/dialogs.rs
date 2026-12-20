@@ -85,6 +85,8 @@ impl AppView {
                 Some(DialogKind::VirtualKeys)
             } else if self.virtual_fk_dialog.is_some() {
                 Some(DialogKind::VirtualForeignKey)
+            } else if self.virtual_column_dialog.is_some() {
+                Some(DialogKind::VirtualColumns)
             } else if self.grid_filter_value_dialog.is_some() {
                 Some(DialogKind::GridFilterValue)
             } else if self.grid_filter_settings_dialog.is_some() {
@@ -139,6 +141,7 @@ impl AppView {
             Some(DialogKind::References) => self.open_references_dialog(window, cx),
             Some(DialogKind::VirtualKeys) => self.open_virtual_keys_dialog(window, cx),
             Some(DialogKind::VirtualForeignKey) => self.open_virtual_fk_dialog(window, cx),
+            Some(DialogKind::VirtualColumns) => self.open_virtual_columns_dialog(window, cx),
             Some(DialogKind::GridFilterValue) => self.open_grid_filter_value_modal(window, cx),
             Some(DialogKind::GridFilterSettings) => {
                 self.open_grid_filter_settings_modal(window, cx)

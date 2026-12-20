@@ -1,14 +1,16 @@
-//! Client-side virtual structures (虚拟结构): virtual unique keys and virtual foreign keys, stored
-//! per table in settings and never in the database (DBeaver's Virtual Structure Editor).
+//! Client-side virtual structures (虚拟结构): virtual columns, virtual unique keys and virtual
+//! foreign keys, stored per table in settings and never in the database (DBeaver's Virtual
+//! Structure Editor).
 //!
 //! Virtual unique keys make tables without a database primary key editable safely: the first
 //! usable key becomes the grid's row identity for `UPDATE`/`DELETE` and generated SQL instead of
 //! the "every column" fallback. Virtual foreign keys feed reference navigation (`grid_references`)
-//! when the database has no physical foreign-key constraint.
+//! when the database has no physical foreign-key constraint. Virtual columns (表达式列,
+//! `grid_expr`) render a computed column at the grid's right edge.
 
 use super::dialogs::{DIALOG_ENTRANCE, take_dialog_focus};
 use super::*;
-use dbear_config::{GridVirtualStructure, VirtualForeignKey, VirtualUniqueKey};
+use dbear_config::{GridVirtualStructure, VirtualColumn, VirtualForeignKey, VirtualUniqueKey};
 use dbear_core::ForeignKeyDef;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::DialogButtonProps;
@@ -294,6 +296,69 @@ impl VirtualForeignKeyDialog {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
     }
+}
+
+/// The 虚拟列 dialog: a working copy of one table's virtual (expression) columns.
+pub(super) struct VirtualColumnsDialog {
+    pub(super) key: String,
+    pub(super) title: String,
+    /// The table's real column names (the expression's inputs).
+    pub(super) table_columns: Vec<String>,
+    pub(super) vcols: Vec<VirtualColumn>,
+    pub(super) selected: Option<usize>,
+    pub(super) name_input: Option<Entity<TextInput>>,
+    pub(super) expression_input: Option<Entity<TextInput>>,
+    pub(super) error: Option<String>,
+}
+
+impl VirtualColumnsDialog {
+    fn selected_column(&self) -> Option<&VirtualColumn> {
+        self.selected.and_then(|index| self.vcols.get(index))
+    }
+
+    pub(super) fn update_theme(&self, theme: Theme, cx: &mut Context<'_, AppView>) {
+        for input in [self.name_input.clone(), self.expression_input.clone()]
+            .into_iter()
+            .flatten()
+        {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
+    }
+}
+
+/// Validate the 虚拟列 working copy: every column needs a unique non-empty name and a non-empty
+/// expression that parses (unknown column names inside the expression are allowed — they read as
+/// NULL, so an expression still works on tables where the column occasionally disappears).
+fn validate_virtual_columns(vcols: &[VirtualColumn]) -> Result<Vec<VirtualColumn>, String> {
+    for column in vcols {
+        let name = column.name.trim();
+        if name.is_empty() {
+            return Err(t!("grid.virtual.error_empty_name").to_string());
+        }
+        if vcols.iter().any(|other| {
+            other.name.trim().eq_ignore_ascii_case(name) && !std::ptr::eq(other, column)
+        }) {
+            return Err(t!("grid.virtual.error_duplicate_name", name = name.trim()).to_string());
+        }
+        if column.expression.trim().is_empty() {
+            return Err(t!("grid.virtual.error_empty_expression", name = name.trim()).to_string());
+        }
+        if let Err(error) = super::grid_expr::VirtualExpr::parse(&column.expression) {
+            return Err(format!(
+                "{} {}: {}",
+                t!("grid.virtual.expression_error"),
+                name.trim(),
+                error
+            ));
+        }
+    }
+    Ok(vcols
+        .iter()
+        .map(|column| VirtualColumn {
+            name: column.name.trim().to_string(),
+            expression: column.expression.trim().to_string(),
+        })
+        .collect())
 }
 
 impl GridView {
@@ -1480,6 +1545,15 @@ impl AppView {
                 },
             )),
         );
+        items.push(
+            PopupMenuItem::new(t!("grid.virtual.columns_menu").to_string()).on_click(cx.listener(
+                move |this, _event, _window, cx| {
+                    this.context_menu = None;
+                    this.start_virtual_columns_dialog(grid_id, cx);
+                    cx.notify();
+                },
+            )),
+        );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.min_w(px(180.0));
             for item in items {
@@ -1488,6 +1562,560 @@ impl AppView {
             menu
         });
         PopupMenuItem::submenu(t!("grid.virtual.menu").to_string(), menu)
+    }
+
+    /// Open the 虚拟列 dialog for a table grid (DBeaver's virtual columns: name + client-side
+    /// expression, evaluated only in the grid).
+    pub(super) fn start_virtual_columns_dialog(
+        &mut self,
+        grid_id: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(grid) = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+            .cloned()
+        else {
+            return;
+        };
+        let (key, title, table_columns, vcols) = {
+            let grid = grid.read(cx);
+            let Some(key) = virtual_structure_key_for_state(&grid.state) else {
+                return;
+            };
+            let table_columns: Vec<String> = grid
+                .state
+                .all_columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect();
+            if table_columns.is_empty() {
+                return;
+            }
+            let structure = self
+                .grid_virtual_structures
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            (
+                key,
+                grid.state.table.clone(),
+                table_columns,
+                structure.columns,
+            )
+        };
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let selected = (!vcols.is_empty()).then_some(0);
+        let name_input = make_virtual_input(
+            theme,
+            vcols
+                .first()
+                .map(|column| column.name.clone())
+                .unwrap_or_default(),
+            t!("grid.virtual.name").to_string(),
+            weak.clone(),
+            |app, text, cx| app.virtual_column_name_changed(text, cx),
+            cx,
+        );
+        let expression_input = make_virtual_input(
+            theme,
+            vcols
+                .first()
+                .map(|column| column.expression.clone())
+                .unwrap_or_default(),
+            t!("grid.virtual.expression").to_string(),
+            weak,
+            |app, text, cx| app.virtual_column_expression_changed(text, cx),
+            cx,
+        );
+        self.virtual_column_dialog = Some(VirtualColumnsDialog {
+            key,
+            title,
+            table_columns,
+            selected,
+            vcols,
+            name_input: Some(name_input),
+            expression_input: Some(expression_input),
+            error: None,
+        });
+        self.dialog_focus_done = false;
+        cx.notify();
+    }
+
+    fn virtual_column_name_changed(&mut self, text: &str, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.virtual_column_dialog.as_mut()
+            && let Some(column) = dialog
+                .selected
+                .and_then(|index| dialog.vcols.get_mut(index))
+        {
+            column.name = text.to_string();
+            dialog.error = None;
+        }
+        cx.notify();
+    }
+
+    fn virtual_column_expression_changed(&mut self, text: &str, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.virtual_column_dialog.as_mut()
+            && let Some(column) = dialog
+                .selected
+                .and_then(|index| dialog.vcols.get_mut(index))
+        {
+            column.expression = text.to_string();
+            dialog.error = None;
+        }
+        cx.notify();
+    }
+
+    fn virtual_column_select(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let changed = if let Some(dialog) = self.virtual_column_dialog.as_mut() {
+            if index >= dialog.vcols.len() {
+                return;
+            }
+            dialog.selected = Some(index);
+            dialog.error = None;
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.sync_virtual_column_inputs(cx);
+            cx.notify();
+        }
+    }
+
+    fn sync_virtual_column_inputs(&mut self, cx: &mut Context<'_, Self>) {
+        let selected = self.virtual_column_dialog.as_ref().map(|dialog| {
+            (
+                dialog
+                    .selected_column()
+                    .map(|column| column.name.clone())
+                    .unwrap_or_default(),
+                dialog
+                    .selected_column()
+                    .map(|column| column.expression.clone())
+                    .unwrap_or_default(),
+                dialog.name_input.clone(),
+                dialog.expression_input.clone(),
+            )
+        });
+        if let Some((name, expression, name_input, expression_input)) = selected {
+            if let Some(input) = name_input {
+                input.update(cx, |input, cx| input.set_text(name, cx));
+            }
+            if let Some(input) = expression_input {
+                input.update(cx, |input, cx| input.set_text(expression, cx));
+            }
+        }
+    }
+
+    fn virtual_column_add(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.virtual_column_dialog.as_mut() else {
+            return;
+        };
+        let mut number = dialog.vcols.len() + 1;
+        loop {
+            let name = t!("grid.virtual.column_default", n = number).to_string();
+            if !dialog
+                .vcols
+                .iter()
+                .any(|column| column.name.eq_ignore_ascii_case(&name))
+            {
+                dialog.vcols.push(VirtualColumn {
+                    name,
+                    expression: String::new(),
+                });
+                break;
+            }
+            number += 1;
+        }
+        dialog.selected = Some(dialog.vcols.len() - 1);
+        dialog.error = None;
+        self.sync_virtual_column_inputs(cx);
+        cx.notify();
+    }
+
+    fn virtual_column_remove(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.virtual_column_dialog.as_mut() else {
+            return;
+        };
+        let Some(index) = dialog.selected else {
+            return;
+        };
+        if index >= dialog.vcols.len() {
+            return;
+        }
+        dialog.vcols.remove(index);
+        dialog.selected = if dialog.vcols.is_empty() {
+            None
+        } else {
+            Some(index.min(dialog.vcols.len() - 1))
+        };
+        dialog.error = None;
+        self.sync_virtual_column_inputs(cx);
+        cx.notify();
+    }
+
+    pub(super) fn virtual_columns_cancel(&mut self, cx: &mut Context<'_, Self>) {
+        if self.virtual_column_dialog.take().is_some() {
+            self.dialog_focus_done = false;
+            cx.notify();
+        }
+    }
+
+    fn virtual_columns_submit(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let Some(dialog) = self.virtual_column_dialog.as_ref() else {
+            return false;
+        };
+        let vcols = match validate_virtual_columns(&dialog.vcols) {
+            Ok(vcols) => vcols,
+            Err(message) => {
+                if let Some(dialog) = self.virtual_column_dialog.as_mut() {
+                    dialog.error = Some(message);
+                }
+                cx.notify();
+                return false;
+            }
+        };
+        let key = dialog.key.clone();
+        let mut structure = self
+            .grid_virtual_structures
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        structure.columns = vcols;
+        self.virtual_column_dialog = None;
+        self.dialog_focus_done = false;
+        self.store_virtual_structure(key, structure, cx);
+        true
+    }
+
+    pub(super) fn open_virtual_columns_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (title, footer) = app.update(cx, |app, cx| {
+                let name = app
+                    .virtual_column_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.title.clone())
+                    .unwrap_or_default();
+                (
+                    t!("grid.virtual.columns_title", table = name).to_string(),
+                    app.virtual_columns_dialog_footer(cx).into_any_element(),
+                )
+            });
+            let content_app = app.clone();
+            let ok_app = app.downgrade();
+            let cancel_app = app.downgrade();
+            let on_close = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .w(px(760.0))
+                .centered()
+                .content(move |content, window, cx| {
+                    let body = content_app.update(cx, |app, cx| {
+                        app.virtual_columns_dialog_body(cx).into_any_element()
+                    });
+                    if content_app
+                        .update(cx, |app, _cx| take_dialog_focus(&mut app.dialog_focus_done))
+                        && let Some(input) = content_app
+                            .read(cx)
+                            .virtual_column_dialog
+                            .as_ref()
+                            .and_then(|dialog| dialog.name_input.clone())
+                    {
+                        input.update(cx, |input, cx| input.focus_state(window, cx));
+                    }
+                    content.child(body)
+                })
+                .footer(footer)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("grid.virtual.apply").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = ok_app.update(cx, |app, cx| {
+                                app.virtual_columns_submit(cx);
+                            });
+                            false
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = cancel_app.update(cx, |app, cx| app.virtual_columns_cancel(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.virtual_columns_cancel(cx));
+                })
+        });
+    }
+
+    fn virtual_columns_dialog_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .w_full()
+            .h(px(46.0))
+            .child(ui::button(
+                "virtual-columns-cancel",
+                t!("form.cancel").to_string(),
+                ButtonKind::Normal,
+                theme,
+                cx.listener(|this, _event, _window, cx| this.virtual_columns_cancel(cx)),
+            ))
+            .child(ui::button(
+                "virtual-columns-apply",
+                t!("grid.virtual.apply").to_string(),
+                ButtonKind::Default,
+                theme,
+                cx.listener(|this, _event, _window, cx| {
+                    this.virtual_columns_submit(cx);
+                }),
+            ))
+    }
+
+    fn virtual_columns_dialog_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let Some(dialog) = self.virtual_column_dialog.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut columns_list = div()
+            .id("virtual-column-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .w_full()
+            .h(px(360.0))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.input_bg))
+            .overflow_y_scroll();
+        if dialog.vcols.is_empty() {
+            columns_list = columns_list.child(
+                div()
+                    .p_2()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.virtual.empty_columns").to_string()),
+            );
+        } else {
+            for (index, column) in dialog.vcols.iter().enumerate() {
+                let selected = dialog.selected == Some(index);
+                columns_list = columns_list.child(
+                    div()
+                        .id(SharedString::from(format!("virtual-column-row-{index}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .h(px(24.0))
+                        .flex_none()
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .when(selected, |row| {
+                            row.bg(rgb(theme.tree_selected_bg))
+                                .text_color(rgb(theme.tree_selected_text))
+                        })
+                        .when(!selected, |row| {
+                            row.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                        })
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            this.virtual_column_select(index, cx);
+                        }))
+                        .child(tree_icon("icons/function.svg", theme.primary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(12.0))
+                                .child(column.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(150.0))
+                                .flex_none()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme.text_muted))
+                                .child(column.expression.clone()),
+                        ),
+                );
+            }
+        }
+        let selected = dialog.selected_column();
+        let name_input = dialog
+            .name_input
+            .clone()
+            .map(|input| div().h(px(24.0)).w_full().child(input).into_any_element())
+            .unwrap_or_else(|| div().into_any_element());
+        let expression_input = dialog
+            .expression_input
+            .clone()
+            .map(|input| div().h(px(24.0)).w_full().child(input).into_any_element())
+            .unwrap_or_else(|| div().into_any_element());
+        let mut right = div().flex().flex_col().gap_2().flex_1().min_w(px(0.0));
+        if selected.is_some() {
+            right = right
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("grid.virtual.name").to_string()),
+                        )
+                        .child(name_input),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("grid.virtual.expression").to_string()),
+                        )
+                        .child(expression_input),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("grid.virtual.column_hint").to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .truncate()
+                        .child(format!(
+                            "{}: {}",
+                            t!("grid.virtual.available_columns"),
+                            dialog.table_columns.join(", ")
+                        )),
+                );
+            if let Some(column) = selected {
+                let parsed = super::grid_expr::VirtualExpr::parse(&column.expression);
+                right = right.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(if column.expression.trim().is_empty() {
+                            rgb(theme.text_muted)
+                        } else if parsed.is_ok() {
+                            rgb(theme.success)
+                        } else {
+                            rgb(theme.danger)
+                        })
+                        .child(match parsed {
+                            Err(_) if column.expression.trim().is_empty() => String::new(),
+                            Ok(expr) => {
+                                let names = expr.referenced_columns();
+                                if names.is_empty() {
+                                    t!("grid.virtual.expression_ok").to_string()
+                                } else {
+                                    format!(
+                                        "{}: {}",
+                                        t!("grid.virtual.expression_ok"),
+                                        names.join(", ")
+                                    )
+                                }
+                            }
+                            Err(error) => {
+                                format!("{}: {error}", t!("grid.virtual.expression_error"))
+                            }
+                        }),
+                );
+            }
+        } else {
+            right = right.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.editor_bg))
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("grid.virtual.select_hint").to_string()),
+            );
+        }
+        if let Some(error) = dialog.error.as_ref() {
+            right = right.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.danger))
+                    .child(error.clone()),
+            );
+        }
+        let left = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(240.0))
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.text_muted))
+                            .child(t!("grid.virtual.columns_list").to_string()),
+                    )
+                    .child(div().flex_1())
+                    .child(ui::plain_button(
+                        "virtual-column-add",
+                        "+".to_string(),
+                        true,
+                        theme,
+                        cx.listener(|this, _event, _window, cx| this.virtual_column_add(cx)),
+                    ))
+                    .child(ui::plain_button(
+                        "virtual-column-remove",
+                        "−".to_string(),
+                        dialog.selected.is_some(),
+                        theme,
+                        cx.listener(|this, _event, _window, cx| this.virtual_column_remove(cx)),
+                    )),
+            )
+            .child(columns_list);
+        div()
+            .flex()
+            .flex_row()
+            .gap_3()
+            .w_full()
+            .child(left)
+            .child(right)
+            .into_any_element()
     }
 }
 

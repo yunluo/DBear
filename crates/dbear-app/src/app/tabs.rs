@@ -1715,21 +1715,45 @@ impl AppView {
             header
         };
 
+        let column_rows = structure
+            .columns
+            .iter()
+            .map(|column| {
+                (
+                    "icons/function.svg",
+                    vec![column.name.clone(), column.expression.clone()],
+                )
+            })
+            .collect::<Vec<_>>();
         let columns_section = div()
             .flex()
             .flex_col()
             .gap_1()
             .flex_1()
             .min_w(px(0.0))
-            .child(section_header("grid.props.virtual_columns", None))
+            .child(section_header(
+                "grid.props.virtual_columns",
+                Some(
+                    ui::plain_button(
+                        "props-virtual-columns",
+                        t!("grid.virtual.edit_columns").to_string(),
+                        true,
+                        theme,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.start_virtual_columns_dialog(grid_id, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+            ))
             .child(Self::props_grid(
                 theme,
                 &labels(&[
                     ("grid.props.col_name", 90.0),
-                    ("grid.props.col_type", 80.0),
                     ("grid.props.col_expression", 0.0),
                 ]),
-                Vec::new(),
+                column_rows,
             ));
         let key_rows = structure
             .unique_keys

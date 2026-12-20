@@ -2675,6 +2675,8 @@ enum DialogKind {
     VirtualKeys,
     /// The 虚拟外键 modal.
     VirtualForeignKey,
+    /// The 虚拟列 modal.
+    VirtualColumns,
     /// The column menu's 过滤值 prompt.
     GridFilterValue,
     /// The column menu's 排序/过滤设置 editor.
@@ -3098,9 +3100,10 @@ pub struct AppView {
     /// The 引用表 (incoming foreign keys) modal and its stale-load token.
     references_dialog: Option<ReferencesDialog>,
     next_references_token: u64,
-    /// The 虚拟唯一键 / 虚拟外键 modals.
+    /// The 虚拟唯一键 / 虚拟外键 / 虚拟列 modals.
     virtual_key_dialog: Option<VirtualKeysDialog>,
     virtual_fk_dialog: Option<VirtualForeignKeyDialog>,
+    virtual_column_dialog: Option<grid_virtual::VirtualColumnsDialog>,
     /// The column menu's 过滤值 prompt / 排序/过滤设置 editor, open while editing one grid.
     grid_filter_value_dialog: Option<GridFilterValueDialog>,
     grid_filter_settings_dialog: Option<GridFilterSettingsDialog>,
@@ -3794,6 +3797,7 @@ pub(crate) mod grid_colors;
 mod grid_column_menu;
 mod grid_commit;
 mod grid_document;
+mod grid_expr;
 mod grid_fields;
 mod grid_fill;
 mod grid_filter_completion;
@@ -4332,6 +4336,7 @@ impl AppView {
             next_references_token: 0,
             virtual_key_dialog: None,
             virtual_fk_dialog: None,
+            virtual_column_dialog: None,
             grid_filter_value_dialog: None,
             grid_filter_settings_dialog: None,
             next_optimize_token: 0,
@@ -6134,6 +6139,9 @@ impl AppView {
             dialog.update_theme(theme, cx);
         }
         if let Some(dialog) = self.virtual_fk_dialog.as_ref() {
+            dialog.update_theme(theme, cx);
+        }
+        if let Some(dialog) = self.virtual_column_dialog.as_ref() {
             dialog.update_theme(theme, cx);
         }
         for input in &self.param_bind_rows {

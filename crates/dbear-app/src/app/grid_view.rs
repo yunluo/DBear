@@ -20,6 +20,10 @@ pub(super) struct ColumnDerivatives {
     /// Display column -> the first foreign key that uses it (an index into `all_foreign_keys()`'s
     /// order: real keys first, virtual ones after — `navigate_fk_cell` relies on that order).
     fk_map: Arc<BTreeMap<usize, usize>>,
+    /// The table's virtual (expression) columns, rendered after the real display columns, with
+    /// their parsed trees (`None` where an expression failed to parse — those read NULL).
+    vcolumns: Arc<Vec<dbear_config::VirtualColumn>>,
+    exprs: Arc<Vec<Option<super::grid_expr::VirtualExpr>>>,
     /// The inputs the cache was built from, compared against the live state each frame to detect
     /// changes without re-deriving anything.
     types: Vec<String>,
@@ -300,22 +304,31 @@ impl Render for GridView {
         };
         let show_comments = !key_page && self.show_column_comments(cx);
         // The hidden fields are kept at the tail of `columns`/`column_widths`, so only the leading
-        // `visible_columns` entries are drawn.
+        // `visible_columns` entries are drawn. The table's virtual (expression) columns follow
+        // them at a default width each.
         let visible_count = self.state.visible_columns.min(self.state.columns.len());
+        let (vcolumns, exprs) = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| (Arc::clone(&cached.vcolumns), Arc::clone(&cached.exprs)))
+            .unwrap_or_default();
+        let vcol_count = vcolumns.len();
         // Only the visible slice is materialized: the whole widths vector used to be cloned every
         // frame and then sliced again (每帧全列宽克隆).
-        let widths: Arc<Vec<f32>> = Arc::new(
-            if self.state.column_widths.len() == self.state.columns.len() {
+        let widths: Arc<Vec<f32>> = Arc::new({
+            let mut widths = if self.state.column_widths.len() == self.state.columns.len() {
                 self.state
                     .column_widths
                     .iter()
                     .take(visible_count)
                     .copied()
-                    .collect()
+                    .collect::<Vec<f32>>()
             } else {
                 vec![GRID_COLUMN_WIDTH; visible_count]
-            },
-        );
+            };
+            widths.resize(visible_count + vcol_count, GRID_COLUMN_WIDTH);
+            widths
+        });
         let gutter_width = self.gutter_width();
         let content_width: f32 = (gutter_width + widths.iter().sum::<f32>()).max(1.0);
         // With a frozen field the trailing columns live in their own clipped, horizontally panned
@@ -394,11 +407,21 @@ impl Render for GridView {
                     }
                 }
             }
+            let vcolumns: Arc<Vec<dbear_config::VirtualColumn>> =
+                Arc::new(self.virtual_structure.columns.clone());
+            let exprs: Arc<Vec<Option<super::grid_expr::VirtualExpr>>> = Arc::new(
+                vcolumns
+                    .iter()
+                    .map(|column| super::grid_expr::VirtualExpr::parse(&column.expression).ok())
+                    .collect(),
+            );
             self.column_derivatives = Some(ColumnDerivatives {
                 names,
                 aligns,
                 types,
                 fk_map: Arc::new(map),
+                vcolumns,
+                exprs,
                 fks: real_fks.to_vec(),
                 virtual_structure: self.virtual_structure.clone(),
             });
@@ -707,6 +730,51 @@ impl Render for GridView {
                 scrolling_cells.push(cell);
             }
         }
+        // The table's virtual (expression) columns trail the real ones: a function glyph, the
+        // name, and the expression as the tooltip. They are display-only — no sort badge, filter
+        // funnel, header drag or resize — and `grid_hit` never returns them, so clicks fall
+        // through harmlessly.
+        for (vindex, vcolumn) in vcolumns.iter().enumerate() {
+            let index = visible_count + vindex;
+            let width = widths.get(index).copied().unwrap_or(GRID_COLUMN_WIDTH);
+            let tooltip = if vcolumn.expression.trim().is_empty() {
+                vcolumn.name.clone()
+            } else {
+                format!("{} = {}", vcolumn.name, vcolumn.expression)
+            };
+            let cell = div()
+                .id(SharedString::from(format!(
+                    "grid-vhead-{}-{}",
+                    self.state.id, vindex
+                )))
+                .flex()
+                .items_center()
+                .h(px(header_height))
+                .w(px(width))
+                .flex_none()
+                .px(px(6.0))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .border_r_1()
+                .border_color(rgb(theme.grid_line))
+                .child(
+                    img("icons/function.svg")
+                        .w(px(13.0))
+                        .h(px(13.0))
+                        .flex_none()
+                        .mr_1(),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.text_muted))
+                        .child(vcolumn.name.clone()),
+                )
+                .tooltip(ui::text_tooltip(tooltip));
+            scrolling_cells.push(cell.into_any_element());
+        }
         header = header.children(fixed_cells);
         if frozen_split > 0 {
             header = header.child(scrolling_column_group(
@@ -846,6 +914,68 @@ impl Render for GridView {
                         let mut display_texts: Vec<String> = Vec::with_capacity(column_count);
                         let mut null_flags: Vec<bool> = Vec::with_capacity(column_count);
                         for index in 0..column_count {
+                            if index >= visible_count {
+                                // A virtual (expression) column: evaluated over this row's live
+                                // values — staged and edited cells participate, so the computed
+                                // column follows what the user is typing. NULL renders empty.
+                                let value = exprs
+                                    .get(index - visible_count)
+                                    .and_then(|expr| {
+                                        expr.as_ref().map(|expr| {
+                                            expr.eval(&|name| {
+                                                let Some(position) =
+                                                    column_names.iter().position(|candidate| {
+                                                        candidate.eq_ignore_ascii_case(name)
+                                                    })
+                                                else {
+                                                    return Some(CellValue::Null);
+                                                };
+                                                if let Some(staged) =
+                                                    insert.and_then(|row| row.get(&position))
+                                                {
+                                                    return Some(match staged {
+                                                        Some(value) => {
+                                                            CellValue::Text(value.clone())
+                                                        }
+                                                        None => CellValue::Null,
+                                                    });
+                                                }
+                                                if let Some(edited) = data_row
+                                                    .and_then(|data| edits.get(&(data, position)))
+                                                {
+                                                    return Some(match edited {
+                                                        Some(value) => {
+                                                            CellValue::Text(value.clone())
+                                                        }
+                                                        None => CellValue::Null,
+                                                    });
+                                                }
+                                                Some(
+                                                    data_row
+                                                        .and_then(|data| {
+                                                            source_cell(
+                                                                &rows,
+                                                                &column_order,
+                                                                data,
+                                                                position,
+                                                            )
+                                                        })
+                                                        .cloned()
+                                                        .unwrap_or(CellValue::Null),
+                                                )
+                                            })
+                                        })
+                                    })
+                                    .unwrap_or(CellValue::Null);
+                                let is_null = matches!(value, CellValue::Null);
+                                display_texts.push(if is_null {
+                                    String::new()
+                                } else {
+                                    value.as_display()
+                                });
+                                null_flags.push(is_null);
+                                continue;
+                            }
                             let staged = insert.and_then(|row| row.get(&index));
                             let edited = data_row.and_then(|data| edits.get(&(data, index)));
                             let previewed = preview
