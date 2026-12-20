@@ -15,4 +15,4 @@ DATABASES.local.md
 tools/dbbench/config.local.json
 
 # Release deploy artifact (see build.cmd); the binary is self-contained, one DBear.exe.
-/dist/
+/dist
