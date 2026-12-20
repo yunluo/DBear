@@ -2,7 +2,10 @@
 
 DBear —— Rust + gpui-kit 数据库工具,fork 自 rustgrid,UI 对齐 DBeaver Community 26.0.2。
 
-- 开发任何功能先看 DBeaver 源码(`D:\Python_Work\ref\dbeaver`,只读,绝不改/提交，可以git pull)转译为 Rust;**性能第一**,渲染热路径零多余分配/克隆,重活后台化。
+## 第一原则
+
+D:\Python_Work\ref\dbeaver 这里是dbeaver 源代码,后续开发本项目的第一原则是必须查看dbeaver源代码实现,UI实现,翻译为rust,先按照机械翻译转换,实现对齐(ref/ 只读,绝不改/提交,可以 git pull)。性能第一:渲染热路径零多余分配/克隆,重活后台化。
+
 - Windows 64 位单 exe,驱动静态链接,不用 UPX、不拆 DLL、不做插件;**本地只 debug 构建+测试验证**,release/dist 由用户自产/GitHub ci,不自行 bump 版本号/打标签。
 - 引擎:PostgreSQL / Oracle / MySQL(含 MariaDB)/ SQL Server / SQLite / Redis / Access + ODBC 网关,不自行新增。
 - 对齐表 `docs/dbeaver-alignment.md` 随每个完成的功能更新对应行(写前先核实代码现状);locale `en.yml`/`zh-CN.yml` 键一致,文案一律 `t!`,驱动 crate 不写 UI 文案。
