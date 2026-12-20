@@ -1428,30 +1428,9 @@ impl AppView {
             }
             grid = grid.child(line);
         }
-        let actions = [
-            (
-                PropsEditSection::Columns,
-                t!("grid.props.add_column").to_string(),
-                true,
-            ),
-            (
-                PropsEditSection::Columns,
-                t!("grid.props.delete_column").to_string(),
-                false,
-            ),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .w_full()
-            .child(grid)
-            .child(Self::render_props_edit_bar(
-                ready, grid_id, weak, theme, &actions,
-            ))
-            .into_any_element()
+        // The save/cancel/preview bar is drawn by the 属性 shell at the pane's bottom (DBeaver
+        // keeps its editor toolbar there too), so this page is just the grid.
+        grid.into_any_element()
     }
 
     /// The indexes page in edit mode: every index as one editable row (the 列 cell takes a
@@ -1540,30 +1519,8 @@ impl AppView {
             ));
             grid = grid.child(line);
         }
-        let actions = [
-            (
-                PropsEditSection::Indexes,
-                t!("grid.props.add_index").to_string(),
-                true,
-            ),
-            (
-                PropsEditSection::Indexes,
-                t!("grid.props.delete_index").to_string(),
-                false,
-            ),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .w_full()
-            .child(grid)
-            .child(Self::render_props_edit_bar(
-                ready, grid_id, weak, theme, &actions,
-            ))
-            .into_any_element()
+        // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
+        grid.into_any_element()
     }
 
     /// The foreign-keys page in edit mode: one editable row per outgoing key (the two 列 cells
@@ -1634,30 +1591,8 @@ impl AppView {
             }
             grid = grid.child(line);
         }
-        let actions = [
-            (
-                PropsEditSection::ForeignKeys,
-                t!("grid.props.add_foreign_key").to_string(),
-                true,
-            ),
-            (
-                PropsEditSection::ForeignKeys,
-                t!("grid.props.delete_foreign_key").to_string(),
-                false,
-            ),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .w_full()
-            .child(grid)
-            .child(Self::render_props_edit_bar(
-                ready, grid_id, weak, theme, &actions,
-            ))
-            .into_any_element()
+        // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
+        grid.into_any_element()
     }
 
     /// The 约束 page in edit mode: the unique keys and the check constraints as two editable
@@ -1785,40 +1720,8 @@ impl AppView {
             }
             grid = grid.child(line);
         }
-        let actions = [
-            (
-                PropsEditSection::UniqueKeys,
-                t!("grid.props.add_unique_key").to_string(),
-                true,
-            ),
-            (
-                PropsEditSection::UniqueKeys,
-                t!("grid.props.delete_unique_key").to_string(),
-                false,
-            ),
-            (
-                PropsEditSection::Checks,
-                t!("grid.props.add_check").to_string(),
-                true,
-            ),
-            (
-                PropsEditSection::Checks,
-                t!("grid.props.delete_check").to_string(),
-                false,
-            ),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .w_full()
-            .child(grid)
-            .child(Self::render_props_edit_bar(
-                ready, grid_id, weak, theme, &actions,
-            ))
-            .into_any_element()
+        // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
+        grid.into_any_element()
     }
 
     /// The 触发器 page in edit mode: name/timing/event/statement as editable cells. MySQL
@@ -1886,30 +1789,8 @@ impl AppView {
             }
             grid = grid.child(line);
         }
-        let actions = [
-            (
-                PropsEditSection::Triggers,
-                t!("grid.props.add_trigger").to_string(),
-                true,
-            ),
-            (
-                PropsEditSection::Triggers,
-                t!("grid.props.delete_trigger").to_string(),
-                false,
-            ),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .w_full()
-            .child(grid)
-            .child(Self::render_props_edit_bar(
-                ready, grid_id, weak, theme, &actions,
-            ))
-            .into_any_element()
+        // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
+        grid.into_any_element()
     }
 
     /// The 分区 page in edit mode (MySQL/MariaDB only): the whole `PARTITION BY …` clause as
@@ -1973,22 +1854,105 @@ impl AppView {
             theme,
         ));
         grid = grid.child(line);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .w_full()
-            .child(grid)
-            .child(Self::render_props_edit_bar(
-                ready,
-                grid_id,
-                weak,
-                theme,
-                &[],
-            ))
-            .into_any_element()
+        // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
+        grid.into_any_element()
+    }
+
+    /// The bottom bar of the 属性 pane: while an edit session is open it is the shared
+    /// save/cancel/preview bar (the row actions follow the page), and `None` when the page has
+    /// no edit session. The shell draws it under the category list and the page grid, the way
+    /// DBeaver keeps its editor toolbar at the bottom edge of the 属性 pane.
+    pub(super) fn props_page_bottom_bar(
+        &self,
+        grid_id: u64,
+        page: GridPropsPage,
+        weak: WeakEntity<AppView>,
+        theme: Theme,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
+            return None;
+        };
+        // The 分区 page only enters edit mode where the driver can save the clause.
+        if page == GridPropsPage::Partitions && !self.grid_supports_partition_edit(grid_id, cx) {
+            return None;
+        }
+        let actions: Vec<(PropsEditSection, String, bool)> = match page {
+            GridPropsPage::Columns => vec![
+                (
+                    PropsEditSection::Columns,
+                    t!("grid.props.add_column").to_string(),
+                    true,
+                ),
+                (
+                    PropsEditSection::Columns,
+                    t!("grid.props.delete_column").to_string(),
+                    false,
+                ),
+            ],
+            GridPropsPage::Constraints => vec![
+                (
+                    PropsEditSection::UniqueKeys,
+                    t!("grid.props.add_unique_key").to_string(),
+                    true,
+                ),
+                (
+                    PropsEditSection::UniqueKeys,
+                    t!("grid.props.delete_unique_key").to_string(),
+                    false,
+                ),
+                (
+                    PropsEditSection::Checks,
+                    t!("grid.props.add_check").to_string(),
+                    true,
+                ),
+                (
+                    PropsEditSection::Checks,
+                    t!("grid.props.delete_check").to_string(),
+                    false,
+                ),
+            ],
+            GridPropsPage::ForeignKeys => vec![
+                (
+                    PropsEditSection::ForeignKeys,
+                    t!("grid.props.add_foreign_key").to_string(),
+                    true,
+                ),
+                (
+                    PropsEditSection::ForeignKeys,
+                    t!("grid.props.delete_foreign_key").to_string(),
+                    false,
+                ),
+            ],
+            GridPropsPage::Indexes => vec![
+                (
+                    PropsEditSection::Indexes,
+                    t!("grid.props.add_index").to_string(),
+                    true,
+                ),
+                (
+                    PropsEditSection::Indexes,
+                    t!("grid.props.delete_index").to_string(),
+                    false,
+                ),
+            ],
+            GridPropsPage::Triggers => vec![
+                (
+                    PropsEditSection::Triggers,
+                    t!("grid.props.add_trigger").to_string(),
+                    true,
+                ),
+                (
+                    PropsEditSection::Triggers,
+                    t!("grid.props.delete_trigger").to_string(),
+                    false,
+                ),
+            ],
+            _ => Vec::new(),
+        };
+        Some(Self::render_props_edit_bar(
+            ready, grid_id, weak, theme, &actions,
+        ))
     }
 }
 
