@@ -262,9 +262,10 @@ impl AppView {
             };
 
         // The open-tab strip stays visible on every main tab (including Backup), so the tabs a
-        // user already has open do not disappear when they switch views.
-        let has_tabs = self.object_pane.is_some()
-            || !self.grids.is_empty()
+        // user already has open do not disappear when they switch views. The strip carries only
+        // closable editor tabs now (the pinned Objects tab is gone, DBeaver-aligned); the object
+        // list itself is reached from the connection tree, so it does not keep the strip alive.
+        let has_tabs = !self.grids.is_empty()
             || !self.designs.is_empty()
             || !self.queries.is_empty()
             || self.main_tab == MainTab::Queries
@@ -3054,62 +3055,6 @@ impl TabBar {
             )
     }
 
-    fn object_tab(
-        &self,
-        theme: Theme,
-        active: bool,
-        color: Option<ConnectionColor>,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let app = self.app.clone();
-        // The pinned Object tab keeps the connection colour while it is the active tab (e.g. on
-        // 用户/查询/备份, where it is the only tab), and turns neutral once a file tab takes over.
-        let active_bg = match (color, active) {
-            (Some(color), true) => rgba(color.tint(theme, 0x85)),
-            _ => rgba((theme.editor_bg << 8) | 0xff),
-        };
-        let hover_bg = if active {
-            active_bg
-        } else {
-            rgba((theme.tree_hover_bg << 8) | 0xff)
-        };
-        div()
-            .id("tab-object")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .h_full()
-            .px_2()
-            .flex_none()
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .when(active, |style| {
-                style
-                    .bg(active_bg)
-                    .border_t_1()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(rgb(theme.border))
-            })
-            .when(!active, |style| {
-                style
-                    .bg(rgb(theme.button_bg))
-                    .border_1()
-                    .border_color(rgb(theme.border))
-            })
-            .hover(move |style| style.bg(hover_bg))
-            .on_click(cx.listener(move |_this, _event, _window, cx| {
-                let _ = app.update(cx, |app, cx| app.activate_grid(None, cx));
-            }))
-            .child(tree_icon("icons/tables.svg", theme.icon_tables))
-            .child(
-                div()
-                    .when(active, |style| style.font_weight(FontWeight::SEMIBOLD))
-                    .child(t!("object.header").to_string()),
-            )
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn query_tab(
         &self,
@@ -3579,7 +3524,6 @@ impl Render for TabBar {
             grid_tabs,
             query_tabs,
             design_tabs,
-            object_color,
             active_target,
             compact_layout,
         ) = {
@@ -3756,13 +3700,6 @@ impl Render for TabBar {
                     (index, design.id, title, tooltip, design.is_view, color)
                 })
                 .collect();
-            // The pinned Object tab keeps the colour of the connection whose object list it shows,
-            // so the environment stays visible on every main tab (表/视图/函数/用户/查询/备份).
-            let object_color = app
-                .object_pane
-                .as_ref()
-                .map(|pane| pane.read(cx).connection_index)
-                .and_then(|connection| app.connection_color(connection));
             (
                 app.theme,
                 app.active_grid,
@@ -3771,7 +3708,6 @@ impl Render for TabBar {
                 grid_tabs,
                 query_tabs,
                 design_tabs,
-                object_color,
                 app.current_tab(cx),
                 app.compact_layout,
             )
@@ -3969,12 +3905,6 @@ impl Render for TabBar {
             .w_full()
             .flex_none()
             .bg(rgb(theme.toolbar_bg));
-        bar = bar.child(self.object_tab(
-            theme,
-            active_grid.is_none() && active_query.is_none() && active_design.is_none(),
-            object_color,
-            cx,
-        ));
         if needs_scroll {
             bar = bar.child(self.scroll_button("tab-scroll-left", true, cx));
         }

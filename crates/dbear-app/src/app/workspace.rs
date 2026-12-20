@@ -236,14 +236,22 @@ impl AppView {
         {
             self.activate_query(index, cx);
         }
-        // Reconnect what was open, but only where no password prompt would interrupt the start.
+        // Reconnect what was open, but only where no password prompt would interrupt the start: a
+        // stored password, or a file-based driver that has no credentials at all. A file database
+        // (SQLite) without a stored password used to be skipped entirely, so its tabs never came
+        // back after a restart (无密码文件库不恢复会话).
         let reconnect: Vec<usize> = session
             .connections
             .iter()
             .filter_map(|id| {
-                self.connections
-                    .iter()
-                    .position(|node| &node.profile.id == id && node.password.is_some())
+                self.connections.iter().position(|node| {
+                    &node.profile.id == id
+                        && (node.password.is_some()
+                            || self
+                                .registry
+                                .get(&node.profile.driver)
+                                .is_some_and(|driver| driver.is_file_based()))
+                })
             })
             .collect();
         self.session_restored = true;
