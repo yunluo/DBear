@@ -28,6 +28,10 @@ pub(super) fn make_filter_expression_input(
         placeholder: t!("grid.filter_expression_placeholder").to_string().into(),
         text_size: Some(12.0),
         size: Some(gpui_kit::component::Size::XSmall),
+        // The expression_box wrapper paints the frame (brand-tinted while a filter is
+        // applied), so the input itself runs bare — otherwise it draws a second border
+        // inside the wrapper's (双层边框).
+        bare: true,
         ..Default::default()
     };
     let change = weak.clone();
@@ -1272,9 +1276,11 @@ impl GridView {
             .items_center()
             .justify_center()
             // Wide enough for a three-digit page number (DBeaver's box); the centered digits sit
-            // in the middle instead of hugging the left edge of a 56px box.
+            // in the middle instead of hugging the left edge of a 56px box. The height matches
+            // the bare XSmall input's own line box (20px): a taller shell left the digits
+            // hugging the top of the box instead of vertically centred (分页数字垂直居中).
             .w(px(44.0))
-            .h(px(22.0))
+            .h(px(20.0))
             .pl(px(2.0))
             .pr(px(2.0))
             .text_size(px(12.0))

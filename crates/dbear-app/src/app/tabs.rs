@@ -109,7 +109,19 @@ struct TabVisual {
     title: String,
     icon: &'static str,
     icon_color: u32,
+    /// Full-colour DBeaver marks (`icons/dbeaver/…`) rasterize with their own fills; the
+    /// single-path icons take the theme tint through [`tree_icon`].
+    full_color: bool,
     color: Option<ConnectionColor>,
+}
+
+/// A tab's leading mark: the tinted single-path glyph or the full-colour DBeaver one.
+fn tab_icon(icon: &'static str, icon_color: u32, full_color: bool) -> AnyElement {
+    if full_color {
+        tree_img(icon).into_any_element()
+    } else {
+        tree_icon(icon, icon_color).into_any_element()
+    }
 }
 
 /// What a tab drag carries: the tab's stable identity and the display position it started from,
@@ -148,7 +160,7 @@ impl Render for TabDragPreview {
             .border_color(rgb(theme.brand))
             .shadow(ui::dialog_shadow())
             .text_size(px(12.0))
-            .child(tree_icon(visual.icon, visual.icon_color))
+            .child(tab_icon(visual.icon, visual.icon_color, visual.full_color))
             .child(
                 div()
                     .flex_grow_1()
@@ -3094,6 +3106,7 @@ impl TabBar {
             title: title.clone(),
             icon,
             icon_color,
+            full_color: false,
             color,
         };
         let active_bg = rgba(tab_background(theme, color, 0x85, theme.editor_bg));
@@ -3190,7 +3203,7 @@ impl TabBar {
                     let _ = middle.update(cx, |app, cx| app.close_query(index, cx));
                 }),
             )
-            .child(tree_icon(icon, icon_color))
+            .child(tab_icon(icon, icon_color, false))
             .child(
                 div()
                     .flex_grow_1()
@@ -3235,12 +3248,15 @@ impl TabBar {
         active: bool,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let (icon, icon_color) = if is_key {
-            ("icons/primary_key.svg", theme.brand)
+        // The tab carries the same mark as the navigator (DBeaver's editor tabs reuse the
+        // object's icon): a Redis key keeps the tinted key glyph, a view/table the full-colour
+        // DBeaver one.
+        let (icon, icon_color, full_color) = if is_key {
+            ("icons/primary_key.svg", theme.brand, false)
         } else if is_view {
-            ("icons/views.svg", theme.icon_view)
+            ("icons/dbeaver/view.svg", 0, true)
         } else {
-            ("icons/tables.svg", theme.icon_table)
+            ("icons/dbeaver/table.svg", 0, true)
         };
         let tab_id = SharedString::from(format!("tab-{id}"));
         let close_id = SharedString::from(format!("tab-close-{id}"));
@@ -3253,6 +3269,7 @@ impl TabBar {
             title: title.clone(),
             icon,
             icon_color,
+            full_color,
             color,
         };
         let active_bg = rgba(tab_background(theme, color, 0x85, theme.editor_bg));
@@ -3349,7 +3366,7 @@ impl TabBar {
                     let _ = middle.update(cx, |app, cx| app.close_grid(index, cx));
                 }),
             )
-            .child(tree_icon(icon, icon_color))
+            .child(tab_icon(icon, icon_color, full_color))
             .child(
                 div()
                     .flex_grow_1()
@@ -3409,6 +3426,7 @@ impl TabBar {
             title: title.clone(),
             icon: "icons/design_table.svg",
             icon_color,
+            full_color: false,
             color,
         };
         let active_bg = rgba(tab_background(theme, color, 0x85, theme.editor_bg));
