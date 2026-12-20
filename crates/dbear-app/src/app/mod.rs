@@ -212,9 +212,7 @@ pub(super) fn table_sub_tab_switch(
     let properties_active = active == GridSubTab::Properties;
     let data_active = active == GridSubTab::Data;
     let properties = div()
-        .id(SharedString::from(format!(
-            "table-sub-tab-properties-{grid_id}"
-        )))
+        .id(ui::grid_element_id(b"gstp", grid_id, 0, 0))
         .flex()
         .items_center()
         .justify_center()
@@ -241,7 +239,7 @@ pub(super) fn table_sub_tab_switch(
         .on_click(on_properties)
         .child(t!("tabs.sub_properties").to_string());
     let data = div()
-        .id(SharedString::from(format!("table-sub-tab-data-{grid_id}")))
+        .id(ui::grid_element_id(b"gstd", grid_id, 0, 0))
         .flex()
         .items_center()
         .justify_center()
@@ -7948,7 +7946,7 @@ mod tests {
                 );
             });
             cx.update_window(handle, |_, window, cx| {
-                window.draw(cx);
+                let _ = window.draw(cx);
             })
             .expect("window draws");
         }
@@ -8013,11 +8011,11 @@ mod tests {
                 app.set_theme_scheme(dark, &scheme, cx);
             });
             cx.update_window(main_handle, |_, window, cx| {
-                window.draw(cx);
+                let _ = window.draw(cx);
             })
             .expect("main window draws");
             cx.update_window(options_handle.into(), |_, window, cx| {
-                window.draw(cx);
+                let _ = window.draw(cx);
             })
             .expect("options window draws");
         }
@@ -8078,7 +8076,7 @@ mod tests {
         // Draw once with a query tab open, then flip the appearance repeatedly.
         view.update(cx, |app, cx| app.open_new_query(cx));
         cx.update_window(handle, |_, window, cx| {
-            window.draw(cx);
+            let _ = window.draw(cx);
         })
         .expect("window draws");
         for dark in [true, false, true, false] {
@@ -8093,7 +8091,7 @@ mod tests {
                 );
             });
             cx.update_window(handle, |_, window, cx| {
-                window.draw(cx);
+                let _ = window.draw(cx);
             })
             .expect("window draws");
         }

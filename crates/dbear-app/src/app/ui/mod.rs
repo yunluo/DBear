@@ -41,6 +41,25 @@ pub(super) use views::{
     reveal_vertically, tag_chip, view_mode_toggle,
 };
 
+/// An allocation-free [`gpui::ElementId`] for per-grid interactive elements: a 4-byte tag plus the
+/// grid id (64 bits) and two indices (32 bits each) packed into `ElementId::OpaqueId`'s 20 bytes.
+/// Replaces the `format!("…-{grid_id}-{row}-{col}")` strings that hot render loops used to build
+/// for every cell on every frame; the tag keeps the kinds apart and no bit is dropped, so the ids
+/// stay unique for every grid/row/column.
+pub(super) fn grid_element_id(
+    tag: &[u8; 4],
+    grid_id: u64,
+    first: u32,
+    second: u32,
+) -> gpui::ElementId {
+    let mut id = [0u8; 20];
+    id[..4].copy_from_slice(tag);
+    id[4..12].copy_from_slice(&grid_id.to_le_bytes());
+    id[12..16].copy_from_slice(&first.to_le_bytes());
+    id[16..20].copy_from_slice(&second.to_le_bytes());
+    gpui::ElementId::OpaqueId(id)
+}
+
 /// The variant of a push button. See `win_button` / `dialog_button`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ButtonKind {

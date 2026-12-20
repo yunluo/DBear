@@ -462,7 +462,7 @@ impl AppView {
         }
 
         let mut list = div()
-            .id(SharedString::from(format!("grid-props-list-{grid_id}")))
+            .id(ui::grid_element_id(b"gpls", grid_id, 0, 0))
             .flex_none()
             .w(px(140.0))
             .flex()
@@ -543,10 +543,7 @@ impl AppView {
             let click_app = cx.weak_entity();
             list = list.child(
                 div()
-                    .id(SharedString::from(format!(
-                        "grid-props-{grid_id}-{}",
-                        page as usize
-                    )))
+                    .id(ui::grid_element_id(b"gppg", grid_id, page as u32, 0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -2001,7 +1998,7 @@ impl AppView {
             Some(form) => {
                 let app = cx.weak_entity();
                 rls_content(form.row_level_security)
-                    .id(SharedString::from(format!("props-rls-{grid_id}")))
+                    .id(ui::grid_element_id(b"phrl", grid_id, 0, 0))
                     .cursor_pointer()
                     .on_click(move |_event, _window, cx| {
                         let _ = app.update(cx, |app, cx| {
@@ -2081,7 +2078,7 @@ impl AppView {
                         .gap_2()
                         .child(
                             div()
-                                .id(SharedString::from(format!("props-save-{grid_id}")))
+                                .id(ui::grid_element_id(b"phsv", grid_id, 0, 0))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -2103,7 +2100,7 @@ impl AppView {
                         )
                         .child(
                             div()
-                                .id(SharedString::from(format!("props-reset-{grid_id}")))
+                                .id(ui::grid_element_id(b"phrs", grid_id, 0, 0))
                                 .flex()
                                 .flex_row()
                                 .items_center()

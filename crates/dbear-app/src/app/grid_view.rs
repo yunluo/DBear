@@ -24,6 +24,10 @@ pub(super) struct ColumnDerivatives {
     /// their parsed trees (`None` where an expression failed to parse — those read NULL).
     vcolumns: Arc<Vec<dbear_config::VirtualColumn>>,
     exprs: Arc<Vec<Option<super::grid_expr::VirtualExpr>>>,
+    /// Case-insensitive display-column lookup: the virtual-column evaluator resolves every
+    /// column reference through it (it used to scan every display column per reference per row)
+    /// and the FK map builder shares it.
+    name_index: Arc<ColumnNameIndex>,
     /// The inputs the cache was built from, compared against the live state each frame to detect
     /// changes without re-deriving anything.
     types: Vec<String>,
@@ -37,6 +41,50 @@ impl ColumnDerivatives {
     pub(super) fn virtual_columns_width(&self) -> f32 {
         self.vcolumns.len() as f32 * GRID_COLUMN_WIDTH
     }
+}
+
+/// Case-insensitive ASCII lookup of a display column name to its first display index. Matches
+/// `position(|candidate| candidate.eq_ignore_ascii_case(name))` exactly, but without scanning the
+/// columns or allocating a lowercased key on each lookup.
+pub(super) struct ColumnNameIndex {
+    /// Lowercase-ASCII FNV-1a hash of a name -> display indices in display order. Hash collisions
+    /// keep every candidate so the lookup verifies against the real name and preserves the
+    /// first-match order.
+    buckets: std::collections::HashMap<u64, Vec<usize>>,
+    names: Arc<Vec<String>>,
+}
+
+impl ColumnNameIndex {
+    fn new(names: Arc<Vec<String>>) -> Self {
+        let mut buckets: std::collections::HashMap<u64, Vec<usize>> =
+            std::collections::HashMap::with_capacity(names.len());
+        for (index, name) in names.iter().enumerate() {
+            buckets
+                .entry(ascii_lower_hash(name))
+                .or_default()
+                .push(index);
+        }
+        Self { buckets, names }
+    }
+
+    fn get(&self, name: &str) -> Option<usize> {
+        let bucket = self.buckets.get(&ascii_lower_hash(name))?;
+        bucket
+            .iter()
+            .copied()
+            .find(|&index| self.names[index].eq_ignore_ascii_case(name))
+    }
+}
+
+/// FNV-1a over the ASCII-lowercased bytes: names that compare equal under
+/// `eq_ignore_ascii_case` hash equal, and the lookup needs no temporary string.
+fn ascii_lower_hash(name: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte.to_ascii_lowercase());
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 impl GridView {
@@ -368,6 +416,7 @@ impl Render for GridView {
                 .iter()
                 .map(|column| column.data_type.clone())
                 .collect();
+            let name_index = Arc::new(ColumnNameIndex::new(Arc::clone(&names)));
             let mut map = BTreeMap::new();
             let virtual_base = real_fks.len();
             for (fk_index, fk) in real_fks.iter().enumerate().chain(
@@ -377,12 +426,7 @@ impl Render for GridView {
                     .map(move |(index, fk)| (virtual_base + index, fk)),
             ) {
                 for column in &fk.columns {
-                    if let Some(display_index) = self
-                        .state
-                        .columns
-                        .iter()
-                        .position(|info| info.name.eq_ignore_ascii_case(column))
-                    {
+                    if let Some(display_index) = name_index.get(column) {
                         map.entry(display_index).or_insert(fk_index);
                     }
                 }
@@ -402,6 +446,7 @@ impl Render for GridView {
                 fk_map: Arc::new(map),
                 vcolumns,
                 exprs,
+                name_index,
                 fks: real_fks.to_vec(),
                 virtual_structure: self.virtual_structure.clone(),
             });
@@ -441,6 +486,10 @@ impl Render for GridView {
             .as_ref()
             .map(|cached| Arc::clone(&cached.fk_map))
             .unwrap_or_default();
+        // Tooltips' translated text, resolved once per render instead of once per header cell /
+        // FK cell on every row.
+        let column_menu_hint = SharedString::from(t!("grid.column_menu.hint").to_string());
+        let fk_goto_hint = SharedString::from(t!("grid.references.goto_hint").to_string());
 
         let mut header = div()
             .flex()
@@ -500,10 +549,7 @@ impl Render for GridView {
                 None => (IconName::ChevronsUpDown, theme.text_muted, 0.5),
             };
             let mut slot = div()
-                .id(SharedString::from(format!(
-                    "grid-sort-badge-{}-{}",
-                    self.state.id, index
-                )))
+                .id(ui::grid_element_id(b"gsrt", self.state.id, index as u32, 0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -536,10 +582,7 @@ impl Render for GridView {
                 .as_ref()
                 .is_some_and(|drag| drag.moved && drag.insert_at == index);
             let cell = div()
-                .id(SharedString::from(format!(
-                    "grid-head-{}-{}",
-                    self.state.id, index
-                )))
+                .id(ui::grid_element_id(b"ghed", self.state.id, index as u32, 0))
                 .relative()
                 .flex()
                 .items_center()
@@ -624,7 +667,7 @@ impl Render for GridView {
                         .into_any_element()
                 } else {
                     header_cell_text(
-                        SharedString::from(format!("grid-head-text-{}-{}", self.state.id, index)),
+                        ui::grid_element_id(b"ghtx", self.state.id, index as u32, 0),
                         column,
                         width,
                         show_comments,
@@ -661,10 +704,7 @@ impl Render for GridView {
                     };
                     let show_funnel = self.state.sql.is_none() && self.state.key_status.is_none();
                     let mut funnel = div()
-                        .id(SharedString::from(format!(
-                            "grid-value-filter-{}-{}",
-                            self.state.id, index
-                        )))
+                        .id(ui::grid_element_id(b"gvfl", self.state.id, index as u32, 0))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -677,7 +717,7 @@ impl Render for GridView {
                             .cursor_pointer()
                             .rounded_sm()
                             .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
-                            .tooltip(ui::text_tooltip(t!("grid.column_menu.hint").to_string()))
+                            .tooltip(ui::text_tooltip(column_menu_hint.clone()))
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.open_column_menu(index, event.position(), window, cx);
@@ -697,10 +737,7 @@ impl Render for GridView {
                 .when(!key_page, |head| {
                     head.child(
                         div()
-                            .id(SharedString::from(format!(
-                                "grid-resize-{}-{}",
-                                self.state.id, index
-                            )))
+                            .id(ui::grid_element_id(b"grsz", self.state.id, index as u32, 0))
                             .absolute()
                             .right(px(0.0))
                             .top(px(0.0))
@@ -753,10 +790,12 @@ impl Render for GridView {
                 format!("{} = {}", vcolumn.name, vcolumn.expression)
             };
             let cell = div()
-                .id(SharedString::from(format!(
-                    "grid-vhead-{}-{}",
-                    self.state.id, vindex
-                )))
+                .id(ui::grid_element_id(
+                    b"gvhd",
+                    self.state.id,
+                    vindex as u32,
+                    0,
+                ))
                 .flex()
                 .items_center()
                 .h(px(header_height))
@@ -809,6 +848,10 @@ impl Render for GridView {
             .as_ref()
             .map(|cached| Arc::clone(&cached.names))
             .unwrap_or_default();
+        let name_index = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| Arc::clone(&cached.name_index));
         let data_rows = rows.len();
         let column_count = widths.len();
         // The fill handle sits on the active selection's bottom-right cell (Excel's 自动填充).
@@ -936,10 +979,9 @@ impl Render for GridView {
                                     .and_then(|expr| {
                                         expr.as_ref().map(|expr| {
                                             expr.eval(&|name| {
-                                                let Some(position) =
-                                                    column_names.iter().position(|candidate| {
-                                                        candidate.eq_ignore_ascii_case(name)
-                                                    })
+                                                let Some(position) = name_index
+                                                    .as_ref()
+                                                    .and_then(|index| index.get(name))
                                                 else {
                                                     return Some(CellValue::Null);
                                                 };
@@ -1071,10 +1113,12 @@ impl Render for GridView {
                                 let gutter_select = action_weak.clone();
                                 row.child(
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "grid-gutter-{}-{}",
-                                            grid_id, row_index
-                                        )))
+                                        .id(ui::grid_element_id(
+                                            b"ggut",
+                                            grid_id,
+                                            row_index as u32,
+                                            0,
+                                        ))
                                         .flex()
                                         .items_center()
                                         .h(px(GRID_ROW_HEIGHT))
@@ -1458,9 +1502,12 @@ impl Render for GridView {
                                 let fk_weak = action_weak.clone();
                                 cell_element = cell_element.relative().pr(px(15.0)).child(
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "grid-fk-{grid_id}-{row_index}-{index}"
-                                        )))
+                                        .id(ui::grid_element_id(
+                                            b"gfka",
+                                            grid_id,
+                                            row_index as u32,
+                                            index as u32,
+                                        ))
                                         .absolute()
                                         .right(px(1.0))
                                         .top(px(1.0))
@@ -1472,9 +1519,7 @@ impl Render for GridView {
                                         .cursor_pointer()
                                         .rounded(px(2.0))
                                         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                                        .tooltip(ui::text_tooltip(
-                                            t!("grid.references.goto_hint").to_string(),
-                                        ))
+                                        .tooltip(ui::text_tooltip(fk_goto_hint.clone()))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             move |_event: &MouseDownEvent, window, cx| {
@@ -1571,10 +1616,7 @@ impl Render for GridView {
         let empty_state: Option<AnyElement> =
             (empty_page && !self.is_busy() && !self.state.columns.is_empty()).then(|| {
                 div()
-                    .id(SharedString::from(format!(
-                        "grid-empty-state-{}",
-                        self.state.id
-                    )))
+                    .id(ui::grid_element_id(b"gemp", self.state.id, 0, 0))
                     .absolute()
                     .left_0()
                     .right_0()
@@ -2074,7 +2116,7 @@ fn source_cell<'a>(
 /// is clipped to the column, and hovering always offers the full details — name, type and comment —
 /// so a narrow column never hides the field's annotation.
 fn header_cell_text(
-    id: SharedString,
+    id: gpui::ElementId,
     column: &dbear_core::ColumnInfo,
     width: f32,
     show_comments: bool,
@@ -2082,28 +2124,31 @@ fn header_cell_text(
     theme: Theme,
 ) -> AnyElement {
     let name = column.name.clone();
-    let data_type = column.data_type.clone();
-    let comment = column.comment.clone();
     // The comment line is only painted when the 数据 option is on. The header's type icon, sort
     // badge and filter funnel sit beside the name, so subtract the same chrome the width fitting
     // reserves.
     let text_width = (width - crate::session::header_chrome_width(column)).max(16.0);
     let name_cut = ui::approx_text_width(&name) > text_width;
-    let comment_shown = show_comments && !comment.is_empty();
-    let comment_cut = comment_shown && ui::approx_text_width(&comment) > text_width;
+    let comment_shown = show_comments && !column.comment.is_empty();
+    let comment_cut = comment_shown && ui::approx_text_width(&column.comment) > text_width;
     // The hover tooltip always carries the full details (name, type, comment) so a column narrow
-    // enough to clip anything still shows them all without being resized.
-    let tooltip = {
-        let mut lines = vec![name.clone()];
-        if !data_type.is_empty() {
-            lines.push(data_type.clone());
+    // enough to clip anything still shows them all without being resized. Built in one string
+    // instead of cloning each field into a `Vec` and joining it.
+    let has_details = !column.data_type.is_empty() || !column.comment.is_empty();
+    let tooltip = (name_cut || comment_cut || has_details).then(|| {
+        let mut tooltip =
+            String::with_capacity(name.len() + column.data_type.len() + column.comment.len() + 2);
+        tooltip.push_str(&name);
+        if !column.data_type.is_empty() {
+            tooltip.push('\n');
+            tooltip.push_str(&column.data_type);
         }
-        if !comment.is_empty() {
-            lines.push(comment.clone());
+        if !column.comment.is_empty() {
+            tooltip.push('\n');
+            tooltip.push_str(&column.comment);
         }
-        let tooltip = lines.join("\n");
-        (name_cut || comment_cut || lines.len() > 1).then_some(tooltip)
-    };
+        tooltip
+    });
 
     let mut container = div()
         .id(id)
@@ -2139,7 +2184,7 @@ fn header_cell_text(
                     .truncate()
                     .text_size(px(10.0))
                     .text_color(rgb(theme.text_muted))
-                    .child(comment),
+                    .child(column.comment.clone()),
             );
         }
         lines.into_any_element()
@@ -2174,4 +2219,28 @@ fn header_cell_text(
         }
     };
     container.child(text).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_name_index_matches_like_position() {
+        let index = ColumnNameIndex::new(Arc::new(vec![
+            "Id".to_string(),
+            "User_Name".to_string(),
+            "id".to_string(),
+        ]));
+        // Case-insensitive, and a duplicate name keeps the first display column, like `position`.
+        assert_eq!(index.get("id"), Some(0));
+        assert_eq!(index.get("ID"), Some(0));
+        assert_eq!(index.get("user_name"), Some(1));
+        assert_eq!(index.get("USER_NAME"), Some(1));
+        assert_eq!(index.get("missing"), None);
+        // Non-ASCII names only match byte-for-byte, like `eq_ignore_ascii_case`.
+        let index = ColumnNameIndex::new(Arc::new(vec!["名称".to_string()]));
+        assert_eq!(index.get("名称"), Some(0));
+        assert_eq!(index.get("名稱"), None);
+    }
 }

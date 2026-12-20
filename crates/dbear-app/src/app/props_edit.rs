@@ -113,15 +113,24 @@ fn props_field_value(column: &dbear_core::ColumnDef, field: PropsColumnField) ->
     }
 }
 
+/// Copy `text` into a cell's field, keeping the field's existing buffer: the in-place editor
+/// reports every keystroke, so assigning a fresh `String` reallocated on each key.
+fn assign_text(target: &mut String, text: &str) {
+    if target != text {
+        target.clear();
+        target.push_str(text);
+    }
+}
+
 /// Write one text cell of a column definition.
 fn set_props_field_value(column: &mut dbear_core::ColumnDef, field: PropsColumnField, text: &str) {
     match field {
-        PropsColumnField::Name => column.name = text.to_string(),
-        PropsColumnField::DataType => column.data_type = text.to_string(),
-        PropsColumnField::Length => column.length = text.to_string(),
-        PropsColumnField::Decimals => column.decimals = text.to_string(),
-        PropsColumnField::Default => column.default = text.to_string(),
-        PropsColumnField::Comment => column.comment = text.to_string(),
+        PropsColumnField::Name => assign_text(&mut column.name, text),
+        PropsColumnField::DataType => assign_text(&mut column.data_type, text),
+        PropsColumnField::Length => assign_text(&mut column.length, text),
+        PropsColumnField::Decimals => assign_text(&mut column.decimals, text),
+        PropsColumnField::Default => assign_text(&mut column.default, text),
+        PropsColumnField::Comment => assign_text(&mut column.comment, text),
     }
 }
 
@@ -129,12 +138,16 @@ fn set_props_field_value(column: &mut dbear_core::ColumnDef, field: PropsColumnF
 fn index_field_value(index: &dbear_core::IndexDef, field: PropsIndexField) -> String {
     match field {
         PropsIndexField::Name => index.name.clone(),
-        PropsIndexField::Columns => index
-            .columns
-            .iter()
-            .map(|column| column.name.clone())
-            .collect::<Vec<_>>()
-            .join(", "),
+        PropsIndexField::Columns => {
+            let mut joined = String::new();
+            for (position, column) in index.columns.iter().enumerate() {
+                if position > 0 {
+                    joined.push_str(", ");
+                }
+                joined.push_str(&column.name);
+            }
+            joined
+        }
         PropsIndexField::IndexType => index.index_type.clone(),
         PropsIndexField::Comment => index.comment.clone(),
     }
@@ -143,7 +156,7 @@ fn index_field_value(index: &dbear_core::IndexDef, field: PropsIndexField) -> St
 /// Write one text cell of an index definition; the 列 cell splits on commas.
 fn set_index_field_value(index: &mut dbear_core::IndexDef, field: PropsIndexField, text: &str) {
     match field {
-        PropsIndexField::Name => index.name = text.to_string(),
+        PropsIndexField::Name => assign_text(&mut index.name, text),
         PropsIndexField::Columns => {
             index.columns = text
                 .split(',')
@@ -152,8 +165,8 @@ fn set_index_field_value(index: &mut dbear_core::IndexDef, field: PropsIndexFiel
                 .map(dbear_core::IndexColumnDef::new)
                 .collect();
         }
-        PropsIndexField::IndexType => index.index_type = text.to_string(),
-        PropsIndexField::Comment => index.comment = text.to_string(),
+        PropsIndexField::IndexType => assign_text(&mut index.index_type, text),
+        PropsIndexField::Comment => assign_text(&mut index.comment, text),
     }
 }
 
@@ -178,25 +191,25 @@ fn set_foreign_key_field_value(
     text: &str,
 ) {
     match field {
-        PropsFkField::Name => foreign_key.name = text.to_string(),
+        PropsFkField::Name => assign_text(&mut foreign_key.name, text),
         PropsFkField::Columns => {
             foreign_key.columns = split_column_list(text);
         }
         PropsFkField::ReferencedSchema => {
             if foreign_key.referenced_schema != text {
                 foreign_key.referenced_columns.clear();
-                foreign_key.referenced_schema = text.to_string();
+                assign_text(&mut foreign_key.referenced_schema, text);
             }
         }
         PropsFkField::ReferencedTable => {
             if foreign_key.referenced_table != text {
                 foreign_key.referenced_columns.clear();
-                foreign_key.referenced_table = text.to_string();
+                assign_text(&mut foreign_key.referenced_table, text);
             }
         }
         PropsFkField::ReferencedColumns => foreign_key.referenced_columns = split_column_list(text),
-        PropsFkField::OnDelete => foreign_key.on_delete = text.to_string(),
-        PropsFkField::OnUpdate => foreign_key.on_update = text.to_string(),
+        PropsFkField::OnDelete => assign_text(&mut foreign_key.on_delete, text),
+        PropsFkField::OnUpdate => assign_text(&mut foreign_key.on_update, text),
     }
 }
 
@@ -218,10 +231,10 @@ fn set_trigger_field_value(
     text: &str,
 ) {
     match field {
-        PropsTriggerField::Name => trigger.name = text.to_string(),
-        PropsTriggerField::Timing => trigger.timing = text.to_string(),
-        PropsTriggerField::Event => trigger.event = text.to_string(),
-        PropsTriggerField::Statement => trigger.statement = text.to_string(),
+        PropsTriggerField::Name => assign_text(&mut trigger.name, text),
+        PropsTriggerField::Timing => assign_text(&mut trigger.timing, text),
+        PropsTriggerField::Event => assign_text(&mut trigger.event, text),
+        PropsTriggerField::Statement => assign_text(&mut trigger.statement, text),
     }
 }
 
@@ -294,7 +307,7 @@ fn set_props_cell_field_value(
         }
         PropsCellField::UniqueKeyName => {
             if let Some(key) = schema.unique_keys.get_mut(row) {
-                key.name = text.to_string();
+                assign_text(&mut key.name, text);
             }
         }
         PropsCellField::UniqueKeyColumns => {
@@ -304,12 +317,12 @@ fn set_props_cell_field_value(
         }
         PropsCellField::CheckName => {
             if let Some(check) = schema.checks.get_mut(row) {
-                check.name = text.to_string();
+                assign_text(&mut check.name, text);
             }
         }
         PropsCellField::CheckExpression => {
             if let Some(check) = schema.checks.get_mut(row) {
-                check.expression = text.to_string();
+                assign_text(&mut check.expression, text);
             }
         }
         PropsCellField::Trigger(field) => {
@@ -317,7 +330,7 @@ fn set_props_cell_field_value(
                 set_trigger_field_value(trigger, field, text);
             }
         }
-        PropsCellField::PartitionClause => schema.partitioning = text.to_string(),
+        PropsCellField::PartitionClause => assign_text(&mut schema.partitioning, text),
     }
 }
 
@@ -1241,15 +1254,12 @@ impl AppView {
         width: f32,
         value: String,
         editing_input: Option<Entity<TextInput>>,
-        weak: WeakEntity<AppView>,
+        weak: &WeakEntity<AppView>,
         theme: Theme,
     ) -> AnyElement {
         let cell_weak = weak.clone();
         let menu_weak = weak.clone();
-        let cell_id = SharedString::from(format!(
-            "props-cell-{grid_id}-{row}-{}",
-            props_field_id(field)
-        ));
+        let cell_id = ui::grid_element_id(b"pcel", grid_id, row as u32, props_field_code(field));
         let has_editor = editing_input.is_some();
         div()
             .id(cell_id)
@@ -1314,15 +1324,13 @@ impl AppView {
         checked: bool,
         active: bool,
         width: f32,
-        weak: WeakEntity<AppView>,
+        weak: &WeakEntity<AppView>,
         theme: Theme,
+        flag_code: u32,
         on_toggle: impl Fn(&mut AppView, &mut Context<'_, AppView>) + 'static,
     ) -> AnyElement {
         let flag_weak = weak.clone();
-        let flag_id = SharedString::from(format!(
-            "props-flag-{grid_id}-{row}-{}",
-            if active { "pk" } else { "unique" }
-        ));
+        let flag_id = ui::grid_element_id(b"pflg", grid_id, row as u32, flag_code);
         div()
             .id(flag_id)
             .flex_none()
@@ -1414,7 +1422,7 @@ impl AppView {
                     props_edit_column_width(field),
                     props_field_value(column, field),
                     editing_input,
-                    weak.clone(),
+                    &weak,
                     theme,
                 ));
             }
@@ -1429,10 +1437,8 @@ impl AppView {
                     PropsColumnFlag::AutoIncrement => column.auto_increment,
                 };
                 let flag_weak = weak.clone();
-                let flag_id = SharedString::from(format!(
-                    "props-flag-{grid_id}-{row}-{}",
-                    props_flag_id(flag)
-                ));
+                let flag_id =
+                    ui::grid_element_id(b"pflg", grid_id, row as u32, props_flag_code(flag));
                 line = line.child(
                     div()
                         .id(flag_id)
@@ -1517,7 +1523,7 @@ impl AppView {
                     width,
                     index_field_value(index, field),
                     editing_input,
-                    weak.clone(),
+                    &weak,
                     theme,
                 );
                 line = line.child(cell);
@@ -1529,8 +1535,9 @@ impl AppView {
                 index.primary,
                 false,
                 44.0,
-                weak.clone(),
+                &weak,
                 theme,
+                PROPS_FLAG_INDEX_PK,
                 |_app, _cx| {},
             ));
             line = line.child(Self::props_edit_flag_cell(
@@ -1539,8 +1546,9 @@ impl AppView {
                 index.unique,
                 true,
                 44.0,
-                weak.clone(),
+                &weak,
                 theme,
+                PROPS_FLAG_INDEX_UNIQUE,
                 move |app, cx| app.toggle_props_index_unique(grid_id, row, cx),
             ));
             grid = grid.child(line);
@@ -1611,7 +1619,7 @@ impl AppView {
                     width,
                     foreign_key_field_value(foreign_key, field),
                     editing_input,
-                    weak.clone(),
+                    &weak,
                     theme,
                 );
                 line = line.child(cell);
@@ -1678,7 +1686,7 @@ impl AppView {
                 220.0,
                 key.name.clone(),
                 name_editing,
-                weak.clone(),
+                &weak,
                 theme,
             ));
             let columns_editing = self
@@ -1698,7 +1706,7 @@ impl AppView {
                 0.0,
                 key.columns.join(", "),
                 columns_editing,
-                weak.clone(),
+                &weak,
                 theme,
             ));
             grid = grid.child(line);
@@ -1744,7 +1752,7 @@ impl AppView {
                     width,
                     value,
                     editing_input,
-                    weak.clone(),
+                    &weak,
                     theme,
                 ));
             }
@@ -1813,7 +1821,7 @@ impl AppView {
                     props_trigger_field_width(field),
                     trigger_field_value(trigger, field),
                     editing_input,
-                    weak.clone(),
+                    &weak,
                     theme,
                 );
                 line = line.child(cell);
@@ -1882,7 +1890,7 @@ impl AppView {
             0.0,
             ready.working.partitioning.clone(),
             editing_input,
-            weak.clone(),
+            &weak,
             theme,
         ));
         grid = grid.child(line);
@@ -1914,82 +1922,17 @@ impl AppView {
         // The 分区 page only enters edit mode where the driver can save the clause.
         let partitions_editable =
             page != GridPropsPage::Partitions || self.grid_supports_partition_edit(grid_id, cx);
-        let actions: Vec<(PropsEditSection, String, bool)> = if partitions_editable {
+        let actions: &[(PropsEditSection, &'static str, bool)] = if partitions_editable {
             match page {
-                GridPropsPage::Columns => vec![
-                    (
-                        PropsEditSection::Columns,
-                        t!("grid.props.add_column").to_string(),
-                        true,
-                    ),
-                    (
-                        PropsEditSection::Columns,
-                        t!("grid.props.delete_column").to_string(),
-                        false,
-                    ),
-                ],
-                GridPropsPage::Constraints => vec![
-                    (
-                        PropsEditSection::UniqueKeys,
-                        t!("grid.props.add_unique_key").to_string(),
-                        true,
-                    ),
-                    (
-                        PropsEditSection::UniqueKeys,
-                        t!("grid.props.delete_unique_key").to_string(),
-                        false,
-                    ),
-                    (
-                        PropsEditSection::Checks,
-                        t!("grid.props.add_check").to_string(),
-                        true,
-                    ),
-                    (
-                        PropsEditSection::Checks,
-                        t!("grid.props.delete_check").to_string(),
-                        false,
-                    ),
-                ],
-                GridPropsPage::ForeignKeys => vec![
-                    (
-                        PropsEditSection::ForeignKeys,
-                        t!("grid.props.add_foreign_key").to_string(),
-                        true,
-                    ),
-                    (
-                        PropsEditSection::ForeignKeys,
-                        t!("grid.props.delete_foreign_key").to_string(),
-                        false,
-                    ),
-                ],
-                GridPropsPage::Indexes => vec![
-                    (
-                        PropsEditSection::Indexes,
-                        t!("grid.props.add_index").to_string(),
-                        true,
-                    ),
-                    (
-                        PropsEditSection::Indexes,
-                        t!("grid.props.delete_index").to_string(),
-                        false,
-                    ),
-                ],
-                GridPropsPage::Triggers => vec![
-                    (
-                        PropsEditSection::Triggers,
-                        t!("grid.props.add_trigger").to_string(),
-                        true,
-                    ),
-                    (
-                        PropsEditSection::Triggers,
-                        t!("grid.props.delete_trigger").to_string(),
-                        false,
-                    ),
-                ],
-                _ => Vec::new(),
+                GridPropsPage::Columns => PROPS_COLUMNS_ACTIONS,
+                GridPropsPage::Constraints => PROPS_CONSTRAINTS_ACTIONS,
+                GridPropsPage::ForeignKeys => PROPS_FOREIGN_KEYS_ACTIONS,
+                GridPropsPage::Indexes => PROPS_INDEXES_ACTIONS,
+                GridPropsPage::Triggers => PROPS_TRIGGERS_ACTIONS,
+                _ => &[],
             }
         } else {
-            Vec::new()
+            &[]
         };
         let delete_ready = |row_section: PropsEditSection| {
             edit.as_ref()
@@ -2108,7 +2051,7 @@ impl AppView {
                 .h(px(16.0))
                 .bg(rgb(theme.border)),
         );
-        for (row_section, label, is_add) in actions {
+        for &(row_section, label_key, is_add) in actions {
             let action_weak = weak.clone();
             let action_id = SharedString::from(format!(
                 "props-bar-{grid_id}-{}-{}",
@@ -2120,7 +2063,7 @@ impl AppView {
             let enabled = is_add || delete_ready(row_section);
             bar = bar.child(ui::button(
                 action_id,
-                label,
+                t!(label_key).to_string(),
                 if enabled {
                     ButtonKind::Normal
                 } else {
@@ -2209,43 +2152,90 @@ impl AppView {
     }
 }
 
-/// Stable short ids for the clickable cells (unique per grid/row/column).
-fn props_field_id(field: PropsCellField) -> &'static str {
+/// The 属性 pages' bottom-bar row actions, as `(section, label key, is_add)`. Static so the bar
+/// does not build a fresh `Vec` of translated strings on every render; the label is looked up
+/// only for the buttons actually drawn.
+const PROPS_COLUMNS_ACTIONS: &[(PropsEditSection, &str, bool)] = &[
+    (PropsEditSection::Columns, "grid.props.add_column", true),
+    (PropsEditSection::Columns, "grid.props.delete_column", false),
+];
+const PROPS_CONSTRAINTS_ACTIONS: &[(PropsEditSection, &str, bool)] = &[
+    (
+        PropsEditSection::UniqueKeys,
+        "grid.props.add_unique_key",
+        true,
+    ),
+    (
+        PropsEditSection::UniqueKeys,
+        "grid.props.delete_unique_key",
+        false,
+    ),
+    (PropsEditSection::Checks, "grid.props.add_check", true),
+    (PropsEditSection::Checks, "grid.props.delete_check", false),
+];
+const PROPS_FOREIGN_KEYS_ACTIONS: &[(PropsEditSection, &str, bool)] = &[
+    (
+        PropsEditSection::ForeignKeys,
+        "grid.props.add_foreign_key",
+        true,
+    ),
+    (
+        PropsEditSection::ForeignKeys,
+        "grid.props.delete_foreign_key",
+        false,
+    ),
+];
+const PROPS_INDEXES_ACTIONS: &[(PropsEditSection, &str, bool)] = &[
+    (PropsEditSection::Indexes, "grid.props.add_index", true),
+    (PropsEditSection::Indexes, "grid.props.delete_index", false),
+];
+const PROPS_TRIGGERS_ACTIONS: &[(PropsEditSection, &str, bool)] = &[
+    (PropsEditSection::Triggers, "grid.props.add_trigger", true),
+    (
+        PropsEditSection::Triggers,
+        "grid.props.delete_trigger",
+        false,
+    ),
+];
+
+/// Stable numeric ids for the clickable cells (unique per grid/row/column), fed into the
+/// allocation-free opaque element id alongside the row.
+fn props_field_code(field: PropsCellField) -> u32 {
     match field {
         PropsCellField::Column(field) => match field {
-            PropsColumnField::Name => "name",
-            PropsColumnField::DataType => "type",
-            PropsColumnField::Length => "length",
-            PropsColumnField::Decimals => "decimals",
-            PropsColumnField::Default => "default",
-            PropsColumnField::Comment => "comment",
+            PropsColumnField::Name => 0,
+            PropsColumnField::DataType => 1,
+            PropsColumnField::Length => 2,
+            PropsColumnField::Decimals => 3,
+            PropsColumnField::Default => 4,
+            PropsColumnField::Comment => 5,
         },
         PropsCellField::Index(field) => match field {
-            PropsIndexField::Name => "idx-name",
-            PropsIndexField::Columns => "idx-columns",
-            PropsIndexField::IndexType => "idx-type",
-            PropsIndexField::Comment => "idx-comment",
+            PropsIndexField::Name => 6,
+            PropsIndexField::Columns => 7,
+            PropsIndexField::IndexType => 8,
+            PropsIndexField::Comment => 9,
         },
         PropsCellField::ForeignKey(field) => match field {
-            PropsFkField::Name => "fk-name",
-            PropsFkField::Columns => "fk-columns",
-            PropsFkField::ReferencedSchema => "fk-ref-schema",
-            PropsFkField::ReferencedTable => "fk-ref-table",
-            PropsFkField::ReferencedColumns => "fk-ref-columns",
-            PropsFkField::OnDelete => "fk-on-delete",
-            PropsFkField::OnUpdate => "fk-on-update",
+            PropsFkField::Name => 10,
+            PropsFkField::Columns => 11,
+            PropsFkField::ReferencedSchema => 12,
+            PropsFkField::ReferencedTable => 13,
+            PropsFkField::ReferencedColumns => 14,
+            PropsFkField::OnDelete => 15,
+            PropsFkField::OnUpdate => 16,
         },
-        PropsCellField::UniqueKeyName => "uk-name",
-        PropsCellField::UniqueKeyColumns => "uk-columns",
-        PropsCellField::CheckName => "check-name",
-        PropsCellField::CheckExpression => "check-expression",
+        PropsCellField::UniqueKeyName => 17,
+        PropsCellField::UniqueKeyColumns => 18,
+        PropsCellField::CheckName => 19,
+        PropsCellField::CheckExpression => 20,
         PropsCellField::Trigger(field) => match field {
-            PropsTriggerField::Name => "trg-name",
-            PropsTriggerField::Timing => "trg-timing",
-            PropsTriggerField::Event => "trg-event",
-            PropsTriggerField::Statement => "trg-statement",
+            PropsTriggerField::Name => 21,
+            PropsTriggerField::Timing => 22,
+            PropsTriggerField::Event => 23,
+            PropsTriggerField::Statement => 24,
         },
-        PropsCellField::PartitionClause => "partition-clause",
+        PropsCellField::PartitionClause => 25,
     }
 }
 
@@ -2262,11 +2252,16 @@ fn props_section_id(section: PropsEditSection) -> &'static str {
     }
 }
 
-fn props_flag_id(flag: PropsColumnFlag) -> &'static str {
+/// Flag-cell id codes: the 列 page's three toggles, then the 索引 page's PK mirror and 唯一 toggle
+/// (the index codes stay apart from the column ones so the two pages never share a cell id).
+const PROPS_FLAG_INDEX_PK: u32 = 3;
+const PROPS_FLAG_INDEX_UNIQUE: u32 = 4;
+
+fn props_flag_code(flag: PropsColumnFlag) -> u32 {
     match flag {
-        PropsColumnFlag::Nullable => "nullable",
-        PropsColumnFlag::PrimaryKey => "pk",
-        PropsColumnFlag::AutoIncrement => "auto",
+        PropsColumnFlag::Nullable => 0,
+        PropsColumnFlag::PrimaryKey => 1,
+        PropsColumnFlag::AutoIncrement => 2,
     }
 }
 
