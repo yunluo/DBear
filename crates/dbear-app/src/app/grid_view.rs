@@ -10,6 +10,23 @@ use gpui_kit::component::empty::{
 };
 use gpui_kit::component::{Icon, IconName};
 
+/// The display columns' derived render inputs, cached across frames. `render` used to rebuild
+/// all three every frame — the FK arrow map alone scanned every FK column against every display
+/// column (每帧 O(FK×cols²) 字符串比较) and the alignments lowercased every data type again.
+pub(super) struct ColumnDerivatives {
+    /// Display column names in `state.columns` order (hidden fields included).
+    names: Arc<Vec<String>>,
+    aligns: Arc<Vec<GridColumnAlign>>,
+    /// Display column -> the first foreign key that uses it (an index into `all_foreign_keys()`'s
+    /// order: real keys first, virtual ones after — `navigate_fk_cell` relies on that order).
+    fk_map: Arc<BTreeMap<usize, usize>>,
+    /// The inputs the cache was built from, compared against the live state each frame to detect
+    /// changes without re-deriving anything.
+    types: Vec<String>,
+    fks: Vec<dbear_core::ForeignKeyDef>,
+    virtual_structure: GridVirtualStructure,
+}
+
 impl GridView {
     /// The key-value detail header above the grid: type badge, key name, type, TTL and memory.
     /// Shown only for a Redis key (a SQL table grid has no `key_status`).
@@ -104,6 +121,7 @@ impl GridView {
             record_view: None,
             foreign_keys: None,
             virtual_structure: GridVirtualStructure::default(),
+            column_derivatives: None,
             cell_dragged: false,
             cell_editor: None,
             cell_editor_blur_subscription: None,
@@ -283,17 +301,21 @@ impl Render for GridView {
         let show_comments = !key_page && self.show_column_comments(cx);
         // The hidden fields are kept at the tail of `columns`/`column_widths`, so only the leading
         // `visible_columns` entries are drawn.
-        let all_widths: Vec<f32> = if self.state.column_widths.len() == self.state.columns.len() {
-            self.state.column_widths.clone()
-        } else {
-            self.state
-                .columns
-                .iter()
-                .map(|_| GRID_COLUMN_WIDTH)
-                .collect()
-        };
-        let visible_count = self.state.visible_columns.min(all_widths.len());
-        let widths: Vec<f32> = all_widths[..visible_count].to_vec();
+        let visible_count = self.state.visible_columns.min(self.state.columns.len());
+        // Only the visible slice is materialized: the whole widths vector used to be cloned every
+        // frame and then sliced again (每帧全列宽克隆).
+        let widths: Arc<Vec<f32>> = Arc::new(
+            if self.state.column_widths.len() == self.state.columns.len() {
+                self.state
+                    .column_widths
+                    .iter()
+                    .take(visible_count)
+                    .copied()
+                    .collect()
+            } else {
+                vec![GRID_COLUMN_WIDTH; visible_count]
+            },
+        );
         let gutter_width = self.gutter_width();
         let content_width: f32 = (gutter_width + widths.iter().sum::<f32>()).max(1.0);
         // With a frozen field the trailing columns live in their own clipped, horizontally panned
@@ -304,9 +326,63 @@ impl Render for GridView {
         let color_rules = self.prepared_color_rules(cx, &self.state.columns);
         // Display column -> the first foreign key that uses it, so FK cells can show the
         // reference-navigation arrow (DBeaver's value hint). Includes virtual foreign keys.
-        let fk_column_indices: Arc<BTreeMap<usize, usize>> = Arc::new({
+        // Cached on the view and rebuilt only when the columns, the loaded foreign keys or the
+        // virtual structure change; the names/aligns below share this cache.
+        let real_fks: &[dbear_core::ForeignKeyDef] = match &self.foreign_keys {
+            Some(Loadable::Loaded(fks)) => fks,
+            _ => &[],
+        };
+        let cached_hit = self.column_derivatives.as_ref().is_some_and(|cached| {
+            cached.fks == real_fks
+                && cached.virtual_structure == self.virtual_structure
+                && cached.names.len() == self.state.columns.len()
+                && cached.types.len() == self.state.columns.len()
+                && cached
+                    .names
+                    .iter()
+                    .zip(self.state.columns.iter())
+                    .all(|(name, column)| name == &column.name)
+                && cached
+                    .types
+                    .iter()
+                    .zip(self.state.columns.iter())
+                    .all(|(kind, column)| kind == &column.data_type)
+        });
+        if !cached_hit {
+            let virtual_defs: Vec<dbear_core::ForeignKeyDef> = self
+                .virtual_structure
+                .foreign_keys
+                .iter()
+                .filter_map(super::grid_virtual::virtual_foreign_key_def)
+                .collect();
+            let names: Arc<Vec<String>> = Arc::new(
+                self.state
+                    .columns
+                    .iter()
+                    .map(|column| column.name.clone())
+                    .collect(),
+            );
+            let aligns: Arc<Vec<GridColumnAlign>> = Arc::new(
+                self.state
+                    .columns
+                    .iter()
+                    .map(|column| grid_column_alignment(&column.data_type))
+                    .collect(),
+            );
+            let types: Vec<String> = self
+                .state
+                .columns
+                .iter()
+                .map(|column| column.data_type.clone())
+                .collect();
             let mut map = BTreeMap::new();
-            for (fk_index, fk) in self.all_foreign_keys().iter().enumerate() {
+            let virtual_base = real_fks.len();
+            for (fk_index, fk) in real_fks.iter().enumerate().chain(
+                virtual_defs
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, fk)| (virtual_base + index, fk)),
+            ) {
                 for column in &fk.columns {
                     if let Some(display_index) = self
                         .state
@@ -318,8 +394,20 @@ impl Render for GridView {
                     }
                 }
             }
-            map
-        });
+            self.column_derivatives = Some(ColumnDerivatives {
+                names,
+                aligns,
+                types,
+                fk_map: Arc::new(map),
+                fks: real_fks.to_vec(),
+                virtual_structure: self.virtual_structure.clone(),
+            });
+        }
+        let fk_column_indices = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| Arc::clone(&cached.fk_map))
+            .unwrap_or_default();
 
         let mut header = div()
             .flex()
@@ -638,13 +726,11 @@ impl Render for GridView {
         let column_order = Arc::new(self.state.column_order.clone());
         let inserts = self.inserts.clone();
         let new_row_hints = self.new_row_columns.clone();
-        let column_names = Arc::new(
-            self.state
-                .columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect::<Vec<_>>(),
-        );
+        let column_names = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| Arc::clone(&cached.names))
+            .unwrap_or_default();
         let data_rows = rows.len();
         let column_count = widths.len();
         // The fill handle sits on the active selection's bottom-right cell (Excel's 自动填充).
@@ -705,14 +791,11 @@ impl Render for GridView {
                     editor.value.clone(),
                 )
             });
-        let widths = Arc::new(widths);
-        let column_aligns: Arc<Vec<GridColumnAlign>> = Arc::new(
-            self.state
-                .columns
-                .iter()
-                .map(|column| grid_column_alignment(&column.data_type))
-                .collect(),
-        );
+        let column_aligns = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| Arc::clone(&cached.aligns))
+            .unwrap_or_default();
         let list = uniform_list(
             SharedString::from(format!("grid-rows-{}", self.state.id)),
             data_rows + inserts.len(),

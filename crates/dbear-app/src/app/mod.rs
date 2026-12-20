@@ -2243,6 +2243,10 @@ struct GridView {
     /// The table's client-side virtual structures (virtual unique keys/foreign keys), refreshed
     /// from `AppView` each frame (see `grid_virtual.rs`).
     virtual_structure: GridVirtualStructure,
+    /// The display columns' derived render inputs (names, alignments, FK arrow map), rebuilt only
+    /// when their inputs change (see `grid_view.rs::ColumnDerivatives`). Render used to rebuild
+    /// all three every frame.
+    column_derivatives: Option<grid_view::ColumnDerivatives>,
     cell_dragged: bool,
 
     cell_editor: Option<CellEditor>,

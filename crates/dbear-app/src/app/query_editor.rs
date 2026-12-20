@@ -151,12 +151,31 @@ impl AppView {
             if !key_value && !documents {
                 self.query_warm_generation += 1;
                 let generation = self.query_warm_generation;
-                let referenced_text = text.to_string();
                 let supports_schemas =
                     self.driver_supports(connection_index, DriverCapability::Schemas);
                 let dialect = self.driver_dialect(connection_index);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(WARM_SETTLE).await;
+                    // The tab's `sql` mirrors this edit (the clone at the top of this function),
+                    // so read it only after the settle window: every keystroke of a burst used to
+                    // clone the whole document into a future that was then dropped by the
+                    // generation check (每键全文克隆进 warm).
+                    let settled: Option<String> = this
+                        .update(cx, |app, _| {
+                            (app.query_warm_generation == generation)
+                                .then(|| app.queries.get(index).map(|tab| tab.sql.clone()))
+                                .flatten()
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(referenced_text) = settled else {
+                        return;
+                    };
+                    // Tokenize off-thread: the whole-document scan is the warm's only heavy work,
+                    // and it runs once per settled burst instead of inside the UI update.
+                    let tables = cx
+                        .background_spawn(async move { sql::referenced_tables(&referenced_text) })
+                        .await;
                     let _ = this.update(cx, |app, cx| {
                         if app.query_warm_generation != generation {
                             return;
@@ -171,7 +190,7 @@ impl AppView {
                         };
                         // Every statement's tables, not only the last one's: the caret may be in
                         // any of them.
-                        for table in sql::referenced_tables(&referenced_text) {
+                        for table in tables {
                             if let Some((database, table)) =
                                 sql_completion::catalog_target(&scope, &table)
                             {
