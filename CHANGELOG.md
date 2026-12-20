@@ -10,10 +10,18 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
-## [Unreleased]
+## [0.1.27] - 2026-12-21
 
-### Changed
+### Added
 
+- Table properties editor: edit columns in place (name, type, length, decimals, default, comment
+  and the 非空 / 主键 / 自增 checkboxes) and edit indexes, foreign keys, unique keys, check
+  constraints, triggers and — on MySQL/MariaDB — the partition clause. One edit session spans the
+  pages; 保存 (or Ctrl+S) writes the whole table diff through the engine's own ALTER script, with
+  SQL 预览 in a read-only copyable dialog.
+- Table properties editor: the DDL page is editable and carries its bottom toolbar — execute
+  script, format, copy and refresh; execution runs the statements one by one after the SQL
+  safety check.
 - Properties: switching to the 属性 page opens the edit session directly — edit any cell in
   place and hit the bottom bar's 保存. Saving re-bases a fresh session so the grid stays
   editable; 撤销 restores the draft in place (asking first when there are unsaved changes);
@@ -23,9 +31,44 @@ Russian ones.
   item count on the right, on every page. Saving is greyed out with no pending changes (like
   DBeaver), works from anywhere (the pane's Ctrl+S does the same), and writes straight to the
   server; a right click on the grid offers the same create/delete actions.
+- Properties: virtual columns (expression columns) — set a name and expression on the 虚拟 page
+  or in the grid's 虚拟列… dialog (live parse check); the data grid appends the computed columns
+  at the end and evaluates them per row, including staged and edited values.
+- Grid: drag column headers to reorder fields; the new order is persisted.
+- Grid: query results export either all records (re-running the statement) or just the rows
+  currently loaded.
+- Navigator: table and view rows show their on-disk size at the right edge (DBeaver's object
+  size, each engine's own measure).
+- Navigator: folders start collapsed and remember their expanded state; PostgreSQL's
+  database/schema/folder hierarchy is complete and indented like DBeaver's.
+- Toolbar, navigation and action icons use DBeaver's icon set, and the driver brand icons use
+  DBeaver's full-colour logos.
+
+### Changed
+
+- Tabs: the strip sizes each tab to its content and scrolls horizontally (◀ ▶) when it
+  overflows; the pinned 对象 tab is gone (the object list opens from the tree).
 - Tabs: a table tab shows ` *` in its title while its properties edit session has unsaved
   changes, the same dirty marker DBeaver puts on the editor tab.
+- Navigator: a single click expands a folder row; collapsing stays on the arrow.
+- Grid: the pager's page number is centred in its box; SQL completion responds faster
+  (candidates are prepared in the background and only the best matches are materialized).
+- Performance: colour rules, record-view layouts, tree snapshots and the 信息 log are cached;
+  SQL completion, highlighting and editor warm-up no longer redo the full text on every
+  keystroke; virtual-column lookups and the grid/properties render paths drop their per-frame
+  allocations.
+
+### Fixed
+
 - Properties: read-only pages (依赖关系 / 参考 / 权限 / …) no longer pop an empty context menu.
+- Grid: table/view data tabs show the DBeaver table mark instead of the folder glyph; the sort
+  badge and filter funnel pin to the column's right edge; the filter expression box has a
+  single border.
+- Navigator: object sizes appear as soon as the background status query lands; file-based
+  connections without a password (SQLite) reconnect on session restore.
+- Crash log: hard crashes that bypass the panic hook (access violation, stack overflow, native
+  assertion) are written to crash.log with the exception code, faulting address and module
+  offset.
 
 ## [0.1.26] - 2026-12-19
 
