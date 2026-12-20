@@ -694,13 +694,6 @@ impl Render for GridView {
                     }
                     head.child(funnel)
                 })
-                // A left-aligned name no longer stretches (see `header_cell_text`): this spacer
-                // absorbs the rest of the column so the sort badge and funnel keep their place
-                // beside the name — DBeaver keeps both next to the label too.
-                .when(
-                    !key_page && matches!(align, GridColumnAlign::Left),
-                    |head| head.child(div().flex_1().min_w(px(0.0))),
-                )
                 .when(!key_page, |head| {
                     head.child(
                         div()
@@ -2112,16 +2105,12 @@ fn header_cell_text(
         (name_cut || comment_cut || lines.len() > 1).then_some(tooltip)
     };
 
-    let mut container = div().id(id).flex().min_w(px(0.0)).overflow_hidden();
-    // Right/centre-aligned headers fill the cell so the name can hug the right edge (matching
-    // the clipped numeric values below) or sit centred. A left-aligned header hugs its name:
-    // the trailing sort badge and funnel then stay beside it instead of drifting to the
-    // column's right edge, and the cell's trailing spacer takes the remaining width.
-    if matches!(align, GridColumnAlign::Right | GridColumnAlign::Center) {
-        container = container.flex_1();
-    } else {
-        container = container.max_w(px(text_width));
-    }
+    let mut container = div()
+        .id(id)
+        .flex()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden();
     if let Some(tooltip) = tooltip {
         container = container.tooltip(ui::text_tooltip(tooltip));
     }
