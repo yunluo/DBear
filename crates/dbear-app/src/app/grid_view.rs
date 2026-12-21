@@ -1,4 +1,4 @@
-use super::grid::{make_page_input, row_origin};
+use super::grid::{filtered_row_origin, make_page_input};
 use super::grid_fields::make_field_filter_search_input;
 use super::grid_toolbar::make_filter_expression_input;
 use super::grid_value_filter::make_value_filter_search_input;
@@ -269,6 +269,9 @@ impl GridView {
             find_replace_input,
             find_focus_pending: false,
             find_pattern: RefCell::new(None),
+            find_all_active: false,
+            find_quick_filter: None,
+            find_quick_job: 0,
             cell_click_serial: 0,
             cell_click_cell: None,
             clipboard,
@@ -453,8 +456,7 @@ impl GridView {
     /// same-value highlight (staged edits and pending inserts participate, like the cells' own
     /// values in the render pre-pass).
     fn cell_mark_value(&self, row: usize, col: usize) -> Option<(bool, String)> {
-        let data_rows = self.state.rows.len();
-        match row_origin(&self.inserts, data_rows, row)? {
+        match self.row_at(row)? {
             GridRow::Data(data) => {
                 let edited = self.state.edits.get(&(data, col));
                 let source = self.state.source_col(col);
@@ -1271,16 +1273,26 @@ impl Render for GridView {
                     editor.value.clone(),
                 )
             });
+        let quick_filter = self.find_quick_filter.clone();
+        let display_rows = self.display_row_count();
         let list = uniform_list(
             SharedString::from(format!("grid-rows-{}", self.state.id)),
-            data_rows + inserts.len(),
+            display_rows,
             move |range, _window, _cx| {
                 range
                     .map(|row_index| {
                         // A row is either one of the page's rows or a pending insert, which may
                         // sit inline (a 复制行 clone, under the record it copied) or at the end
-                        // (the "+" button).
-                        let origin = row_origin(&inserts, data_rows, row_index);
+                        // (the "+" button). While the Find All quick filter is active, `row_index`
+                        // is the filtered display position (matching page rows, then inserts).
+                        let origin = filtered_row_origin(
+                            quick_filter
+                                .as_ref()
+                                .map(|filter| filter.data_rows.as_slice()),
+                            &inserts,
+                            data_rows,
+                            row_index,
+                        );
                         let data_row = match origin {
                             Some(GridRow::Data(data)) => Some(data),
                             _ => None,

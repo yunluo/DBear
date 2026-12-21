@@ -302,14 +302,41 @@ impl NewRowColumn {
 }
 
 impl GridView {
-    /// The number of rows the grid paints: the loaded page plus any pending insert rows.
-    pub(super) fn display_row_count(&self) -> usize {
+    /// The number of rows the grid paints without a Find All quick filter: the loaded page plus
+    /// any pending insert rows.
+    pub(super) fn base_display_row_count(&self) -> usize {
         self.state.rows.len() + self.inserts.len()
     }
 
-    /// The displayed row at `row`: a page row or a pending insert.
+    /// The number of rows the grid paints: the quick-filtered page rows followed by any pending
+    /// inserts while Find All ("Show matching only") is active, or the whole page otherwise.
+    pub(super) fn display_row_count(&self) -> usize {
+        match self.find_quick_filter.as_ref() {
+            Some(filter) => filter.data_rows.len() + self.inserts.len(),
+            None => self.base_display_row_count(),
+        }
+    }
+
+    /// The displayed row at `row`: a page row or a pending insert. While the Find All quick
+    /// filter is active, `row` indexes the filtered display (matching page rows, then pending
+    /// inserts).
     pub(super) fn row_at(&self, row: usize) -> Option<GridRow> {
-        row_origin(&self.inserts, self.state.rows.len(), row)
+        filtered_row_origin(
+            self.find_quick_filter
+                .as_ref()
+                .map(|filter| filter.data_rows.as_slice()),
+            &self.inserts,
+            self.state.rows.len(),
+            row,
+        )
+    }
+
+    /// The display position of pending insert `index` in the current (possibly filtered) view.
+    pub(super) fn insert_display_row(&self, index: usize) -> Option<usize> {
+        match self.find_quick_filter.as_ref() {
+            Some(filter) => (index < self.inserts.len()).then(|| filter.data_rows.len() + index),
+            None => display_of_insert(&self.inserts, self.state.rows.len(), index),
+        }
     }
 
     /// The staged value of a cell, whether it is an existing row's pending edit or a pending
@@ -420,7 +447,8 @@ impl GridView {
             }
         };
         self.inserts.push(PendingInsert { values, after });
-        let row = display_of_insert(&self.inserts, self.state.rows.len(), self.inserts.len() - 1)
+        let row = self
+            .insert_display_row(self.inserts.len() - 1)
             .unwrap_or_else(|| self.display_row_count() - 1);
         self.state.selection = Some(CellSelection::new(row, 0));
         self.list_scroll
@@ -823,6 +851,9 @@ impl GridView {
         self.cell_editor_blur_subscription = None;
         self.date_picker = None;
         self.fill_drag = None;
+        // The query result rows are about to be replaced, so the old display-row addresses
+        // (selection, find overlay, quick filter) no longer describe the grid.
+        self.reset_find_state();
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -1653,6 +1684,48 @@ pub(super) fn row_origin(
     None
 }
 
+/// Map a display row to its owner with an optional Find All quick filter. DBeaver's
+/// `ResultSetModel.filteredRows` holds the matching page rows and appends every pending insert
+/// unconditionally (`addNewRow`), so the filtered display is the matching page rows in page
+/// order followed by all inserts in their own order.
+pub(super) fn filtered_row_origin(
+    quick_data_rows: Option<&[usize]>,
+    inserts: &[PendingInsert],
+    data_rows: usize,
+    display: usize,
+) -> Option<GridRow> {
+    let Some(rows) = quick_data_rows else {
+        return row_origin(inserts, data_rows, display);
+    };
+    if let Some(&data) = rows.get(display) {
+        Some(GridRow::Data(data))
+    } else {
+        let index = display.checked_sub(rows.len())?;
+        (index < inserts.len()).then_some(GridRow::Insert(index))
+    }
+}
+
+/// The display position of a row identity in the current view, the inverse of
+/// [`filtered_row_origin`]. `None` when the row is not displayed (filtered out or stale).
+pub(super) fn identity_display_row(
+    identity: GridRow,
+    quick_data_rows: Option<&[usize]>,
+    inserts: &[PendingInsert],
+    data_rows: usize,
+) -> Option<usize> {
+    let Some(rows) = quick_data_rows else {
+        return match identity {
+            GridRow::Data(data) if data < data_rows => Some(data + inserts_before(inserts, data)),
+            GridRow::Insert(index) => display_of_insert(inserts, data_rows, index),
+            _ => None,
+        };
+    };
+    match identity {
+        GridRow::Data(data) => rows.binary_search(&data).ok(),
+        GridRow::Insert(index) => (index < inserts.len()).then(|| rows.len() + index),
+    }
+}
+
 /// The display position of a pending insert, or `None` for a stale anchor.
 pub(super) fn display_of_insert(
     inserts: &[PendingInsert],
@@ -1876,6 +1949,56 @@ mod tests {
         assert_eq!(row_origin(&inserts, 3, 5), Some(GridRow::Insert(2)));
         assert_eq!(display_of_insert(&inserts, 3, 1), Some(3));
         assert_eq!(display_of_insert(&inserts, 3, 2), Some(5));
+    }
+
+    #[test]
+    fn quick_filter_displays_matching_rows_then_pending_inserts() {
+        let inserts = vec![insert(Some(1)), insert(None)];
+        let quick = [0usize, 2];
+        assert_eq!(
+            filtered_row_origin(Some(&quick), &inserts, 3, 0),
+            Some(GridRow::Data(0))
+        );
+        assert_eq!(
+            filtered_row_origin(Some(&quick), &inserts, 3, 1),
+            Some(GridRow::Data(2))
+        );
+        assert_eq!(
+            filtered_row_origin(Some(&quick), &inserts, 3, 2),
+            Some(GridRow::Insert(0))
+        );
+        assert_eq!(
+            filtered_row_origin(Some(&quick), &inserts, 3, 3),
+            Some(GridRow::Insert(1))
+        );
+        assert_eq!(filtered_row_origin(Some(&quick), &inserts, 3, 4), None);
+
+        assert_eq!(
+            identity_display_row(GridRow::Data(2), Some(&quick), &inserts, 3),
+            Some(1)
+        );
+        assert_eq!(
+            identity_display_row(GridRow::Data(1), Some(&quick), &inserts, 3),
+            None
+        );
+        assert_eq!(
+            identity_display_row(GridRow::Insert(1), Some(&quick), &inserts, 3),
+            Some(3)
+        );
+
+        // Without a filter the inverse follows the unfiltered interleaving.
+        assert_eq!(
+            identity_display_row(GridRow::Data(2), None, &inserts, 3),
+            Some(3)
+        );
+        assert_eq!(
+            identity_display_row(GridRow::Insert(0), None, &inserts, 3),
+            Some(2)
+        );
+        assert_eq!(
+            identity_display_row(GridRow::Insert(1), None, &inserts, 3),
+            Some(4)
+        );
     }
 
     #[test]

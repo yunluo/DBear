@@ -338,6 +338,7 @@ impl AssetSource for Assets {
             "icons/find/match_in_selection.svg" => Some(include_bytes!(
                 "../assets/icons/find/match_in_selection.svg"
             )),
+            "icons/find/filter.svg" => Some(include_bytes!("../assets/icons/find/filter.svg")),
             "icons/find/replace.svg" => Some(include_bytes!("../assets/icons/find/replace.svg")),
             "icons/find/replace_all.svg" => {
                 Some(include_bytes!("../assets/icons/find/replace_all.svg"))

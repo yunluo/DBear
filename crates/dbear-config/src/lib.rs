@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 27;
+const SETTINGS_VERSION: u32 = 28;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -639,6 +639,10 @@ struct SettingsFile {
     /// `RESULT_SET_MAX_COLUMN_DEF_WIDTH`).
     #[serde(default = "default_max_column_def_width")]
     grid_max_column_def_width: u32,
+    /// Whether the result grid's Find All ("Show matching only") quick filter re-applies while
+    /// typing (DBeaver's interactive filter setting, on by default).
+    #[serde(default = "default_true")]
+    grid_find_all_interactive: bool,
     /// Hide the transfer table rows whose comparison found no difference (on by default).
     #[serde(default = "default_true")]
     sync_hide_same: bool,
@@ -877,6 +881,9 @@ pub struct AppSettings {
     pub grid_calc_column_width_by_values: bool,
     /// Maximum share (%) an auto-sized column may take of the grid width.
     pub grid_max_column_def_width: u32,
+    /// Whether the result grid's Find All ("Show matching only") quick filter re-applies while
+    /// typing.
+    pub grid_find_all_interactive: bool,
     /// Hide the transfer table rows whose comparison found no difference.
     pub sync_hide_same: bool,
     /// The keymap overrides edited on the Options window's 快捷键 page: command id -> gpui
@@ -954,6 +961,7 @@ impl Default for AppSettings {
             grid_inline_enter: false,
             grid_calc_column_width_by_values: false,
             grid_max_column_def_width: 30,
+            grid_find_all_interactive: true,
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
             preserve_object_search: true,
@@ -1442,6 +1450,7 @@ impl ConfigStore {
             grid_inline_enter: file.grid_inline_enter,
             grid_calc_column_width_by_values: file.grid_calc_column_width_by_values,
             grid_max_column_def_width: file.grid_max_column_def_width,
+            grid_find_all_interactive: file.grid_find_all_interactive,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
                 file.shortcuts,
@@ -1512,6 +1521,7 @@ impl ConfigStore {
             grid_inline_enter: settings.grid_inline_enter,
             grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
             grid_max_column_def_width: settings.grid_max_column_def_width,
+            grid_find_all_interactive: settings.grid_find_all_interactive,
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
@@ -1980,6 +1990,20 @@ mod tests {
             serde_json::from_str(r#"{ "version": 15, "sync_hide_same": false }"#)
                 .expect("parse v15");
         assert!(!chosen.sync_hide_same);
+    }
+
+    #[test]
+    fn find_all_interactive_defaults_on_and_keeps_a_saved_choice() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 27 }"#).expect("parse v27");
+        assert!(
+            older.grid_find_all_interactive,
+            "Find All interactive filtering defaults on"
+        );
+
+        let chosen: SettingsFile =
+            serde_json::from_str(r#"{ "version": 28, "grid_find_all_interactive": false }"#)
+                .expect("parse v28");
+        assert!(!chosen.grid_find_all_interactive);
     }
 
     #[test]

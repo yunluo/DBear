@@ -1625,6 +1625,44 @@ impl AppView {
                         }),
                     ));
             }
+            ContextTarget::FindAllConfig { grid_id } => {
+                let grid_id = *grid_id;
+                let interactive = self.grid_find_all_interactive;
+                let grid = self
+                    .grids
+                    .iter()
+                    .find(|grid| grid.read(cx).state.id == grid_id)
+                    .cloned();
+                items = items
+                    .child(
+                        PopupMenuItem::new(t!("grid.find.config_filter_while_typing").to_string())
+                            .checked(interactive)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.grid_find_all_interactive = true;
+                                this.schedule_settings_save(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        PopupMenuItem::new(t!("grid.find.config_filter_explicit").to_string())
+                            .checked(!interactive)
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.grid_find_all_interactive = false;
+                                this.schedule_settings_save(cx);
+                                // DBeaver's setEnableInteractiveFilter(false) unchecks the Find
+                                // All button but keeps an applied quick filter until close.
+                                if let Some(grid) = grid.clone() {
+                                    grid.update(cx, |grid, cx| {
+                                        grid.find_all_active = false;
+                                        cx.notify();
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    );
+            }
             ContextTarget::Grid { grid_id, cell } => {
                 let grid_id = *grid_id;
                 let cell = *cell;

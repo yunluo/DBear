@@ -41,6 +41,14 @@ Russian ones.
   1`), Edit / Remove / Clear grouping columns, and "Percent from total rows" (adds a `COUNT(*)`
   column formatted as a percentage of the base row count). The panel re-runs when the grid is
   refreshed, its filter changes, or a save reloads the rows.
+- Data grid: Find All ("Show matching only", Ctrl+Enter in the Find bar or the filter icon) —
+  filters the loaded rows to those whose visible values match the current search text and options
+  (case-sensitive / regex / whole word), hiding non-matching rows and renumbering the visible
+  rows; pending new rows stay visible. Interactive filtering (on by default; right-click the
+  filter icon to switch) re-applies the filter while typing after a 250 ms debounce; the overlay
+  notes that automatic row fetching is disabled, and closing it, unchecking the icon or clearing
+  the text restores every row. Find navigation, replace and search-in-selection operate on the
+  filtered rows, with the selection remapped by row identity.
 
 ### Changed
 

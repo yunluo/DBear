@@ -5,7 +5,6 @@
 //! (and an app-wide clipboard that remembers NULLs), building `INSERT` statements, and pasting a
 //! copied block into the selected records.
 
-use super::grid::row_origin;
 use super::*;
 
 use crate::session::{EditAction, display_table_path};
@@ -717,8 +716,7 @@ impl GridView {
         } else {
             value
         };
-        let data_rows = self.state.rows.len();
-        match row_origin(&self.inserts, data_rows, row) {
+        match self.row_at(row) {
             Some(GridRow::Data(row)) => {
                 let previous = self.state.edits.get(&(row, col)).cloned();
                 if previous.as_ref() == Some(value) {

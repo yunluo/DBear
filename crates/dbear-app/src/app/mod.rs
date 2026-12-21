@@ -1862,6 +1862,11 @@ enum ContextTarget {
         grid_id: u64,
         column: usize,
     },
+    /// The Find/Replace overlay's Find All button (right-click → configure whether the
+    /// "Show matching only" quick filter re-applies while typing).
+    FindAllConfig {
+        grid_id: u64,
+    },
     /// A 属性 pane page (创建新列 / 删除列 / 撤销修改, DBeaver's right-click object actions).
     /// `row` names the clicked row with its list (`None` for the blank page area — a delete
     /// needs a row, a create does not).
@@ -2346,6 +2351,12 @@ struct GridView {
     find_replace_input: Entity<TextInput>,
     find_focus_pending: bool,
     find_pattern: RefCell<Option<grid_find::FindPatternCache>>,
+    /// DBeaver's Find All ("Show matching only", Ctrl+Enter in the find field): whether the
+    /// overlay toggle is checked, the active quick filter's matching page rows, and the debounce
+    /// job epoch used to drop superseded interactive-filter timers.
+    find_all_active: bool,
+    find_quick_filter: Option<std::sync::Arc<grid_find::QuickFilter>>,
+    find_quick_job: u64,
     /// Bumped every time a mouse click moves the cell selection, together with the clicked cell
     /// (display row, display column). The info pane observes this grid and focuses that field in
     /// the row form once per click; a plain selection change from a re-render never does.
@@ -3389,6 +3400,10 @@ pub struct AppView {
     grid_calc_column_width_by_values: bool,
     /// Maximum share (%) an auto-sized column may take of the grid width.
     grid_max_column_def_width: u32,
+    /// Whether the result grid's Find All ("Show matching only") quick filter re-applies while
+    /// typing (DBeaver's interactive filter setting); toggled from the find overlay's
+    /// right-click menu on the Find All button.
+    grid_find_all_interactive: bool,
     /// The manual-commit default (DBeaver's 手动提交) per connection index: the transaction-mode
     /// toggle on the main toolbar flips it, and a new query tab on that connection opens in it.
     tx_manual_default: std::collections::HashMap<usize, bool>,
@@ -4578,6 +4593,7 @@ impl AppView {
             grid_inline_enter: settings.grid_inline_enter,
             grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
             grid_max_column_def_width: settings.grid_max_column_def_width,
+            grid_find_all_interactive: settings.grid_find_all_interactive,
             tx_manual_default: std::collections::HashMap::new(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
@@ -5581,6 +5597,7 @@ impl AppView {
             grid_inline_enter: self.grid_inline_enter,
             grid_calc_column_width_by_values: self.grid_calc_column_width_by_values,
             grid_max_column_def_width: self.grid_max_column_def_width,
+            grid_find_all_interactive: self.grid_find_all_interactive,
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
             preserve_object_search: self.preserve_object_search,
@@ -5688,6 +5705,12 @@ impl AppView {
 
     pub(super) fn grid_inline_enter(&self) -> bool {
         self.grid_inline_enter
+    }
+
+    /// Whether the result grid's Find All quick filter re-applies while typing (DBeaver's
+    /// interactive filter setting).
+    pub(super) fn find_all_interactive(&self) -> bool {
+        self.grid_find_all_interactive
     }
 
     pub(super) fn calc_grid_column_width_by_values(&self) -> bool {

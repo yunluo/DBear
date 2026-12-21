@@ -1,4 +1,3 @@
-use super::grid::row_origin;
 use super::grid_menu::empty_paste_is_null;
 use super::*;
 use chrono::Duration as ChronoDuration;
@@ -400,7 +399,7 @@ impl GridView {
         } else {
             value
         };
-        match row_origin(&self.inserts, self.state.rows.len(), row) {
+        match self.row_at(row) {
             Some(GridRow::Data(row)) => {
                 let previous = self.state.edits.get(&(row, col)).cloned();
                 let page_value = self

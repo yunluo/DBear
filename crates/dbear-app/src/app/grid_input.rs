@@ -1,4 +1,3 @@
-use super::grid::row_origin;
 use super::*;
 
 impl GridView {
@@ -1101,7 +1100,6 @@ impl GridView {
         if cells.is_empty() {
             return;
         }
-        let data_rows = self.state.rows.len();
         let mut action = Vec::new();
         for (row, col) in cells {
             if col >= self.state.visible_columns {
@@ -1115,7 +1113,7 @@ impl GridView {
             {
                 continue;
             }
-            let origin = row_origin(&self.inserts, data_rows, row);
+            let origin = self.row_at(row);
             if let Some(GridRow::Insert(index)) = origin {
                 // Pending insert rows have no undo stack: clearing just stages an explicit NULL.
                 if let Some(insert) = self.inserts.get_mut(index)
@@ -1644,7 +1642,6 @@ impl GridView {
             cx.notify();
             return;
         }
-        let data_rows = self.state.rows.len();
         let editable_cell = |col: usize| {
             self.state
                 .columns
@@ -1656,7 +1653,7 @@ impl GridView {
             if col >= self.state.visible_columns || !editable_cell(col) {
                 continue;
             }
-            match row_origin(&self.inserts, data_rows, row) {
+            match self.row_at(row) {
                 Some(GridRow::Insert(index)) => {
                     let prefill = self.new_row_prefill(col);
                     // Stage into the pending insert row instead of the existing-row edit map.

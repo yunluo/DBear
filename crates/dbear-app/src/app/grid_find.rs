@@ -6,9 +6,14 @@
 //! match-case / whole-word / regex / search-in-selection options, and replace / replace-all
 //! staged as normal grid edits (undoable, saved with 保存).
 
-use super::grid::row_origin;
+use super::grid::{filtered_row_origin, identity_display_row};
 use super::*;
 use regex::{NoExpand, Regex, RegexBuilder};
+use std::fmt::Write as _;
+
+/// DBeaver's interactive Find All filter waits this long after the last search-field edit before
+/// applying the quick filter (`ResultsetFindReplaceOverlay.filterSchedulingTimeoutMilliseconds`).
+const QUICK_FILTER_DELAY_MS: u64 = 250;
 
 /// The compiled search pattern and the options it was built from. Cached on the view so a
 /// repaint reuses the regex instead of recompiling it per cell/frame.
@@ -16,6 +21,14 @@ pub(super) struct FindPatternCache {
     key: (String, bool, bool, bool),
     regex: Option<Regex>,
     invalid: bool,
+}
+
+/// DBeaver's `SearchQuickFilterInfo` + `ResultSetModel.filteredRows`: the active Find All
+/// ("Show matching only") quick filter. The matching page rows are kept in page order; pending
+/// inserts always follow them, like DBeaver's added rows.
+pub(super) struct QuickFilter {
+    /// Page data-row indices (ascending) whose values match the compiled pattern.
+    pub(super) data_rows: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,6 +81,9 @@ fn grid_find_key(
             } else {
                 let _ = weak.update(cx, |grid, cx| grid.find_replace_current(window, cx));
             }
+        } else if ctrl && !shift {
+            // DBeaver binds Ctrl+Enter to the Find All checkbox: toggle "Show matching only".
+            let _ = weak.update(cx, |grid, cx| grid.find_all_toggle(cx));
         } else if !ctrl {
             let forward = !shift;
             let _ = weak.update(cx, |grid, cx| grid.find_step(forward, false, cx));
@@ -164,6 +180,11 @@ impl GridView {
         if self.cell_editor.is_some() {
             self.finish_cell_editor(cx);
         }
+        // A quick filter only lives while the overlay is open; normalize any leftover state
+        // before recording the selection to restore on close.
+        self.drop_quick_filter();
+        self.find_all_active = false;
+        self.find_quick_job = self.find_quick_job.wrapping_add(1);
         self.find_open = true;
         self.find_original_selection = self.state.selection.clone();
         self.find_origin = self
@@ -205,7 +226,12 @@ impl GridView {
             return;
         }
         let restore = self.find_original_selection.take();
+        // DBeaver's onClose clears the quick filter when Find All was applied, and unchecks the
+        // overlay toggle when the interactive filter is enabled.
+        self.drop_quick_filter();
         self.find_open = false;
+        self.find_all_active = false;
+        self.find_quick_job = self.find_quick_job.wrapping_add(1);
         self.find_scoped = None;
         self.find_origin = None;
         self.find_pattern.borrow_mut().take();
@@ -219,11 +245,209 @@ impl GridView {
     /// Drop the find session without restoring the selection (a page reload invalidated the
     /// display rows the saved selection pointed at).
     pub(super) fn reset_find_state(&mut self) {
+        self.drop_quick_filter();
         self.find_open = false;
+        self.find_all_active = false;
+        self.find_quick_job = self.find_quick_job.wrapping_add(1);
         self.find_scoped = None;
         self.find_origin = None;
         self.find_original_selection = None;
         self.find_pattern.borrow_mut().take();
+    }
+
+    /// Whether Find All re-applies the quick filter while typing (DBeaver's
+    /// `isInteractiveFilterEnabled`, persisted from the Find All button's right-click menu).
+    fn find_all_interactive_pref(&self, cx: &Context<'_, Self>) -> bool {
+        self.app
+            .upgrade()
+            .map_or(true, |app| app.read(cx).find_all_interactive())
+    }
+
+    /// DBeaver's Find All checkbox (toolbar button / Ctrl+Enter in the search field):
+    /// `ResultsetFindReplaceOverlay.performSelectAll`. With the interactive filter on, clicking
+    /// toggles the filter on/off and typing re-applies it after a short debounce; with it off the
+    /// filter is applied once from the current query and the checkbox does not stay checked.
+    pub(super) fn find_all_toggle(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.find_open || self.record_view.is_some() {
+            return;
+        }
+        if self.find_all_interactive_pref(cx) {
+            self.find_all_active = !self.find_all_active;
+            if self.find_all_active {
+                self.schedule_quick_filter(cx);
+            } else {
+                self.clear_quick_filter(cx);
+            }
+        } else {
+            self.find_all_active = false;
+            self.apply_quick_filter_now(cx);
+        }
+        cx.notify();
+    }
+
+    /// Schedule the debounced interactive quick filter (`ResultsetFindReplaceOverlay.scheduleFilter`).
+    fn schedule_quick_filter(&mut self, cx: &mut Context<'_, Self>) {
+        self.find_quick_job = self.find_quick_job.wrapping_add(1);
+        let job = self.find_quick_job;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(QUICK_FILTER_DELAY_MS))
+                .await;
+            let _ = this.update(cx, |grid, cx| {
+                if grid.find_quick_job != job || !grid.find_open {
+                    return;
+                }
+                if !grid.find_all_interactive_pref(cx) || !grid.find_all_active {
+                    return;
+                }
+                if grid.apply_quick_filter_now(cx) {
+                    grid.find_incremental_refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Apply the current search text and options as the quick filter (DBeaver's
+    /// `applyQuickFilter`). Empty text removes the filter; an invalid regex leaves the previous
+    /// filter untouched, matching DBeaver's interactive job cancelling on `PatternSyntaxException`.
+    /// Returns whether the filter was applied or cleared.
+    fn apply_quick_filter_now(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.find_query.is_empty() {
+            self.clear_quick_filter(cx);
+            return true;
+        }
+        let Ok(regex) = build_quick_filter_regex(
+            &self.find_query,
+            self.find_case_sensitive,
+            self.find_regex,
+            self.find_whole_word && !self.find_regex,
+        ) else {
+            cx.notify();
+            return false;
+        };
+        let data_rows = self.state.rows.len();
+        let cols = self.state.visible_columns;
+        let sources: Vec<usize> = (0..cols).map(|col| self.state.source_col(col)).collect();
+        let mut matching = Vec::new();
+        let mut scratch = String::new();
+        for (data, values) in self.state.rows.iter().enumerate() {
+            if row_matches_quick_filter(
+                &self.state.edits,
+                data,
+                values,
+                &sources,
+                &regex,
+                &mut scratch,
+            ) {
+                matching.push(data);
+            }
+        }
+        let new_count = matching.len() + self.inserts.len();
+        let old = self.find_quick_filter.clone();
+        let old_rows = old.as_ref().map(|filter| filter.data_rows.as_slice());
+        let inserts = &self.inserts;
+        self.state.selection = remap_selection_rows(
+            self.state.selection.as_ref(),
+            old_rows,
+            Some(&matching),
+            inserts,
+            data_rows,
+            new_count,
+        );
+        if let Some((first, last)) = self.find_scoped {
+            self.find_scoped = Some(remap_row_span(
+                old_rows,
+                Some(&matching),
+                inserts,
+                data_rows,
+                new_count,
+                first,
+                last,
+            ));
+        }
+        if let Some((row, col)) = self.find_origin {
+            self.find_origin = map_filter_row(
+                row,
+                old_rows,
+                Some(&matching),
+                inserts,
+                data_rows,
+                new_count,
+            )
+            .map(|row| (row, col.min(cols.saturating_sub(1))));
+        }
+        self.find_quick_filter = Some(Arc::new(QuickFilter {
+            data_rows: matching,
+        }));
+        cx.notify();
+        true
+    }
+
+    /// Clear the active quick filter (unchecking Find All, emptying the query, or closing the
+    /// overlay) and remap the selection back to the unfiltered rows.
+    fn clear_quick_filter(&mut self, cx: &mut Context<'_, Self>) {
+        if self.find_quick_filter.is_none() {
+            return;
+        }
+        self.drop_quick_filter();
+        cx.notify();
+    }
+
+    /// Remove the quick filter without notifying, mapping the selection, find scope and find
+    /// origin back to the unfiltered display by row identity.
+    fn drop_quick_filter(&mut self) {
+        let Some(old) = self.find_quick_filter.take() else {
+            return;
+        };
+        let inserts = &self.inserts;
+        let data_rows = self.state.rows.len();
+        let new_count = self.base_display_row_count();
+        let cols = self.state.visible_columns;
+        let old_rows = old.data_rows.as_slice();
+        self.state.selection = remap_selection_rows(
+            self.state.selection.as_ref(),
+            Some(old_rows),
+            None,
+            inserts,
+            data_rows,
+            new_count,
+        );
+        if let Some((first, last)) = self.find_scoped {
+            self.find_scoped = Some(remap_row_span(
+                Some(old_rows),
+                None,
+                inserts,
+                data_rows,
+                new_count,
+                first,
+                last,
+            ));
+        }
+        if let Some((row, col)) = self.find_origin {
+            self.find_origin =
+                map_filter_row(row, Some(old_rows), None, inserts, data_rows, new_count)
+                    .map(|row| (row, col.min(cols.saturating_sub(1))));
+        }
+    }
+
+    /// Right-click on the Find All button: open the interactive-filter configuration menu
+    /// (DBeaver's context menu on the "Show matching only" checkbox).
+    pub(super) fn open_find_all_config_menu(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let grid_id = self.state.id;
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| {
+                app.context_menu = Some(ContextMenu {
+                    target: ContextTarget::FindAllConfig { grid_id },
+                    position,
+                });
+                cx.notify();
+            });
+        }
     }
 
     fn selection_row_scope(&self) -> Option<(usize, usize)> {
@@ -288,8 +512,7 @@ impl GridView {
     /// pending inserts participate, SQL NULL reads as the empty string (DBeaver's
     /// `CommonUtils.toString(null)` / added-row values).
     pub(super) fn find_cell_text(&self, row: usize, col: usize) -> Option<String> {
-        let data_rows = self.state.rows.len();
-        match row_origin(&self.inserts, data_rows, row)? {
+        match self.row_at(row)? {
             GridRow::Data(data) => {
                 if let Some(staged) = self.state.edits.get(&(data, col)) {
                     return Some(staged.clone().unwrap_or_default());
@@ -378,8 +601,15 @@ impl GridView {
     pub(super) fn find_query_changed(&mut self, text: String, cx: &mut Context<'_, Self>) {
         self.find_query = text;
         self.rebuild_find_pattern();
-        if self.find_open && !self.find_query.is_empty() {
-            self.find_incremental_refresh(cx);
+        if self.find_open {
+            if self.find_all_active && self.find_all_interactive_pref(cx) {
+                // DBeaver's ResultsetFindReplaceOverlay.onSearchFieldModified: with Find All on,
+                // typing only schedules the debounced quick filter (which then also updates the
+                // incremental search).
+                self.schedule_quick_filter(cx);
+            } else if !self.find_query.is_empty() {
+                self.find_incremental_refresh(cx);
+            }
         }
         cx.notify();
     }
@@ -503,8 +733,7 @@ impl GridView {
         if column.generated || self.state.key_status.is_some() {
             return;
         }
-        let data_rows = self.state.rows.len();
-        let Some(origin) = row_origin(&self.inserts, data_rows, row) else {
+        let Some(origin) = self.row_at(row) else {
             return;
         };
         match origin {
@@ -609,7 +838,6 @@ impl GridView {
             return;
         }
         let (first, last) = self.find_scope_bounds(rows);
-        let data_rows = self.state.rows.len();
         let replacement = self.find_replace_text.clone();
         let is_regex = self.find_regex;
         let mut action: EditAction = Vec::new();
@@ -632,7 +860,7 @@ impl GridView {
                 if new_text == old {
                     continue;
                 }
-                match row_origin(&self.inserts, data_rows, row) {
+                match self.row_at(row) {
                     Some(GridRow::Data(data)) => {
                         if self.state.deletes.contains(&data) {
                             continue;
@@ -835,6 +1063,35 @@ impl GridView {
             ));
         }
         {
+            // DBeaver's Find All checkbox ("Show matching only", Ctrl+Enter): a filter icon that
+            // toggles the quick filter; right-clicking opens the interactive-filter menu.
+            let weak = weak.clone();
+            let find_all = find_icon_button(
+                theme,
+                ui::grid_element_id(b"gfal", id, 0, 0),
+                "icons/find/filter.svg",
+                Some(self.find_all_active),
+                true,
+                SharedString::from(t!("grid.find.show_matching").to_string()),
+                move |_event, _window, cx| {
+                    let _ = weak.update(cx, |grid, cx| grid.find_all_toggle(cx));
+                },
+            );
+            search_row = search_row.child(
+                div()
+                    .id(ui::grid_element_id(b"gflw", id, 0, 0))
+                    .flex_none()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.open_find_all_config_menu(event.position, cx);
+                        }),
+                    )
+                    .child(find_all),
+            );
+        }
+        {
             let weak = weak.clone();
             search_row = search_row.child(find_icon_button(
                 theme,
@@ -905,9 +1162,217 @@ impl GridView {
             }
             panel = panel.child(replace_row);
         }
-        let _ = cx;
+        if self.find_quick_filter.is_some() {
+            // DBeaver's ResultsetFindReplaceOverlay adds this info label below the search/replace
+            // rows while the quick filter is active (it disables automatic row fetching).
+            panel = panel.child(
+                div()
+                    .id(ui::grid_element_id(b"gfin", id, 0, 0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .pb(px(4.0))
+                    .flex_none()
+                    .tooltip(ui::text_tooltip(SharedString::from(
+                        t!("grid.find.auto_fetch_disabled_hint").to_string(),
+                    )))
+                    .child(img("icons/info.svg").w(px(12.0)).h(px(12.0)).flex_none())
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme.text_muted))
+                            .child(t!("grid.find.auto_fetch_disabled").to_string()),
+                    ),
+            );
+        }
         panel.into_any_element()
     }
+}
+
+/// Build the Find All quick-filter pattern like DBeaver's `SearchQuickFilterInfo`: the query is
+/// quoted unless regex mode is on, an optional `\b` is added only when the query actually starts
+/// or ends with a letter/digit, and matching is case-insensitive unless Match case is on.
+fn build_quick_filter_regex(
+    query: &str,
+    case_sensitive: bool,
+    regex_mode: bool,
+    whole_word: bool,
+) -> Result<Regex, regex::Error> {
+    let mut pattern = if regex_mode {
+        query.to_string()
+    } else {
+        regex::escape(query)
+    };
+    if whole_word && !query.is_empty() {
+        if query.chars().next().is_some_and(char::is_alphanumeric) {
+            pattern.insert_str(0, "\\b");
+        }
+        if query.chars().last().is_some_and(char::is_alphanumeric) {
+            pattern.push_str("\\b");
+        }
+    }
+    RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .build()
+}
+
+/// Whether one cell's displayed text is non-empty and matches the quick filter (DBeaver's
+/// `ResultSetModel.rowMatchesQuickFilter` skips SQL NULLs and empty strings). Numeric, boolean
+/// and binary cells format into `scratch` so a filter pass does not allocate per cell.
+fn cell_matches_quick_filter(cell: &CellValue, regex: &Regex, scratch: &mut String) -> bool {
+    match cell {
+        CellValue::Null => false,
+        CellValue::Text(text) => !text.is_empty() && regex.is_match(text),
+        CellValue::Bool(value) => regex.is_match(if *value { "true" } else { "false" }),
+        CellValue::Int(value) => {
+            scratch.clear();
+            let _ = write!(scratch, "{value}");
+            regex.is_match(scratch)
+        }
+        CellValue::Uint(value) => {
+            scratch.clear();
+            let _ = write!(scratch, "{value}");
+            regex.is_match(scratch)
+        }
+        CellValue::Float(value) => {
+            scratch.clear();
+            let _ = write!(scratch, "{value}");
+            regex.is_match(scratch)
+        }
+        CellValue::Bytes(bytes) => {
+            scratch.clear();
+            for byte in bytes {
+                let _ = write!(scratch, "{byte:02x}");
+            }
+            !scratch.is_empty() && regex.is_match(scratch)
+        }
+    }
+}
+
+/// Whether a page row matches the Find All quick filter: any visible cell (staged edits first,
+/// nulls skipped) matches. Pending inserts are not tested here; the filtered display always
+/// appends them, like DBeaver's added rows.
+fn row_matches_quick_filter(
+    edits: &BTreeMap<(usize, usize), Option<String>>,
+    data: usize,
+    values: &[CellValue],
+    sources: &[usize],
+    regex: &Regex,
+    scratch: &mut String,
+) -> bool {
+    for (col, &source) in sources.iter().enumerate() {
+        match edits.get(&(data, col)) {
+            Some(Some(text)) => {
+                if !text.is_empty() && regex.is_match(text) {
+                    return true;
+                }
+            }
+            Some(None) => {}
+            None => {
+                if let Some(cell) = values.get(source)
+                    && cell_matches_quick_filter(cell, regex, scratch)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Map one display row from the old quick filter's view to the new one by row identity; when the
+/// row disappeared (filtered out) fall back to the clamped position like a plain index remap.
+fn map_filter_row(
+    display_row: usize,
+    old_rows: Option<&[usize]>,
+    new_rows: Option<&[usize]>,
+    inserts: &[PendingInsert],
+    data_rows: usize,
+    new_count: usize,
+) -> Option<usize> {
+    if new_count == 0 {
+        return None;
+    }
+    let clamped = display_row.min(new_count - 1);
+    filtered_row_origin(old_rows, inserts, data_rows, display_row)
+        .and_then(|identity| identity_display_row(identity, new_rows, inserts, data_rows))
+        .map(|row| row.min(new_count - 1))
+        .or(Some(clamped))
+}
+
+/// Remap a selection across a quick-filter change. Rows follow their underlying data row or
+/// pending insert; columns are untouched (vertical filtering only).
+fn remap_selection_rows(
+    selection: Option<&CellSelection>,
+    old_rows: Option<&[usize]>,
+    new_rows: Option<&[usize]>,
+    inserts: &[PendingInsert],
+    data_rows: usize,
+    new_count: usize,
+) -> Option<CellSelection> {
+    if new_count == 0 {
+        return None;
+    }
+    let selection = selection?;
+    let ranges: Vec<CellRange> = selection
+        .ranges
+        .iter()
+        .map(|range| CellRange {
+            anchor: (
+                map_filter_row(
+                    range.anchor.0,
+                    old_rows,
+                    new_rows,
+                    inserts,
+                    data_rows,
+                    new_count,
+                )
+                .unwrap_or(range.anchor.0.min(new_count - 1)),
+                range.anchor.1,
+            ),
+            cursor: (
+                map_filter_row(
+                    range.cursor.0,
+                    old_rows,
+                    new_rows,
+                    inserts,
+                    data_rows,
+                    new_count,
+                )
+                .unwrap_or(range.cursor.0.min(new_count - 1)),
+                range.cursor.1,
+            ),
+        })
+        .collect();
+    if ranges.is_empty() {
+        return None;
+    }
+    let active = selection.active.min(ranges.len() - 1);
+    Some(CellSelection { ranges, active })
+}
+
+/// Remap a row span (the find-in-selection scope) across a quick-filter change.
+fn remap_row_span(
+    old_rows: Option<&[usize]>,
+    new_rows: Option<&[usize]>,
+    inserts: &[PendingInsert],
+    data_rows: usize,
+    new_count: usize,
+    first: usize,
+    last: usize,
+) -> (usize, usize) {
+    if new_count == 0 {
+        return (0, 0);
+    }
+    let a = map_filter_row(first, old_rows, new_rows, inserts, data_rows, new_count)
+        .unwrap_or(0)
+        .min(new_count - 1);
+    let b = map_filter_row(last, old_rows, new_rows, inserts, data_rows, new_count)
+        .unwrap_or(0)
+        .min(new_count - 1);
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 /// Build the cell-matching regex from the overlay's options (DBeaver's `createSearchPattern`):
@@ -1053,6 +1518,168 @@ mod tests {
         let regex = regex.unwrap();
         assert!(regex.is_match("a.c"));
         assert!(!regex.is_match("abc"));
+    }
+
+    #[test]
+    fn quick_filter_pattern_matches_dbeaver_search_quick_filter_info() {
+        let regex = build_quick_filter_regex("alice", false, false, false).unwrap();
+        assert!(regex.is_match("Alice"));
+        assert!(regex.is_match("malice"));
+
+        let regex = build_quick_filter_regex("alice", true, false, false).unwrap();
+        assert!(!regex.is_match("Alice"));
+        assert!(regex.is_match("alice"));
+
+        // Literal text is quoted unless regex mode is on.
+        let regex = build_quick_filter_regex("a.c", false, false, false).unwrap();
+        assert!(regex.is_match("a.c"));
+        assert!(!regex.is_match("abc"));
+        let regex = build_quick_filter_regex("a.c", false, true, false).unwrap();
+        assert!(regex.is_match("abc"));
+        assert!(build_quick_filter_regex("(", false, true, false).is_err());
+
+        // Whole word only wraps alphanumeric edges with \b.
+        let regex = build_quick_filter_regex("cat", false, false, true).unwrap();
+        assert!(regex.is_match("a Cat!"));
+        assert!(!regex.is_match("concatenate"));
+        let regex = build_quick_filter_regex("cat!", false, false, true).unwrap();
+        assert!(regex.is_match("a cat!x"));
+        assert!(!regex.is_match("bobcat!"));
+    }
+
+    #[test]
+    fn quick_filter_matches_displayed_cell_values() {
+        let mut scratch = String::new();
+        let regex = build_quick_filter_regex("2", false, false, false).unwrap();
+        assert!(cell_matches_quick_filter(
+            &CellValue::Int(42),
+            &regex,
+            &mut scratch
+        ));
+        assert!(!cell_matches_quick_filter(
+            &CellValue::Null,
+            &regex,
+            &mut scratch
+        ));
+
+        let regex = build_quick_filter_regex("true", true, false, false).unwrap();
+        assert!(cell_matches_quick_filter(
+            &CellValue::Bool(true),
+            &regex,
+            &mut scratch
+        ));
+        assert!(!cell_matches_quick_filter(
+            &CellValue::Bool(false),
+            &regex,
+            &mut scratch
+        ));
+
+        let regex = build_quick_filter_regex("1.5", false, false, false).unwrap();
+        assert!(cell_matches_quick_filter(
+            &CellValue::Float(1.5),
+            &regex,
+            &mut scratch
+        ));
+
+        // Binary cells match their hex display text, case-insensitively by default.
+        let regex = build_quick_filter_regex("0AFF", false, false, false).unwrap();
+        assert!(cell_matches_quick_filter(
+            &CellValue::Bytes(vec![0x0a, 0xff]),
+            &regex,
+            &mut scratch
+        ));
+
+        // DBeaver skips empty strings even when the pattern allows an empty match.
+        let regex = build_quick_filter_regex(".*", false, true, false).unwrap();
+        assert!(!cell_matches_quick_filter(
+            &CellValue::Text(String::new()),
+            &regex,
+            &mut scratch
+        ));
+        assert!(cell_matches_quick_filter(
+            &CellValue::Text("abc".to_string()),
+            &regex,
+            &mut scratch
+        ));
+    }
+
+    #[test]
+    fn quick_filter_row_scan_prefers_staged_edits_and_skips_nulls() {
+        let mut edits = BTreeMap::new();
+        edits.insert((0, 0), Some("world".to_string()));
+        edits.insert((1, 0), None);
+        let values = vec![
+            vec![CellValue::Text("hello".to_string())],
+            vec![CellValue::Text("hello".to_string())],
+        ];
+        let sources = [0usize];
+        let mut scratch = String::new();
+        let world = build_quick_filter_regex("world", false, false, false).unwrap();
+        let hello = build_quick_filter_regex("hello", false, false, false).unwrap();
+        // A staged edit shadows the page value.
+        assert!(row_matches_quick_filter(
+            &edits,
+            0,
+            &values[0],
+            &sources,
+            &world,
+            &mut scratch
+        ));
+        assert!(!row_matches_quick_filter(
+            &edits,
+            0,
+            &values[0],
+            &sources,
+            &hello,
+            &mut scratch
+        ));
+        // A staged NULL hides the page value from the filter.
+        assert!(!row_matches_quick_filter(
+            &edits,
+            1,
+            &values[1],
+            &sources,
+            &hello,
+            &mut scratch
+        ));
+    }
+
+    #[test]
+    fn quick_filter_remaps_selection_by_row_identity() {
+        let inserts = vec![
+            PendingInsert {
+                values: BTreeMap::new(),
+                after: Some(1),
+            },
+            PendingInsert {
+                values: BTreeMap::new(),
+                after: None,
+            },
+        ];
+        // Unfiltered display: Data0, Data1, Insert0, Data2, Data3, Insert1.
+        let selection = CellSelection::single((3, 2), (3, 2)); // Data2
+        let filtered =
+            remap_selection_rows(Some(&selection), None, Some(&[1, 2, 3]), &inserts, 4, 5)
+                .expect("selection survives");
+        // Filtered display: Data1, Data2, Data3, Insert0, Insert1.
+        assert_eq!(filtered.active_cursor(), (1, 2));
+
+        let insert_selection = CellSelection::single((2, 0), (2, 0)); // Insert0
+        let filtered = remap_selection_rows(
+            Some(&insert_selection),
+            None,
+            Some(&[1, 2, 3]),
+            &inserts,
+            4,
+            5,
+        )
+        .expect("insert selection survives");
+        assert_eq!(filtered.active_cursor(), (3, 0));
+
+        // Clearing the filter maps the filtered position back to the unfiltered display.
+        let cleared = remap_selection_rows(Some(&filtered), Some(&[1, 2, 3]), None, &inserts, 4, 6)
+            .expect("selection survives clear");
+        assert_eq!(cleared.active_cursor(), (2, 0));
     }
 
     #[test]

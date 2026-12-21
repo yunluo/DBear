@@ -8,7 +8,7 @@
 //! the row clipboard stay on the grid's own logical cells — only the coordinates shown and
 //! clicked are transposed.
 
-use super::grid::row_origin;
+use super::grid::filtered_row_origin;
 use super::grid_input::GridJump;
 use super::grid_view::scrolling_column_group;
 use super::*;
@@ -42,6 +42,9 @@ pub(super) struct RecordRuleColorsCache {
     records: Vec<usize>,
     edits: BTreeMap<(usize, usize), Option<String>>,
     inserts: Vec<PendingInsert>,
+    /// The Find All quick filter the evaluation resolved records through (pointer identity covers
+    /// filter changes).
+    quick_filter: Option<Arc<grid_find::QuickFilter>>,
     new_row_hints: Option<Arc<BTreeMap<String, grid::NewRowColumn>>>,
     /// Display column names the rules were evaluated against (field layout changes invalidate).
     columns_key: Vec<String>,
@@ -56,10 +59,12 @@ pub(super) struct RecordRuleColorsCache {
 /// Evaluate the grid's color rules for every selected record, transposed to record view: one
 /// [`grid_colors::RowRuleColors`] per record over the visible fields. Built once and cached by
 /// [`RecordRuleColorsCache`], not per frame.
+#[allow(clippy::too_many_arguments)]
 fn compute_record_rule_colors(
     records: &[usize],
     inserts: &[PendingInsert],
     rows: &[Vec<CellValue>],
+    quick_data_rows: Option<&[usize]>,
     edits: &BTreeMap<(usize, usize), Option<String>>,
     columns: &[ColumnInfo],
     column_order: &[usize],
@@ -67,10 +72,11 @@ fn compute_record_rule_colors(
     new_row_hints: Option<&BTreeMap<String, grid::NewRowColumn>>,
     color_rules: &grid_colors::PreparedColorRules,
 ) -> Vec<grid_colors::RowRuleColors> {
+    let data_rows = rows.len();
     records
         .iter()
         .map(|&display_row| {
-            let origin = row_origin(inserts, rows.len(), display_row);
+            let origin = filtered_row_origin(quick_data_rows, inserts, data_rows, display_row);
             let data_row = match origin {
                 Some(GridRow::Data(data)) => Some(data),
                 _ => None,
@@ -1362,6 +1368,11 @@ impl GridView {
                 && cache.records.as_slice() == records.as_slice()
                 && cache.edits == edits
                 && cache.inserts == inserts
+                && match (&cache.quick_filter, &self.find_quick_filter) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    _ => false,
+                }
                 && match (&cache.new_row_hints, &new_row_hints) {
                     (None, None) => true,
                     (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1380,6 +1391,9 @@ impl GridView {
                     &records,
                     &inserts,
                     &rows,
+                    self.find_quick_filter
+                        .as_ref()
+                        .map(|filter| filter.data_rows.as_slice()),
                     &edits,
                     &columns,
                     &column_order,
@@ -1396,6 +1410,7 @@ impl GridView {
                         records: records.clone(),
                         edits: edits.clone(),
                         inserts: inserts.clone(),
+                        quick_filter: self.find_quick_filter.clone(),
                         new_row_hints: new_row_hints.clone(),
                         columns_key: self.state.columns
                             [..field_count.min(self.state.columns.len())]
@@ -1449,6 +1464,7 @@ impl GridView {
                 .collect(),
         );
         let data_rows = rows.len();
+        let quick_filter = self.find_quick_filter.clone();
         let list = uniform_list(
             SharedString::from(format!("grid-record-rows-{grid_id}")),
             field_count,
@@ -1519,7 +1535,14 @@ impl GridView {
                         let mut value_cells: Vec<AnyElement> =
                             Vec::with_capacity(record_columns.len());
                         for (record, &display_row) in record_columns.iter().enumerate() {
-                            let origin = row_origin(&inserts, data_rows, display_row);
+                            let origin = filtered_row_origin(
+                                quick_filter
+                                    .as_ref()
+                                    .map(|filter| filter.data_rows.as_slice()),
+                                &inserts,
+                                data_rows,
+                                display_row,
+                            );
                             let data_row = match origin {
                                 Some(GridRow::Data(data)) => Some(data),
                                 _ => None,

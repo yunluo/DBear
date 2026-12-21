@@ -1,4 +1,3 @@
-use super::grid::{display_of_insert, row_origin};
 use super::*;
 use crate::session::display_table_path;
 use dbear_core::{RowChange, RowChangeKind, render_change_sql};
@@ -83,7 +82,7 @@ impl GridView {
                 .iter()
                 .map(|&col| self.state.columns[col].name.clone())
                 .collect();
-            if let Some(row) = display_of_insert(&self.inserts, self.state.rows.len(), index)
+            if let Some(row) = self.insert_display_row(index)
                 && let Some(&first) = missing
                     .iter()
                     .find(|&&col| col < self.state.visible_columns)
@@ -379,11 +378,10 @@ impl GridView {
         if selected_rows.is_empty() {
             return;
         }
-        let data_rows = self.state.rows.len();
         let mut inserts = Vec::new();
         let mut toggled = false;
         for row in selected_rows {
-            match row_origin(&self.inserts, data_rows, row) {
+            match self.row_at(row) {
                 // Pending insert rows are not in the database yet: discard them outright.
                 Some(GridRow::Insert(index)) => inserts.push(index),
                 Some(GridRow::Data(row)) => {
