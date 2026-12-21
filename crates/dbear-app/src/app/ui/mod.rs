@@ -41,6 +41,16 @@ pub(super) use views::{
     reveal_vertically, tag_chip, view_mode_toggle,
 };
 
+/// Blend `over` onto `base` by `percent` (0–100), matching the theme's derived-color rule.
+pub(super) fn blend_color(over: u32, base: u32, percent: u32) -> u32 {
+    let channel = |shift: u32| -> u32 {
+        let over = ((over >> shift) & 0xff) as i64;
+        let base = ((base >> shift) & 0xff) as i64;
+        (base + (over - base) * percent as i64 / 100).clamp(0, 255) as u32
+    };
+    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
 /// An allocation-free [`gpui::ElementId`] for per-grid interactive elements: a 4-byte tag plus the
 /// grid id (64 bits) and two indices (32 bits each) packed into `ElementId::OpaqueId`'s 20 bytes.
 /// Replaces the `format!("…-{grid_id}-{row}-{col}")` strings that hot render loops used to build

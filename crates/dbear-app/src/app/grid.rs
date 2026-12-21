@@ -549,6 +549,7 @@ impl GridView {
         self.cell_editor_blur_subscription = None;
         self.date_picker = None;
         self.enum_menu = None;
+        self.hover_cell = None;
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -1061,7 +1062,14 @@ impl GridView {
     /// `ORDER BY` is appended as the last ascending key, an ascending rule flips to descending,
     /// and a descending rule is dropped — so the third click on one column clears it again.
     /// Other columns keep their positions, so repeated header clicks build a multi-key sort.
-    pub(super) fn toggle_column_sort(&mut self, column: String, cx: &mut Context<'_, Self>) {
+    /// `force_descending` mirrors DBeaver's Ctrl/Alt click (`ColumnOrder.ASC` / `DESC`): it sets
+    /// the direction directly (adding the column with that direction when it was unsorted).
+    pub(super) fn toggle_column_sort(
+        &mut self,
+        column: String,
+        force_descending: Option<bool>,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.state.sql.is_some() {
             return;
         }
@@ -1072,16 +1080,19 @@ impl GridView {
         {
             None => {
                 let mut rule = SortRule::new(column);
-                rule.descending = false;
+                rule.descending = force_descending.unwrap_or(false);
                 rules.push(rule);
             }
-            Some(index) => {
-                if !rules[index].descending {
-                    rules[index].descending = true;
-                } else {
-                    rules.remove(index);
+            Some(index) => match force_descending {
+                Some(descending) => rules[index].descending = descending,
+                None => {
+                    if !rules[index].descending {
+                        rules[index].descending = true;
+                    } else {
+                        rules.remove(index);
+                    }
                 }
-            }
+            },
         }
         self.apply_sort_rules(rules, cx);
     }

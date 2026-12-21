@@ -188,6 +188,121 @@ impl GridView {
         self.grid_select_pointer_moved(event.position, cx);
     }
 
+    /// Track the cell under the pointer for DBeaver's hover highlight (tinted background and a
+    /// contrast frame). Only a change repaints the grid, so moving over one cell stays silent.
+    pub(super) fn update_hover_cell(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.record_view.is_some()
+            || self.cell_editor.is_some()
+            || self.date_picker.is_some()
+            || self.enum_menu.is_some()
+            || self.field_filter_open
+            || self.value_filter_open
+            || self.show_sql_open
+            || self.page_size_menu_open
+        {
+            if self.hover_cell.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        // Only positions inside the table viewport (below the header, above the footer) name a
+        // cell: a pointer over the footer must not resolve to an off-screen row when the page is
+        // scrollable.
+        let viewport = self.hscroll.bounds();
+        let list_bounds = self.list_scroll.0.borrow().base_handle.bounds();
+        let inside = viewport.size.width > px(0.0)
+            && position.x >= viewport.left()
+            && position.x < viewport.right()
+            && position.y >= list_bounds.top()
+            && position.y < viewport.bottom();
+        let next = if inside {
+            match self.grid_hit(position) {
+                Some(GridHit::Cell(row, col)) if col < self.state.visible_columns => {
+                    Some((row, col))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if next != self.hover_cell {
+            self.hover_cell = next;
+            cx.notify();
+        }
+    }
+
+    /// Double-clicking a column's edge fits the column the way DBeaver's `GridColumn.pack` does:
+    /// wide enough for the header (name, or the comment line when 数据 shows comments) and for the
+    /// widest value on the loaded rows, clamped to the grid's resize limits.
+    pub(super) fn auto_fit_column(&mut self, col: usize, cx: &mut Context<'_, Self>) {
+        if col >= self.state.visible_columns {
+            return;
+        }
+        let Some(column) = self.state.columns.get(col) else {
+            return;
+        };
+        let text_width = |text: &str| -> f32 {
+            let line = text.lines().next().unwrap_or("");
+            let clipped = line
+                .char_indices()
+                .nth(1000)
+                .map_or(line, |(index, _)| &line[..index]);
+            crate::session::display_width(clipped) as f32 * 7.5
+        };
+        let comment_width = if self.show_column_comments(cx) && !column.comment.is_empty() {
+            text_width(&column.comment)
+        } else {
+            0.0
+        };
+        let header_width = crate::session::header_chrome_width(column)
+            + 4.0
+            + text_width(&column.name).max(comment_width);
+        let source = self.state.source_col(col);
+        let mut max_cell = 0.0f32;
+        for (row, values) in self.state.rows.iter().enumerate() {
+            let width = match self.state.edits.get(&(row, col)) {
+                Some(Some(value)) => text_width(value),
+                Some(None) => 0.0,
+                None => match values.get(source) {
+                    None | Some(CellValue::Null) => 0.0,
+                    Some(CellValue::Text(text)) => text_width(text),
+                    Some(cell) => text_width(&cell.as_display()),
+                },
+            };
+            if width > max_cell {
+                max_cell = width;
+            }
+        }
+        for insert in &self.inserts {
+            if let Some(Some(value)) = insert.values.get(&col) {
+                max_cell = max_cell.max(text_width(value));
+            }
+        }
+        let mut cell_width = max_cell + 12.0 + 4.0;
+        if self
+            .column_derivatives
+            .as_ref()
+            .is_some_and(|cached| cached.has_fk(col))
+        {
+            // A foreign-key cell overlays the reference arrow inside its right padding.
+            cell_width += 15.0;
+        }
+        let width = header_width
+            .max(cell_width)
+            .clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
+        if let Some(slot) = self.state.column_widths.get_mut(col)
+            && *slot != width
+        {
+            *slot = width;
+            self.state.manual_column_widths = true;
+            cx.notify();
+        }
+    }
+
     /// The pointer moved during a selection drag. A window-level listener calls this while the
     /// button is held, so the selection also follows the pointer when it leaves the row strip
     /// (which is what lets a drag held past the bottom edge scroll the grid).
@@ -1027,20 +1142,19 @@ impl GridView {
         cx.notify();
     }
 
-    /// Whether the cell holds a boolean value a single click can toggle (the header funnel and
-    /// the checkbox render only apply to `Bool` cells the engine handed over).
+    /// Whether the cell is a boolean checkbox a single click can toggle. DBeaver's toggle applies
+    /// to every cell of a BOOLEAN attribute, including SQL NULL (NULL → true), so the column's
+    /// type decides rather than the value the engine handed over.
     pub(super) fn is_bool_cell(&self, row: usize, col: usize) -> bool {
         if !self.state.editable || col >= self.state.visible_columns {
             return false;
         }
-        let Some(GridRow::Data(data)) = self.row_at(row) else {
+        if !matches!(self.row_at(row), Some(GridRow::Data(_))) {
             return false;
-        };
-        self.state
-            .rows
-            .get(data)
-            .and_then(|values| values.get(self.state.source_col(col)))
-            .is_some_and(|cell| matches!(cell, CellValue::Bool(_)))
+        }
+        self.state.columns.get(col).is_some_and(|column| {
+            !column.generated && grid_column_alignment(&column.data_type) == GridColumnAlign::Center
+        })
     }
 
     /// Click a boolean cell: cycle its value true → false → NULL (when the column is nullable)
@@ -1077,32 +1191,47 @@ impl GridView {
             .get(col)
             .map(|column| column.data_type.to_lowercase())
             .unwrap_or_default();
-        // Booleans bind as true/false (Postgres rejects 1/0 for `boolean`), bit-like columns as
-        // 1/0 (SQL Server's `bit` has no boolean literal in a parameter binding).
-        let on = if data_type.contains("bool") {
-            "true"
-        } else {
-            "1"
-        };
-        let off = if data_type.contains("bool") {
-            "false"
-        } else {
-            "0"
-        };
+        // Booleans bind as true/false (Postgres rejects 1/0 for `boolean`), bit-like columns and
+        // SQLite's declared BOOLEAN (stored as integer 1/0) as 1/0 (SQL Server's `bit` has no
+        // boolean literal in a parameter binding).
+        let native_bool =
+            data_type.contains("bool") && !matches!(self.state.dialect, DriverDialect::Sqlite);
+        let on = if native_bool { "true" } else { "1" };
+        let off = if native_bool { "false" } else { "0" };
         let nullable = self
             .state
             .columns
             .get(col)
             .map(|column| column.nullable)
             .unwrap_or(false);
-        let desired = match cell_value {
-            CellValue::Bool(true) => Some(off.to_string()),
-            CellValue::Bool(false) if nullable => None,
-            CellValue::Bool(false) => Some(on.to_string()),
-            // NULL (and anything the engine handed over as text) steps to true first.
-            _ => Some(on.to_string()),
-        };
+        // DBeaver's toggleBooleanValue reads the model's current value (staged toggles included):
+        // true → false → NULL (when nullable) → true.
         let previous = self.state.edits.get(&(row, col)).cloned();
+        let is_on = |text: &str| {
+            text == on
+                || text.eq_ignore_ascii_case("true")
+                || text.eq_ignore_ascii_case("t")
+                || text == "1"
+        };
+        let current = match &previous {
+            Some(Some(text)) => Some(is_on(text)),
+            Some(None) => None,
+            None => match cell_value {
+                CellValue::Bool(value) => Some(*value),
+                CellValue::Int(value) => Some(*value != 0),
+                CellValue::Uint(value) => Some(*value != 0),
+                CellValue::Float(value) => Some(*value != 0.0),
+                CellValue::Text(text) => Some(is_on(text)),
+                CellValue::Null | CellValue::Bytes(_) => None,
+            },
+        };
+        let desired = match current {
+            Some(true) => Some(off.to_string()),
+            Some(false) if nullable => None,
+            Some(false) => Some(on.to_string()),
+            // NULL (and anything the engine handed over as text) steps to true first.
+            None => Some(on.to_string()),
+        };
         let original = match &previous {
             Some(value) => value.clone(),
             None => match cell_value {

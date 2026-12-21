@@ -309,6 +309,7 @@ impl AssetSource for Assets {
             "icons/record-view.svg" => Some(include_bytes!("../assets/icons/record-view.svg")),
             "icons/copy.svg" => Some(include_bytes!("../assets/icons/copy.svg")),
             "icons/reference.svg" => Some(include_bytes!("../assets/icons/reference.svg")),
+            "icons/link.svg" => Some(include_bytes!("../assets/icons/link.svg")),
             "icons/procedure.svg" => Some(include_bytes!("../assets/icons/procedure.svg")),
             "icons/view-detail.svg" => Some(include_bytes!("../assets/icons/view-detail.svg")),
             "icons/form.svg" => Some(include_bytes!("../assets/icons/form.svg")),

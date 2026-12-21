@@ -1385,7 +1385,9 @@ pub fn page_column_widths(
     widths
 }
 
-fn display_width(text: &str) -> usize {
+/// Approximate display width of `text` in half-width cells (CJK characters count as two). Shared
+/// by the initial width fitting and the grid's double-click column auto-fit.
+pub(crate) fn display_width(text: &str) -> usize {
     text.chars()
         .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
         .sum()

@@ -2318,6 +2318,9 @@ struct GridView {
     /// the plain click selecting the column (栏位拖动重排).
     column_header_drag: Option<ColumnHeaderDrag>,
 
+    /// The cell under the pointer (display row, display column), for DBeaver's hover highlight:
+    /// a 12% contrast tint over the cell background and a contrast frame around it.
+    hover_cell: Option<(usize, usize)>,
     sort_hover: Option<usize>,
     /// Bumped every time a mouse click moves the cell selection, together with the clicked cell
     /// (display row, display column). The info pane observes this grid and focuses that field in
@@ -7314,7 +7317,9 @@ pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    if base == "boolean" || base == "bool" {
+    // SQL Server exposes booleans as `bit` (DBeaver's data kind for it is BOOLEAN, so it renders
+    // the same centered checkbox as `boolean`/`bool`).
+    if base == "boolean" || base == "bool" || base == "bit" {
         return GridColumnAlign::Center;
     }
     let numeric = matches!(

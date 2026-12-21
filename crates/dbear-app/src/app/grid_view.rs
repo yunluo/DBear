@@ -41,6 +41,12 @@ impl ColumnDerivatives {
     pub(super) fn virtual_columns_width(&self) -> f32 {
         self.vcolumns.len() as f32 * GRID_COLUMN_WIDTH
     }
+
+    /// Whether display column `col` carries a foreign key (its cells reserve room for the
+    /// reference hint arrow).
+    pub(super) fn has_fk(&self, col: usize) -> bool {
+        self.fk_map.contains_key(&col)
+    }
 }
 
 /// Case-insensitive ASCII lookup of a display column name to its first display index. Matches
@@ -205,6 +211,7 @@ impl GridView {
             inserts: Vec::new(),
             column_resize: None,
             column_header_drag: None,
+            hover_cell: None,
             sort_hover: None,
             cell_click_serial: 0,
             cell_click_cell: None,
@@ -343,6 +350,7 @@ impl Render for GridView {
         self.prepare_frame(window, cx);
         self.sync_record_view();
         let theme = self.theme;
+        let grid_focused = self.focus.is_focused(window);
         let key_page = self.is_key_page();
         if key_page && self.is_string_key_page() {
             return self.render_string_key_page(cx);
@@ -363,6 +371,13 @@ impl Render for GridView {
         // `visible_columns` entries are drawn. The table's virtual (expression) columns follow
         // them at a default width each.
         let visible_count = self.state.visible_columns.min(self.state.columns.len());
+        // The focused cell: the active selection's cursor. DBeaver frames it (and the cell under
+        // the pointer) with a contrast rectangle and highlights its column/row headers.
+        let active_cursor = self
+            .state
+            .selection
+            .as_ref()
+            .map(CellSelection::active_cursor);
         // Display column -> the first foreign key that uses it, so FK cells can show the
         // reference-navigation arrow (DBeaver's value hint). Includes virtual foreign keys.
         // Cached on the view and rebuilt only when the columns, the loaded foreign keys or the
@@ -490,6 +505,7 @@ impl Render for GridView {
         // FK cell on every row.
         let column_menu_hint = SharedString::from(t!("grid.column_menu.hint").to_string());
         let fk_goto_hint = SharedString::from(t!("grid.references.goto_hint").to_string());
+        let link_open_hint = SharedString::from(t!("grid.links.open_hint").to_string());
 
         let mut header = div()
             .flex()
@@ -507,6 +523,7 @@ impl Render for GridView {
         if gutter_width > 0.0 {
             header = header.child(
                 div()
+                    .id(ui::grid_element_id(b"gcor", self.state.id, 0, 0))
                     .w(px(gutter_width))
                     .h(px(header_height))
                     .flex_none()
@@ -516,7 +533,13 @@ impl Render for GridView {
                     .text_size(px(11.0))
                     .text_color(rgb(theme.text_muted))
                     .border_r_1()
-                    .border_color(rgb(theme.grid_line)),
+                    .border_color(rgb(theme.grid_line))
+                    // DBeaver's top-left corner selects every cell (LightGrid.selectAllCells).
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _event, window, cx| {
+                        this.select_all_cells(cx);
+                        window.focus(&this.focus, cx);
+                    })),
             );
         }
         if frozen_split > 0 {
@@ -533,12 +556,17 @@ impl Render for GridView {
                 .iter()
                 .find(|rule| rule.enabled && rule.column == column.name)
                 .map(|rule| rule.descending);
+            // DBeaver paints every column that owns a selected cell (and the focused column) with
+            // the selected header background (LightGrid.selectedColumns / focusColumn).
             let selected_column = self.state.selection.as_ref().is_some_and(|selection| {
-                let (start, end) = selection.cols();
-                index >= start && index <= end
+                selection.ranges.iter().any(|range| {
+                    let (start, end) = range.cols();
+                    index >= start && index <= end
+                })
             });
+            let focus_column = active_cursor.is_some_and(|(_, col)| col == index);
             let hovered = self.sort_hover == Some(index);
-            let revealed = hovered || selected_column;
+            let revealed = hovered || selected_column || focus_column;
             let sort_column = column.name.clone();
             // A key page has no sort: field/member order is the server's own, so no sort badge.
             let show_badge =
@@ -562,9 +590,19 @@ impl Render for GridView {
                     .cursor_pointer()
                     .rounded_sm()
                     .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
                         cx.stop_propagation();
-                        this.toggle_column_sort(sort_column.clone(), cx);
+                        // DBeaver's changeSorting: Ctrl+click forces ASC, Alt+click forces DESC,
+                        // a plain click cycles ASC → DESC → none.
+                        let modifiers = event.modifiers();
+                        let force_descending = if modifiers.control || modifiers.platform {
+                            Some(false)
+                        } else if modifiers.alt {
+                            Some(true)
+                        } else {
+                            None
+                        };
+                        this.toggle_column_sort(sort_column.clone(), force_descending, cx);
                     }))
                     .child(
                         Icon::new(sort_icon)
@@ -592,6 +630,9 @@ impl Render for GridView {
                 .px(px(6.0))
                 .whitespace_nowrap()
                 .overflow_hidden()
+                .when(selected_column || focus_column, |head| {
+                    head.bg(rgb(theme.tree_selected_bg))
+                })
                 .when(drop_indicator, |head| {
                     head.child(
                         div()
@@ -606,7 +647,9 @@ impl Render for GridView {
                 })
                 .when(!key_page, |head| {
                     head.cursor_pointer()
-                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                        // DBeaver's header hover paints the selected header background too
+                        // (GridColumnRenderer: headerBackground(element, selected || hovering)).
+                        .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
                         .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                             this.set_sort_hover(index, *hovered, cx);
                         }))
@@ -752,9 +795,28 @@ impl Render for GridView {
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                                     cx.stop_propagation();
-                                    this.begin_column_resize(index, event.position.x, cx);
+                                    if event.click_count >= 2 {
+                                        // DBeaver's LightGrid.onMouseDoubleClick: a double click on
+                                        // the column edge packs the column (fits header + values).
+                                        this.auto_fit_column(index, cx);
+                                    } else {
+                                        this.begin_column_resize(index, event.position.x, cx);
+                                    }
                                 }),
                             ),
+                    )
+                })
+                .when(!key_page && focus_column, |head| {
+                    // DBeaver frames the focused column's header (GridColumnRenderer isFocused).
+                    head.child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .right(px(0.0))
+                            .bottom(px(0.0))
+                            .border_1()
+                            .border_color(rgb(theme.text_null)),
                     )
                 });
             // Wrap the cell so the prepaint listener sees the cell's own rectangle (the listener
@@ -873,6 +935,7 @@ impl Render for GridView {
         // selection (`cell_dragged`), which then paints normally.
         let pressed = self.cell_press;
         let dragged = self.cell_dragged;
+        let hover_cell = self.hover_cell;
         // Used to route the Tab/Shift+Tab cell actions from inside the (weak-context) list
         // closure back into `GridView`.
         let action_weak = self.self_weak.clone();
@@ -950,15 +1013,21 @@ impl Render for GridView {
                         } else {
                             theme.editor_bg
                         };
-                        let row_selected = selection.as_ref().is_some_and(|selection| {
-                            let (start_row, end_row) = selection.rows();
-                            let (start_col, end_col) = selection.cols();
-                            row_index >= start_row
-                                && row_index <= end_row
-                                && start_col == 0
-                                // Full-row selections span the real columns only (selections never
-                                // reach the virtual ones), so compare against `visible_count`.
-                                && end_col + 1 == visible_count
+                        // The gutter strip matches the header's resting background (amber while
+                        // a new row is pending, like the header itself).
+                        let header_background = if inserts.is_empty() {
+                            theme.header_bg
+                        } else {
+                            theme.cell_edit_bg
+                        };
+                        // DBeaver's `selectedRows`: a row is highlighted when any of its cells is
+                        // selected (LightGrid.updateSelectionCache) — the row header and the rest
+                        // of the row get the selection tint, not only a full-row selection.
+                        let row_has_selection = selection.as_ref().is_some_and(|selection| {
+                            selection.ranges.iter().any(|range| {
+                                let (start_row, end_row) = range.rows();
+                                row_index >= start_row && row_index <= end_row
+                            })
                         });
                         let current_row = selection
                             .as_ref()
@@ -1110,7 +1179,11 @@ impl Render for GridView {
                                 // DBeaver's row-number column: 1-based numbers hug the right
                                 // edge, the current row keeps its marker and a coloured number,
                                 // and clicking anywhere in the gutter selects the whole row.
+                                // Like the column headers, the gutter strip wears the header
+                                // background and the selected header background when its row
+                                // contains selected cells (GridRowRenderer.paint).
                                 let gutter_select = action_weak.clone();
+                                let gutter_selected_text = theme.text;
                                 row.child(
                                     div()
                                         .id(ui::grid_element_id(
@@ -1128,20 +1201,23 @@ impl Render for GridView {
                                         .pr(px(5.0))
                                         .gap_1()
                                         .cursor_pointer()
-                                        .bg(rgb(if row_selected {
-                                            theme.grid_selection_bg
+                                        .bg(rgb(if row_has_selection {
+                                            theme.tree_selected_bg
                                         } else {
-                                            base_background
+                                            header_background
                                         }))
                                         .hover(move |style| {
-                                            style.bg(rgb(if row_selected {
-                                                theme.grid_selection_bg
+                                            style.bg(rgb(if row_has_selection {
+                                                theme.tree_selected_bg
                                             } else {
                                                 theme.tree_hover_bg
                                             }))
                                         })
+                                        // The row divider continues across the gutter, like the
+                                        // cells' own bottom lines (GridRowRenderer draws it).
                                         .border_r_1()
-                                        .border_color(rgb(theme.border))
+                                        .border_b_1()
+                                        .border_color(rgb(theme.grid_line))
                                         .on_click(move |_event, window, cx| {
                                             let _ = gutter_select.update(cx, |grid, cx| {
                                                 let columns = grid.state.visible_columns;
@@ -1162,8 +1238,8 @@ impl Render for GridView {
                                                     .flex_1()
                                                     .text_size(px(11.0))
                                                     .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(if row_selected {
-                                                        theme.grid_selection_text
+                                                    .text_color(rgb(if row_has_selection {
+                                                        gutter_selected_text
                                                     } else {
                                                         theme.primary
                                                     }))
@@ -1178,8 +1254,8 @@ impl Render for GridView {
                                                             .flex_1()
                                                             .text_size(px(11.0))
                                                             .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(if row_selected {
-                                                                theme.grid_selection_text
+                                                            .text_color(rgb(if row_has_selection {
+                                                                gutter_selected_text
                                                             } else {
                                                                 theme.danger
                                                             }))
@@ -1193,11 +1269,13 @@ impl Render for GridView {
                                                             .w(px(7.0))
                                                             .h(px(7.0))
                                                             .flex_none()
-                                                            .text_color(rgb(if row_selected {
-                                                                theme.grid_selection_text
-                                                            } else {
-                                                                theme.primary
-                                                            })),
+                                                            .text_color(rgb(
+                                                                if row_has_selection {
+                                                                    gutter_selected_text
+                                                                } else {
+                                                                    theme.primary
+                                                                },
+                                                            )),
                                                     )
                                                 })
                                                 .child(
@@ -1207,8 +1285,8 @@ impl Render for GridView {
                                                         .flex()
                                                         .justify_end()
                                                         .text_size(px(11.0))
-                                                        .text_color(rgb(if row_selected {
-                                                            theme.grid_selection_text
+                                                        .text_color(rgb(if row_has_selection {
+                                                            gutter_selected_text
                                                         } else if current_row {
                                                             theme.primary
                                                         } else {
@@ -1246,17 +1324,13 @@ impl Render for GridView {
                                 cell_rule.background.or(rule_colors.row.background);
                             let rule_foreground =
                                 cell_rule.foreground.or(rule_colors.row.foreground);
-                            let cell_background = if editing_here || pressing_here {
-                                theme.input_bg
-                            } else if selected {
-                                theme.grid_selection_bg
-                            } else if fill_drag
+                            // The cell's own background before selection/hover decoration, in
+                            // DBeaver's getCellBackground order: edits/new rows, colour rules, or
+                            // the row's alternating / pending state background.
+                            let fill_preview = fill_drag
                                 .as_ref()
-                                .is_some_and(|drag| drag.previews(row_index, index))
-                            {
-                                // The range a running fill-handle drag would write, before release.
-                                theme.cell_edit_bg
-                            } else if edited.is_some()
+                                .is_some_and(|drag| drag.previews(row_index, index));
+                            let normal_background = if edited.is_some()
                                 || staged.is_some()
                                 || previewed.is_some()
                                 || insert.is_some()
@@ -1269,6 +1343,35 @@ impl Render for GridView {
                                 color
                             } else {
                                 base_background
+                            };
+                            // DBeaver's selection colouring: a selected cell on the default
+                            // background is pure selection; one over a custom/edited/odd background
+                            // blends 85% selection over 15% of that background. The other cells of
+                            // a row that owns a selected cell (selectedRows) get the selection
+                            // colour mixed in at 25% (50% first when the cell has its own colour).
+                            let selected_cell_color = |normal: u32| {
+                                if normal == theme.editor_bg {
+                                    theme.grid_selection_bg
+                                } else {
+                                    ui::blend_color(normal, theme.grid_selection_bg, 15)
+                                }
+                            };
+                            let cell_background = if editing_here || pressing_here {
+                                theme.input_bg
+                            } else if selected {
+                                selected_cell_color(normal_background)
+                            } else if fill_preview {
+                                // The range a running fill-handle drag would write, before release.
+                                theme.cell_edit_bg
+                            } else if row_has_selection {
+                                let selected_color = if normal_background == theme.editor_bg {
+                                    theme.grid_selection_bg
+                                } else {
+                                    ui::blend_color(normal_background, theme.grid_selection_bg, 50)
+                                };
+                                ui::blend_color(selected_color, normal_background, 25)
+                            } else {
+                                normal_background
                             };
                             let is_null = if insert.is_some() {
                                 !matches!(staged, Some(Some(_)))
@@ -1291,13 +1394,49 @@ impl Render for GridView {
                                 .get(index)
                                 .copied()
                                 .unwrap_or(GridColumnAlign::Left);
-                            // A boolean column's true/false renders as a centered checkbox
-                            // (DBeaver's grid); the in-place editor keeps the text behaviour.
-                            let bool_glyph = matches!(align, GridColumnAlign::Center)
+                            // DBeaver frames the focused cell and the cell under the pointer with a
+                            // 2px (grid focused) / 1px contrast rectangle and tints the hovered
+                            // cell 12% toward that contrast colour (GridCellRenderer.paint).
+                            let hovered = hover_cell == Some((row_index, index))
+                                && !editing_here
+                                && !pressing_here;
+                            let focused = active_cursor == Some((row_index, index))
+                                && !editing_here
+                                && !pressing_here;
+                            let line_color = contrast_color(cell_background);
+                            let painted_background = if hovered && !selected {
+                                ui::blend_color(line_color, cell_background, 12)
+                            } else {
+                                cell_background
+                            };
+                            // A boolean column renders every value as a centered checkbox
+                            // (DBeaver's grid): true is checked, false and SQL NULL are both an
+                            // unchecked box (DBeaver's CHECK_QUEST icon is the same empty box);
+                            // the in-place editor keeps the text behaviour. SQLite's declared
+                            // BOOLEAN columns store 1/0, which read as the same two states.
+                            let bool_checked = if matches!(align, GridColumnAlign::Center)
                                 && !editing_here
                                 && !pressing_here
-                                && matches!(display.as_str(), "true" | "false");
+                            {
+                                match display.as_str() {
+                                    "true" | "1" => Some(true),
+                                    "false" | "0" => Some(false),
+                                    "" if is_null => Some(false),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            let bool_glyph = bool_checked.is_some();
+                            // DBeaver's link cells: an HTTP(S) URL renders a link glyph at the
+                            // leading edge (left aligned) and clicking it opens the system browser.
+                            let hyperlink = !bool_glyph
+                                && !editing_here
+                                && !pressing_here
+                                && !is_null
+                                && is_hyperlink_text(&display);
                             let mut cell_element = div()
+                                .relative()
                                 .flex()
                                 .items_center()
                                 .h(px(GRID_ROW_HEIGHT))
@@ -1312,7 +1451,7 @@ impl Render for GridView {
                                 .border_r_1()
                                 .border_b_1()
                                 .border_color(rgb(theme.grid_line))
-                                .bg(rgb(cell_background));
+                                .bg(rgb(painted_background));
                             if editing_temporal == Some((row_index, index)) {
                                 let toggle_weak = action_weak.clone();
                                 cell_element = cell_element.relative().pr(px(22.0)).child(
@@ -1442,7 +1581,7 @@ impl Render for GridView {
                                 }
                                 _ => {
                                     if bool_glyph {
-                                        let checked = display == "true";
+                                        let checked = bool_checked == Some(true);
                                         cell_element = cell_element.justify_center().child(
                                             div()
                                                 .w(px(12.0))
@@ -1465,6 +1604,58 @@ impl Render for GridView {
                                                             .text_color(rgb(theme.primary)),
                                                     )
                                                 }),
+                                        );
+                                    } else if hyperlink {
+                                        let url = display.clone();
+                                        let hint = link_open_hint.clone();
+                                        cell_element = cell_element.child(
+                                            div()
+                                                .w_full()
+                                                .min_w(px(0.0))
+                                                .flex()
+                                                .items_center()
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .id(ui::grid_element_id(
+                                                            b"glnk",
+                                                            grid_id,
+                                                            row_index as u32,
+                                                            index as u32,
+                                                        ))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .w(px(13.0))
+                                                        .h(px(13.0))
+                                                        .flex_none()
+                                                        .mr(px(3.0))
+                                                        .cursor_pointer()
+                                                        .tooltip(ui::text_tooltip(hint))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            move |_event: &MouseDownEvent,
+                                                                  _window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                cx.open_url(&url);
+                                                            },
+                                                        )
+                                                        .child(
+                                                            svg()
+                                                                .path("icons/link.svg")
+                                                                .w(px(11.0))
+                                                                .h(px(11.0))
+                                                                .flex_none()
+                                                                .text_color(rgb(theme.primary)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w(px(0.0))
+                                                        .overflow_hidden()
+                                                        .child(display),
+                                                ),
                                         );
                                     } else if matches!(align, GridColumnAlign::Right) {
                                         // A numeric cell hugs the right edge: the outer cell's
@@ -1570,6 +1761,24 @@ impl Render for GridView {
                                         ),
                                 );
                             }
+                            // DBeaver's focus/hover frame is drawn over the cell's content
+                            // (GridCellRenderer paints it last), 2px while the grid owns the
+                            // keyboard and a hairline otherwise.
+                            if (focused || hovered) && !editing_here && !pressing_here {
+                                let frame = div()
+                                    .absolute()
+                                    .left(px(1.0))
+                                    .right(px(1.0))
+                                    .top(px(0.0))
+                                    .bottom(px(0.0));
+                                let frame = if grid_focused {
+                                    frame.border_2()
+                                } else {
+                                    frame.border_1()
+                                };
+                                cell_element =
+                                    cell_element.child(frame.border_color(rgb(line_color)));
+                            }
                             if frozen_split > 0 && index >= frozen_split {
                                 scrolling_row_cells.push(cell_element.into_any_element());
                             } else {
@@ -1655,6 +1864,13 @@ impl Render for GridView {
             .min_w(px(0.0))
             .overflow_hidden()
             .track_scroll(&self.hscroll)
+            // The pointer left the table strip (toolbar, footer, another pane): drop the cell
+            // hover highlight.
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if !*hovered && this.hover_cell.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .relative()
@@ -2046,6 +2262,9 @@ impl Render for GridView {
         }
 
         root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+            if event.pressed_button.is_none() {
+                this.update_hover_cell(event.position, cx);
+            }
             this.grid_hscroll_drag(event, cx);
             this.grid_vscroll_drag(event, cx);
             this.grid_column_drag(event, cx);
@@ -2109,6 +2328,33 @@ fn source_cell<'a>(
 ) -> Option<&'a CellValue> {
     let source = column_order.get(col).copied().unwrap_or(col);
     rows.get(row)?.get(source)
+}
+
+/// DBeaver's `UIStyles.getContrastColor`: white on a dark background, black on a bright one.
+/// The grid draws its focused and hovered cell frame with this colour, so the frame is always
+/// visible whatever cell colour sits behind it.
+fn contrast_color(color: u32) -> u32 {
+    let red = ((color >> 16) & 0xff) as f32;
+    let green = ((color >> 8) & 0xff) as f32;
+    let blue = (color & 0xff) as f32;
+    let luminance = 1.0 - (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0;
+    if luminance > 0.5 { 0xffffff } else { 0x000000 }
+}
+
+/// DBeaver's `SpreadsheetPresentation.isHyperlinkText`: a cell whose display text is an HTTP(S)
+/// URL is rendered as a link cell (link glyph at the leading edge, click opens the browser).
+fn is_hyperlink_text(text: &str) -> bool {
+    let Some(rest) = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    host_end > 0
+        && !rest
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
 }
 
 /// One grid header cell's text: the field name, with the field's comment under it when the 数据
@@ -2224,6 +2470,25 @@ fn header_cell_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hyperlink_text_matches_dbeaver_url_rule() {
+        assert!(is_hyperlink_text("http://example.com"));
+        assert!(is_hyperlink_text("https://example.com/a?b=1#c"));
+        assert!(!is_hyperlink_text("ftp://example.com"));
+        assert!(!is_hyperlink_text("https://"));
+        assert!(!is_hyperlink_text("https://example.com/a b"));
+        assert!(!is_hyperlink_text(" HTTP://example.com"));
+        assert!(!is_hyperlink_text(""));
+    }
+
+    #[test]
+    fn contrast_color_flips_on_background_luminance() {
+        assert_eq!(contrast_color(0x000000), 0xffffff);
+        assert_eq!(contrast_color(0xffffff), 0x000000);
+        assert_eq!(contrast_color(0x2563eb), 0xffffff);
+        assert_eq!(contrast_color(0x00ffff), 0x000000);
+    }
 
     #[test]
     fn column_name_index_matches_like_position() {

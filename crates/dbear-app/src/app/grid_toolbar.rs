@@ -1,20 +1,11 @@
 use super::grid_filter_completion::{filter_completion_hooks, grid_completion_source};
+use super::ui::blend_color;
 use super::ui::spinner::Spinner;
 use super::*;
 use dbear_core::filter_is_effective;
 use gpui_kit::base::Placement;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-
-/// Blend `over` onto `base` by `percent` (0–100), matching the theme's derived-color rule.
-fn blend_color(over: u32, base: u32, percent: u32) -> u32 {
-    let channel = |shift: u32| -> u32 {
-        let over = ((over >> shift) & 0xff) as i64;
-        let base = ((base >> shift) & 0xff) as i64;
-        (base + (over - base) * percent as i64 / 100).clamp(0, 255) as u32
-    };
-    (channel(16) << 16) | (channel(8) << 8) | channel(0)
-}
 
 /// The top filter bar's SQL expression input (DBeaver's result filter): Enter or the run button
 /// applies the expression as the table's `WHERE`. The field completes column names and keywords
