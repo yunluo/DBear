@@ -6,6 +6,20 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- 数据网格：http(s) URL 单元格左侧显示链接图标，点击图标在系统浏览器打开。
+
+### 变更
+
+- 数据网格表格对齐 DBeaver 26.0.2：悬停单元格叠 12% 对比色并描对比色边框；焦点单元格描框
+  （网格有焦点时 2px）；选中单元格与自定义、编辑、隔行底色混合；含选中单元格的行与列头高亮；
+  点击左上角全选；双击列宽把手自动适配列宽；Ctrl/Alt+点击排序图标强制升序/降序。
+- 布尔列所有值渲染居中勾选框——false 与 SQL NULL 为未勾选框（含 SQL Server `bit` 与 SQLite
+  声明 `BOOLEAN`）——单击按暂存值循环 `true → false → NULL → true`。
+
 ## [0.1.27] - 2026-12-21
 
 ### 新增

@@ -10,6 +10,24 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [Unreleased]
+
+### Added
+
+- Data grid: HTTP(S) URL cells show a link icon at the leading edge; clicking the icon opens the
+  URL in the system browser.
+
+### Changed
+
+- Data grid table aligned with DBeaver 26.0.2: hovering a cell tints it and draws a contrast
+  frame; the focused cell is framed (2px while the grid has focus); selected cells blend with
+  custom, edited and odd-row backgrounds; rows and column headers that own selected cells are
+  highlighted; clicking the top-left corner selects every cell; double-clicking a column edge
+  auto-fits the column; Ctrl/Alt-clicking the sort icon forces ascending/descending order.
+- Boolean columns render a centered checkbox for every value — false and SQL NULL are an
+  unchecked box (SQL Server `bit` and SQLite declared `BOOLEAN` included) — and a click cycles the
+  staged value `true → false → NULL → true`.
+
 ## [0.1.27] - 2026-12-21
 
 ### Added
