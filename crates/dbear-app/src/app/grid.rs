@@ -550,6 +550,9 @@ impl GridView {
         self.date_picker = None;
         self.enum_menu = None;
         self.hover_cell = None;
+        // A page reload replaces every display row, so an open find session's selection and
+        // scope no longer describe the grid.
+        self.reset_find_state();
         cx.notify();
 
         let runtime = self.runtime.clone();

@@ -414,6 +414,7 @@ gpui::actions!(
         GridInsertRow,
         GridDuplicateRow,
         GridEditValue,
+        GridFind,
         GridCalcPanel,
         GridRecordView,
         /// F11: the selected column's funnel menu (DBeaver's filter menu).
@@ -2322,6 +2323,25 @@ struct GridView {
     /// a 12% contrast tint over the cell background and a contrast frame around it.
     hover_cell: Option<(usize, usize)>,
     sort_hover: Option<usize>,
+
+    /// DBeaver's in-grid Find/Replace overlay (Ctrl+F): open state, the replace row, the query
+    /// and replacement, match options, the search scope captured when 在选区内查找 is on, the cell
+    /// incremental typing starts from, and the selection restored when the overlay closes.
+    find_open: bool,
+    find_replace_open: bool,
+    find_query: String,
+    find_replace_text: String,
+    find_case_sensitive: bool,
+    find_whole_word: bool,
+    find_regex: bool,
+    find_in_selection: bool,
+    find_scoped: Option<(usize, usize)>,
+    find_origin: Option<(usize, usize)>,
+    find_original_selection: Option<CellSelection>,
+    find_input: Entity<TextInput>,
+    find_replace_input: Entity<TextInput>,
+    find_focus_pending: bool,
+    find_pattern: RefCell<Option<grid_find::FindPatternCache>>,
     /// Bumped every time a mouse click moves the cell selection, together with the clicked cell
     /// (display row, display column). The info pane observes this grid and focuses that field in
     /// the row form once per click; a plain selection change from a re-render never does.
@@ -3825,6 +3845,7 @@ mod grid_expr;
 mod grid_fields;
 mod grid_fill;
 mod grid_filter_completion;
+mod grid_find;
 mod grid_input;
 mod grid_key;
 mod grid_menu;

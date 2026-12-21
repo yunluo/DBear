@@ -195,6 +195,7 @@ impl Palette {
 
             grid_selection_bg: accent_fill,
             grid_selection_text: on_color(accent_fill),
+            grid_match_bg: mix(tokens.warning, card, if dark { 32 } else { 28 }),
 
             icon_connection: pick(ICON_CONNECTION, dark),
             icon_database: pick(ICON_DATABASE, dark),

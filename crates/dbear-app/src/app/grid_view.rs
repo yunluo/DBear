@@ -163,6 +163,8 @@ impl GridView {
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
         let value_filter_search_input = make_value_filter_search_input(theme, weak.clone(), cx);
         let filter_expression_input = make_filter_expression_input(theme, weak.clone(), cx);
+        let find_input = grid_find::make_find_input(theme, weak.clone(), cx);
+        let find_replace_input = grid_find::make_find_replace_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
         Self {
             state,
@@ -213,6 +215,21 @@ impl GridView {
             column_header_drag: None,
             hover_cell: None,
             sort_hover: None,
+            find_open: false,
+            find_replace_open: false,
+            find_query: String::new(),
+            find_replace_text: String::new(),
+            find_case_sensitive: false,
+            find_whole_word: false,
+            find_regex: false,
+            find_in_selection: false,
+            find_scoped: None,
+            find_origin: None,
+            find_original_selection: None,
+            find_input,
+            find_replace_input,
+            find_focus_pending: false,
+            find_pattern: RefCell::new(None),
             cell_click_serial: 0,
             cell_click_cell: None,
             clipboard,
@@ -265,6 +282,10 @@ impl GridView {
                 if let Some(input) = self.cell_editor.as_ref().map(|editor| editor.input.clone()) {
                     input.update(cx, |input, cx| input.set_theme(theme, cx));
                 }
+                let find_input = self.find_input.clone();
+                find_input.update(cx, |input, cx| input.set_theme(theme, cx));
+                let replace_input = self.find_replace_input.clone();
+                replace_input.update(cx, |input, cx| input.set_theme(theme, cx));
                 self.sync_calc_theme(theme, cx);
             }
             let virtual_structure = app.read(cx).virtual_structure_for_state(&self.state);
@@ -288,6 +309,11 @@ impl GridView {
             self.value_filter_search_input
                 .update(cx, |input, cx| input.focus_state(window, cx));
             self.value_filter_focus_pending = false;
+        }
+        if self.find_focus_pending {
+            self.find_input
+                .update(cx, |input, cx| input.focus_state(window, cx));
+            self.find_focus_pending = false;
         }
     }
 
@@ -936,6 +962,22 @@ impl Render for GridView {
         let pressed = self.cell_press;
         let dragged = self.cell_dragged;
         let hover_cell = self.hover_cell;
+        // DBeaver's find/replace session: while the overlay is open every matching cell gets the
+        // matched background (and the in-selection scope rows the selection background).
+        if self.find_open {
+            self.rebuild_find_pattern();
+        }
+        let find_active = self.find_open;
+        let find_regex = if find_active {
+            self.current_find_regex()
+        } else {
+            None
+        };
+        let find_scoped = if find_active && self.find_in_selection {
+            self.find_scoped
+        } else {
+            None
+        };
         // Used to route the Tab/Shift+Tab cell actions from inside the (weak-context) list
         // closure back into `GridView`.
         let action_weak = self.self_weak.clone();
@@ -1297,6 +1339,8 @@ impl Render for GridView {
                                         }),
                                 )
                             });
+                        let find_in_scope = find_scoped
+                            .is_none_or(|(first, last)| row_index >= first && row_index <= last);
                         let mut fixed_row_cells: Vec<AnyElement> = Vec::new();
                         let mut scrolling_row_cells: Vec<AnyElement> = Vec::new();
                         for index in 0..column_count {
@@ -1324,6 +1368,18 @@ impl Render for GridView {
                                 cell_rule.background.or(rule_colors.row.background);
                             let rule_foreground =
                                 cell_rule.foreground.or(rule_colors.row.foreground);
+                            // The displayed text was resolved in the row's pre-pass (rules need
+                            // every column before rendering); needed before the background so the
+                            // find session (and same-value marking) can test it.
+                            let display = display_texts.get(index).cloned().unwrap_or_default();
+                            let find_match = find_active
+                                && find_in_scope
+                                && find_regex.as_ref().is_some_and(|regex| {
+                                    !display.is_empty() && regex.is_match(&display)
+                                });
+                            let find_scope_bg =
+                                find_active && find_scoped.is_some() && find_in_scope;
+                            let find_tinted = find_match || find_scope_bg;
                             // The cell's own background before selection/hover decoration, in
                             // DBeaver's getCellBackground order: edits/new rows, colour rules, or
                             // the row's alternating / pending state background.
@@ -1360,6 +1416,14 @@ impl Render for GridView {
                                 theme.input_bg
                             } else if selected {
                                 selected_cell_color(normal_background)
+                            } else if find_tinted {
+                                // DBeaver's find session: matching cells get backgroundMatched,
+                                // the in-selection scope rows the selection background.
+                                if find_match {
+                                    theme.grid_match_bg
+                                } else {
+                                    theme.grid_selection_bg
+                                }
                             } else if fill_preview {
                                 // The range a running fill-handle drag would write, before release.
                                 theme.cell_edit_bg
@@ -1386,10 +1450,8 @@ impl Render for GridView {
                                 }
                             };
 
-                            // The displayed text was resolved in the row's pre-pass (rules need
-                            // every column before rendering); only a pending insert's untouched
-                            // column still shows what the server would store, muted until typed.
-                            let display = display_texts.get(index).cloned().unwrap_or_default();
+                            // Only a pending insert's untouched column still shows what the server
+                            // would store, muted until typed.
                             let align = column_aligns
                                 .get(index)
                                 .copied()
@@ -1540,6 +1602,10 @@ impl Render for GridView {
                             } else if selected {
                                 cell_element =
                                     cell_element.text_color(rgb(theme.grid_selection_text));
+                            } else if find_tinted {
+                                // DBeaver picks the contrast colour over the matched / scope bg.
+                                cell_element =
+                                    cell_element.text_color(rgb(contrast_color(cell_background)));
                             } else if is_null {
                                 cell_element = cell_element
                                     .text_color(rgb(theme.text_null))
@@ -2086,6 +2152,7 @@ impl Render for GridView {
                 .on_action(cx.listener(|this, _: &GridEditValue, window, cx| {
                     this.open_value_editor(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridFind, window, cx| this.open_find(window, cx)))
                 .on_action(cx.listener(|this, _: &GridCalcPanel, window, cx| {
                     this.toggle_calc_panel(window, cx)
                 }))
@@ -2243,7 +2310,11 @@ impl Render for GridView {
                 })
                 // The empty state floats over the visible pane instead of sitting inside the
                 // horizontally scrollable strip, so wide tables cannot push it off screen.
-                .when_some(empty_state, |body, empty| body.child(empty)),
+                .when_some(empty_state, |body, empty| body.child(empty))
+                .when(
+                    self.find_open && !key_page && self.record_view.is_none(),
+                    |body| body.child(self.render_find_overlay(header_height, cx)),
+                ),
         );
 
         // F2's value editor sits under the rows, above the footer (as in Navicat). The Calc panel

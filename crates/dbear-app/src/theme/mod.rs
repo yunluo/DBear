@@ -103,6 +103,8 @@ pub struct Theme {
     pub grid_selection_bg: u32,
     /// 网格中选中单元格的文字颜色。
     pub grid_selection_text: u32,
+    /// 查找/替换会话与同值高亮命中的单元格底色（DBeaver `backgroundMatched`）。
+    pub grid_match_bg: u32,
 
     // 对象图标（按对象种类给，与主题无关，只分深浅两套）
     pub icon_connection: u32,

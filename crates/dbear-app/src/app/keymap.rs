@@ -22,7 +22,7 @@ use super::{
     CopyBackupFile, CopyQueryFile, DESIGNER_CONTEXT, DeleteTransferConfig, DesignerCopy,
     DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow, DesignerMoveDown,
     DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines, ExplainQuery, GRID_CONTEXT,
-    GridCalcPanel, GridColumnMenu, GridDuplicateRow, GridEditValue, GridFilterByValue,
+    GridCalcPanel, GridColumnMenu, GridDuplicateRow, GridEditValue, GridFilterByValue, GridFind,
     GridFirstCell, GridInsertRow, GridLastCell, GridNextCell, GridPageDown, GridPageUp,
     GridPrevCell, GridRecordView, GridRefresh, GridRowEnd, GridRowStart, GridSelectPageDown,
     GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
@@ -359,6 +359,8 @@ pub(super) const COMMANDS: &[Command] = &[
         &["ctrl-alt-f7"],
         GridRecordView
     ),
+    // DBeaver's find/replace overlay on the result grid (Eclipse's Find/Replace command).
+    grid_command!("grid.find", "keymap.grid.find", &["ctrl-f"], GridFind),
     // DBeaver's F11 / Ctrl+F11: the selected column's filter menu and its Filter by value popup.
     grid_command!(
         "grid.column_menu",

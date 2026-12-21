@@ -310,6 +310,35 @@ impl AssetSource for Assets {
             "icons/copy.svg" => Some(include_bytes!("../assets/icons/copy.svg")),
             "icons/reference.svg" => Some(include_bytes!("../assets/icons/reference.svg")),
             "icons/link.svg" => Some(include_bytes!("../assets/icons/link.svg")),
+            "icons/find/close.svg" => Some(include_bytes!("../assets/icons/find/close.svg")),
+            "icons/find/open_replace.svg" => {
+                Some(include_bytes!("../assets/icons/find/open_replace.svg"))
+            }
+            "icons/find/close_replace.svg" => {
+                Some(include_bytes!("../assets/icons/find/close_replace.svg"))
+            }
+            "icons/find/find_next.svg" => {
+                Some(include_bytes!("../assets/icons/find/find_next.svg"))
+            }
+            "icons/find/find_prev.svg" => {
+                Some(include_bytes!("../assets/icons/find/find_prev.svg"))
+            }
+            "icons/find/match_case.svg" => {
+                Some(include_bytes!("../assets/icons/find/match_case.svg"))
+            }
+            "icons/find/match_word.svg" => {
+                Some(include_bytes!("../assets/icons/find/match_word.svg"))
+            }
+            "icons/find/march_regex.svg" => {
+                Some(include_bytes!("../assets/icons/find/march_regex.svg"))
+            }
+            "icons/find/match_in_selection.svg" => Some(include_bytes!(
+                "../assets/icons/find/match_in_selection.svg"
+            )),
+            "icons/find/replace.svg" => Some(include_bytes!("../assets/icons/find/replace.svg")),
+            "icons/find/replace_all.svg" => {
+                Some(include_bytes!("../assets/icons/find/replace_all.svg"))
+            }
             "icons/procedure.svg" => Some(include_bytes!("../assets/icons/procedure.svg")),
             "icons/view-detail.svg" => Some(include_bytes!("../assets/icons/view-detail.svg")),
             "icons/form.svg" => Some(include_bytes!("../assets/icons/form.svg")),
