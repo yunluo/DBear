@@ -259,9 +259,14 @@ impl GridView {
         } else {
             0.0
         };
-        let header_width = crate::session::header_chrome_width(column)
-            + 4.0
-            + text_width(&column.name).max(comment_width);
+        // DBeaver's OPTION_EXCLUDE_COLUMN_NAME_FOR_WIDTH_CALC: when widths follow the values only,
+        // the header contributes just the width of "X".
+        let header_text_width = if self.presentation_prefs(cx).calc_column_width_by_values {
+            text_width("X")
+        } else {
+            text_width(&column.name).max(comment_width)
+        };
+        let header_width = crate::session::header_chrome_width(column) + 4.0 + header_text_width;
         let source = self.state.source_col(col);
         let mut max_cell = 0.0f32;
         for (row, values) in self.state.rows.iter().enumerate() {
@@ -1152,17 +1157,53 @@ impl GridView {
 
     /// Whether the cell is a boolean checkbox a single click can toggle. DBeaver's toggle applies
     /// to every cell of a BOOLEAN attribute, including SQL NULL (NULL → true), so the column's
-    /// type decides rather than the value the engine handed over.
-    pub(super) fn is_bool_cell(&self, row: usize, col: usize) -> bool {
+    /// type decides rather than the value the engine handed over. Both the "show booleans as
+    /// checkboxes" and "click toggles boolean" switches gate it (`isShowAsCheckbox` +
+    /// `RESULT_SET_CLICK_TOGGLE_BOOLEAN` in `SpreadsheetPresentation.navigateLink`).
+    pub(super) fn is_bool_cell(&self, row: usize, col: usize, cx: &Context<'_, Self>) -> bool {
         if !self.state.editable || col >= self.state.visible_columns {
             return false;
         }
         if !matches!(self.row_at(row), Some(GridRow::Data(_))) {
             return false;
         }
-        self.state.columns.get(col).is_some_and(|column| {
-            !column.generated && grid_column_alignment(&column.data_type) == GridColumnAlign::Center
-        })
+        let prefs = self.presentation_prefs(cx);
+        prefs.show_boolean_as_checkbox
+            && prefs.click_toggle_boolean
+            && self
+                .state
+                .columns
+                .get(col)
+                .is_some_and(|column| !column.generated && is_boolean_data_type(&column.data_type))
+    }
+
+    /// A double click on a cell, following DBeaver's `DoubleClickBehavior` preference. `cell` is
+    /// the logical `(row, col)` already selected by the click.
+    pub(super) fn apply_cell_double_click(
+        &mut self,
+        cell: (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match self.presentation_prefs(cx).double_click_behavior {
+            dbear_config::GridDoubleClickBehavior::None => {}
+            dbear_config::GridDoubleClickBehavior::Editor => {
+                self.open_value_editor(window, cx);
+            }
+            dbear_config::GridDoubleClickBehavior::InlineEditor => {
+                self.begin_edit(cell, None, window, cx);
+            }
+            dbear_config::GridDoubleClickBehavior::CopyValue => {
+                self.copy_selection(cx);
+            }
+            dbear_config::GridDoubleClickBehavior::CopyPasteValue => {
+                // DBeaver copies the selection and reflects the text into the current cell; query
+                // results paste a SQL literal into their editor, and without a reflector the
+                // value is edited inline.
+                self.copy_selection(cx);
+                self.begin_edit(cell, None, window, cx);
+            }
+        }
     }
 
     /// Click a boolean cell: cycle its value true → false → NULL (when the column is nullable)
@@ -1351,6 +1392,29 @@ impl GridView {
                 let weak = weak.clone();
                 move |_window, cx| {
                     let _ = weak.update(cx, |grid, cx| grid.finish_cell_editor(cx));
+                }
+            }))
+            .on_key(Rc::new({
+                let weak = weak.clone();
+                move |event: &KeyDownEvent,
+                      window: &mut Window,
+                      cx: &mut Context<'_, TextInput>|
+                      -> bool {
+                    if event.keystroke.key == "enter"
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.platform
+                    {
+                        let shift = event.keystroke.modifiers.shift;
+                        let mut handled = false;
+                        let _ = weak.update(cx, |grid, cx| {
+                            if grid.presentation_prefs(cx).inline_enter {
+                                grid.cell_editor_inline_enter(shift, window, cx);
+                                handled = true;
+                            }
+                        });
+                        return handled;
+                    }
+                    false
                 }
             }))
             .on_cancel(Rc::new({
@@ -1763,6 +1827,41 @@ impl GridView {
         // focus returns to the grid, so the keys keep working.
         self.grid_select_cell((next_row, next_col), None, cx);
         window.focus(&self.focus, cx);
+    }
+
+    /// Enter in an inline editor when 表格 → 内联编辑回车移动 is on (DBeaver's
+    /// `RESULT_SET_INLINE_ENTER`): commit the value, move Down (Shift+Enter: Right) and open the
+    /// editor on the next cell so a whole row/column can be typed without leaving edit mode.
+    pub(super) fn cell_editor_inline_enter(
+        &mut self,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(editor) = self.cell_editor.as_ref() else {
+            return;
+        };
+        let (row, col) = (editor.row, editor.col);
+        self.commit_editor(cx);
+        if self.record_view.is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        let column_count = self.state.visible_columns;
+        let row_count = self.display_row_count();
+        if column_count == 0 || row_count == 0 {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        let (next_row, next_col) = if shift {
+            (row, (col + 1).min(column_count - 1))
+        } else {
+            ((row + 1).min(row_count - 1), col)
+        };
+        self.grid_select_cell((next_row, next_col), None, cx);
+        self.begin_edit((next_row, next_col), None, window, cx);
     }
 
     pub(super) fn cancel_editor(&mut self, cx: &mut Context<'_, Self>) {

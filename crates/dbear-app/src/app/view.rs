@@ -450,7 +450,8 @@ impl AppView {
             let columns = query_result.columns.clone();
             let rows = query_result.rows.clone();
             let total = rows.len() as u64;
-            let column_widths = compute_column_widths(&columns, &rows);
+            let calc_by_values = self.calc_grid_column_width_by_values();
+            let column_widths = compute_column_widths_with(&columns, &rows, calc_by_values);
             let column_count = columns.len();
             let id = self.next_grid_id;
             self.next_grid_id += 1;

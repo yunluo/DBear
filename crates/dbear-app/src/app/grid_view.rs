@@ -10,6 +10,41 @@ use gpui_kit::component::empty::{
 };
 use gpui_kit::component::{Icon, IconName};
 
+/// The grid presentation preferences (Options → 表格) the render and interactions read together.
+/// One snapshot is taken per frame instead of upgrading the app entity per setting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct GridPresentationPrefs {
+    pub show_odd_rows: bool,
+    pub row_batch_size: u32,
+    pub highlight_selected_rows: bool,
+    pub show_boolean_as_checkbox: bool,
+    pub click_toggle_boolean: bool,
+    pub right_justify_numbers: bool,
+    pub right_justify_datetime: bool,
+    pub double_click_behavior: dbear_config::GridDoubleClickBehavior,
+    pub inline_enter: bool,
+    pub calc_column_width_by_values: bool,
+    pub max_column_def_width: u32,
+}
+
+impl Default for GridPresentationPrefs {
+    fn default() -> Self {
+        Self {
+            show_odd_rows: true,
+            row_batch_size: 1,
+            highlight_selected_rows: true,
+            show_boolean_as_checkbox: true,
+            click_toggle_boolean: true,
+            right_justify_numbers: true,
+            right_justify_datetime: true,
+            double_click_behavior: dbear_config::GridDoubleClickBehavior::InlineEditor,
+            inline_enter: false,
+            calc_column_width_by_values: false,
+            max_column_def_width: 30,
+        }
+    }
+}
+
 /// The display columns' derived render inputs, cached across frames. `render` used to rebuild
 /// all three every frame — the FK arrow map alone scanned every FK column against every display
 /// column (每帧 O(FK×cols²) 字符串比较) and the alignments lowercased every data type again.
@@ -17,6 +52,9 @@ pub(super) struct ColumnDerivatives {
     /// Display column names in `state.columns` order (hidden fields included).
     names: Arc<Vec<String>>,
     aligns: Arc<Vec<GridColumnAlign>>,
+    /// The alignment preferences the cached `aligns` were derived from: booleans as checkboxes,
+    /// right-justify numbers, right-justify datetimes.
+    align_prefs: (bool, bool, bool),
     /// Display column -> the first foreign key that uses it (an index into `all_foreign_keys()`'s
     /// order: real keys first, virtual ones after — `navigate_fk_cell` relies on that order).
     fk_map: Arc<BTreeMap<usize, usize>>,
@@ -264,6 +302,7 @@ impl GridView {
             value_filter_anchors: Rc::new(RefCell::new(BTreeMap::new())),
             column_menu_index: None,
             grid_pane_bounds: Rc::new(RefCell::new(Bounds::default())),
+            pane_width: 0.0,
             show_sql_open: false,
             show_sql_text: String::new(),
             show_sql_editor: None,
@@ -385,6 +424,29 @@ impl GridView {
             .is_some_and(|app| app.read(cx).show_grid_attribute_ordering())
     }
 
+    /// The 表格 page's grid presentation preferences, snapshotted once per frame/call.
+    pub(super) fn presentation_prefs(&self, cx: &Context<'_, Self>) -> GridPresentationPrefs {
+        self.app
+            .upgrade()
+            .map(|app| {
+                let app = app.read(cx);
+                GridPresentationPrefs {
+                    show_odd_rows: app.show_grid_odd_rows(),
+                    row_batch_size: app.grid_row_batch_size(),
+                    highlight_selected_rows: app.highlight_selected_grid_rows(),
+                    show_boolean_as_checkbox: app.show_boolean_as_checkbox(),
+                    click_toggle_boolean: app.click_toggles_boolean(),
+                    right_justify_numbers: app.right_justify_numbers(),
+                    right_justify_datetime: app.right_justify_datetime(),
+                    double_click_behavior: app.grid_double_click_behavior(),
+                    inline_enter: app.grid_inline_enter(),
+                    calc_column_width_by_values: app.calc_grid_column_width_by_values(),
+                    max_column_def_width: app.grid_max_column_def_width(),
+                }
+            })
+            .unwrap_or_default()
+    }
+
     /// The effective displayed value of one cell `(is_null, single-lined text)` for the
     /// same-value highlight (staged edits and pending inserts participate, like the cells' own
     /// values in the render pre-pass).
@@ -457,6 +519,7 @@ impl Render for GridView {
         self.prepare_frame(window, cx);
         self.sync_record_view();
         let theme = self.theme;
+        let prefs = self.presentation_prefs(cx);
         let grid_focused = self.focus.is_focused(window);
         let key_page = self.is_key_page();
         if key_page && self.is_string_key_page() {
@@ -497,9 +560,15 @@ impl Render for GridView {
             Some(Loadable::Loaded(fks)) => fks,
             _ => &[],
         };
+        let align_prefs = (
+            prefs.show_boolean_as_checkbox,
+            prefs.right_justify_numbers,
+            prefs.right_justify_datetime,
+        );
         let cached_hit = self.column_derivatives.as_ref().is_some_and(|cached| {
             cached.fks == real_fks
                 && cached.virtual_structure == self.virtual_structure
+                && cached.align_prefs == align_prefs
                 && cached.names.len() == self.state.columns.len()
                 && cached.types.len() == self.state.columns.len()
                 && cached
@@ -531,7 +600,14 @@ impl Render for GridView {
                 self.state
                     .columns
                     .iter()
-                    .map(|column| grid_column_alignment(&column.data_type))
+                    .map(|column| {
+                        grid_column_alignment_with(
+                            &column.data_type,
+                            prefs.show_boolean_as_checkbox,
+                            prefs.right_justify_numbers,
+                            prefs.right_justify_datetime,
+                        )
+                    })
                     .collect(),
             );
             let types: Vec<String> = self
@@ -566,6 +642,7 @@ impl Render for GridView {
             self.column_derivatives = Some(ColumnDerivatives {
                 names,
                 aligns,
+                align_prefs,
                 types,
                 fk_map: Arc::new(map),
                 vcolumns,
@@ -579,6 +656,11 @@ impl Render for GridView {
             .column_derivatives
             .as_ref()
             .map(|cached| (Arc::clone(&cached.vcolumns), Arc::clone(&cached.exprs)))
+            .unwrap_or_default();
+        let column_aligns = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| Arc::clone(&cached.aligns))
             .unwrap_or_default();
         let vcol_count = vcolumns.len();
         // DBeaver's 显示列位置 widens the auto-fitted columns so the appended "(n)" never cuts
@@ -609,8 +691,11 @@ impl Render for GridView {
                 }
             }
         }
+        let gutter_width = self.gutter_width();
+        let available_width = self.pane_width - gutter_width;
         // Only the visible slice is materialized: the whole widths vector used to be cloned every
-        // frame and then sliced again (每帧全列宽克隆).
+        // frame and then sliced again (每帧全列宽克隆). Auto widths are capped to the 最大默认列宽
+        // share of the viewport here, like DBeaver's LightGrid.packColumns does after packing.
         let widths: Arc<Vec<f32>> = Arc::new({
             let mut widths = if self.state.column_widths.len() == self.state.columns.len() {
                 self.state
@@ -623,9 +708,15 @@ impl Render for GridView {
                 vec![GRID_COLUMN_WIDTH; visible_count]
             };
             widths.resize(visible_count + vcol_count, GRID_COLUMN_WIDTH);
+            if !self.state.manual_column_widths && available_width > 0.0 {
+                cap_fat_columns(
+                    &mut widths[..visible_count],
+                    available_width,
+                    prefs.max_column_def_width,
+                );
+            }
             widths
         });
-        let gutter_width = self.gutter_width();
         let content_width: f32 = (gutter_width + widths.iter().sum::<f32>()).max(1.0);
         // With a frozen field the trailing columns live in their own clipped, horizontally panned
         // group (the tracked `hscroll` would move the frozen block along with them). Without one
@@ -686,7 +777,10 @@ impl Render for GridView {
         let mut scrolling_cells: Vec<AnyElement> = Vec::new();
         for (index, column) in self.state.columns.iter().enumerate().take(visible_count) {
             let width = widths.get(index).copied().unwrap_or(GRID_COLUMN_WIDTH);
-            let align = grid_column_alignment(&column.data_type);
+            let align = column_aligns
+                .get(index)
+                .copied()
+                .unwrap_or(GridColumnAlign::Left);
             let sort_descending = self
                 .state
                 .sort_rules
@@ -1098,6 +1192,10 @@ impl Render for GridView {
         // data-type colouring. All three are off by default.
         let show_whitespace = !key_page && self.show_whitespace_pref(cx);
         let mark_occurrences = !key_page && self.mark_occurrences_pref(cx);
+        let show_odd_rows = prefs.show_odd_rows;
+        let row_batch_size = prefs.row_batch_size.max(1) as usize;
+        let highlight_selected_rows = prefs.highlight_selected_rows;
+        let show_boolean_as_checkbox = prefs.show_boolean_as_checkbox;
         let type_colors: Option<Arc<Vec<Option<u32>>>> =
             (self.colorize_types_pref(cx) && !key_page).then(|| {
                 let mut colors: Vec<Option<u32>> = self
@@ -1119,11 +1217,9 @@ impl Render for GridView {
                 .and_then(|selection| {
                     let (row, col) = selection.active_cursor();
                     if col < visible_count {
-                        let source_kind = self
-                            .state
-                            .columns
+                        let source_kind = column_aligns
                             .get(col)
-                            .map(|column| grid_column_alignment(&column.data_type))
+                            .copied()
                             .unwrap_or(GridColumnAlign::Left);
                         self.cell_mark_value(row, col)
                             .map(|(is_null, text)| (row, col, is_null, source_kind, text))
@@ -1173,11 +1269,6 @@ impl Render for GridView {
                     editor.value.clone(),
                 )
             });
-        let column_aligns = self
-            .column_derivatives
-            .as_ref()
-            .map(|cached| Arc::clone(&cached.aligns))
-            .unwrap_or_default();
         let list = uniform_list(
             SharedString::from(format!("grid-rows-{}", self.state.id)),
             data_rows + inserts.len(),
@@ -1202,11 +1293,14 @@ impl Render for GridView {
                         // so the unsaved change is unmistakable; the alternation only covers
                         // unchanged rows.
                         let row_deleted = data_row.is_some_and(|data| deletes.contains(&data));
+                        // DBeaver's showOddRows / rowBatchSize: the visual row number (0-based)
+                        // falls in an odd batch when rowNumber % (batchSize * 2) < batchSize;
+                        // that batch takes the odd-row background.
                         let base_background = if row_deleted {
                             theme.row_delete_bg
                         } else if insert.is_some() {
                             theme.row_insert_bg
-                        } else if row_index % 2 == 1 {
+                        } else if show_odd_rows && is_odd_row_batch(row_index, row_batch_size) {
                             theme.row_alt_bg
                         } else {
                             theme.editor_bg
@@ -1633,7 +1727,7 @@ impl Render for GridView {
                             } else if fill_preview {
                                 // The range a running fill-handle drag would write, before release.
                                 theme.cell_edit_bg
-                            } else if row_has_selection {
+                            } else if row_has_selection && highlight_selected_rows {
                                 let selected_color = if normal_background == theme.editor_bg {
                                     theme.grid_selection_bg
                                 } else {
@@ -1664,7 +1758,8 @@ impl Render for GridView {
                             // unchecked box (DBeaver's CHECK_QUEST icon is the same empty box);
                             // the in-place editor keeps the text behaviour. SQLite's declared
                             // BOOLEAN columns store 1/0, which read as the same two states.
-                            let bool_checked = if matches!(align, GridColumnAlign::Center)
+                            let bool_checked = if show_boolean_as_checkbox
+                                && matches!(align, GridColumnAlign::Center)
                                 && !editing_here
                                 && !pressing_here
                             {
@@ -2245,14 +2340,16 @@ impl Render for GridView {
                             {
                                 // A boolean cell toggles on the single click (DBeaver's checkbox),
                                 // both on the first click and on the click that would edit.
-                                if this.is_bool_cell(row, col) {
+                                if this.is_bool_cell(row, col, cx) {
                                     this.toggle_bool_cell((row, col), cx);
                                 } else {
-                                    // A click selects; a second click on the selected cell, a
-                                    // double-click, Enter or typing edits it (Navicat). F2 opens
-                                    // the value editor.
+                                    // A click selects; a single re-click on the selected cell or
+                                    // Enter/typing edits it (Navicat), and a double click follows
+                                    // the 双击行为 preference (DBeaver's DoubleClickBehavior).
                                     let reselect = std::mem::take(&mut this.cell_press_reselect);
-                                    if event.click_count >= 2 || reselect {
+                                    if event.click_count >= 2 {
+                                        this.apply_cell_double_click((row, col), window, cx);
+                                    } else if reselect {
                                         this.begin_edit((row, col), None, window, cx);
                                     }
                                 }
@@ -2306,10 +2403,18 @@ impl Render for GridView {
         // the toolbar alone would report the pane's width but only its own 28px height, which used
         // to pin the popup's field list to its minimum height.
         let pane_bounds = self.grid_pane_bounds.clone();
-        root = root.on_children_prepainted(move |bounds, _window, _cx| {
+        let pane_weak = self.self_weak.clone();
+        root = root.on_children_prepainted(move |bounds, _window, cx| {
             let union = bounds.iter().copied().reduce(|a, b| a.union(&b));
             if let Some(union) = union {
                 *pane_bounds.borrow_mut() = union;
+                let width = f32::from(union.size.width);
+                let _ = pane_weak.update(cx, |grid, cx| {
+                    if (grid.pane_width - width).abs() > 0.5 {
+                        grid.pane_width = width;
+                        cx.notify();
+                    }
+                });
             }
         });
         // A running fill drag listens at the window level (capture phase), so the target row keeps
@@ -2789,6 +2894,48 @@ fn decorate_whitespace(text: &str) -> (String, Vec<(usize, usize)>) {
 }
 
 /// The data-type colouring colour for a column (DBeaver's `colorizeDataTypes` foregrounds).
+/// DBeaver's odd-row test (`SpreadsheetPresentation.getCellBackground`): the 0-based visual row
+/// number belongs to an odd batch when `rowNumber % (batchSize * 2) < batchSize`.
+fn is_odd_row_batch(row_index: usize, row_batch_size: usize) -> bool {
+    let batch = row_batch_size.max(1);
+    row_index % (batch * 2) < batch
+}
+
+/// DBeaver's `LightGrid.packColumns` fat-column cap: when the auto widths overflow the viewport,
+/// columns taking more than `max_percent`% of its width are narrowed in ascending width order,
+/// sharing the remaining space (each at least `max_percent`% of the viewport) so short columns
+/// keep their content width.
+fn cap_fat_columns(widths: &mut [f32], available_width: f32, max_percent: u32) {
+    let total: f32 = widths.iter().sum();
+    if available_width <= 0.0 || total <= available_width {
+        return;
+    }
+    let max_percent = max_percent.min(100);
+    let mut normal_width = 0.0f32;
+    let mut fat: Vec<usize> = Vec::new();
+    for (index, &width) in widths.iter().enumerate() {
+        let percent = (width / available_width * 100.0) as i32;
+        if percent > max_percent as i32 {
+            fat.push(index);
+        } else {
+            normal_width += width;
+        }
+    }
+    if fat.is_empty() {
+        return;
+    }
+    fat.sort_by(|&a, &b| widths[a].total_cmp(&widths[b]));
+    let mut remaining = available_width - normal_width;
+    let min_auto = max_percent as f32 / 100.0 * available_width;
+    let count = fat.len();
+    for (position, index) in fat.into_iter().enumerate() {
+        let share = (remaining / (count - position) as f32).max(min_auto);
+        let capped = widths[index].min(share);
+        widths[index] = capped;
+        remaining -= capped;
+    }
+}
+
 fn grid_data_type_color(data_type: &str, theme: Theme) -> u32 {
     let base = data_type
         .split(['(', ' ', '\t'])
@@ -2990,6 +3137,65 @@ mod tests {
         assert_eq!(contrast_color(0xffffff), 0x000000);
         assert_eq!(contrast_color(0x2563eb), 0xffffff);
         assert_eq!(contrast_color(0x00ffff), 0x000000);
+    }
+
+    #[test]
+    fn odd_row_batches_follow_row_batch_size() {
+        assert!(is_odd_row_batch(0, 1));
+        assert!(!is_odd_row_batch(1, 1));
+        assert!(is_odd_row_batch(2, 1));
+        assert!(is_odd_row_batch(0, 2));
+        assert!(is_odd_row_batch(1, 2));
+        assert!(!is_odd_row_batch(2, 2));
+        assert!(!is_odd_row_batch(3, 2));
+        assert!(is_odd_row_batch(4, 2));
+        // A zero batch size is treated as one, like DBeaver's guard.
+        assert!(is_odd_row_batch(0, 0));
+        assert!(!is_odd_row_batch(1, 0));
+    }
+
+    #[test]
+    fn fat_columns_cap_to_max_share() {
+        let mut widths = [100.0, 100.0, 500.0];
+        cap_fat_columns(&mut widths, 600.0, 30);
+        assert_eq!(widths, [100.0, 100.0, 400.0]);
+
+        let mut widths = [100.0, 450.0, 450.0];
+        cap_fat_columns(&mut widths, 600.0, 30);
+        assert_eq!(widths, [100.0, 250.0, 250.0]);
+
+        // Fits already: untouched.
+        let mut widths = [100.0, 100.0];
+        cap_fat_columns(&mut widths, 600.0, 30);
+        assert_eq!(widths, [100.0, 100.0]);
+    }
+
+    #[test]
+    fn alignment_follows_right_justify_and_boolean_switches() {
+        assert_eq!(
+            grid_column_alignment_with("integer", true, true, true),
+            GridColumnAlign::Right
+        );
+        assert_eq!(
+            grid_column_alignment_with("integer", true, false, true),
+            GridColumnAlign::Left
+        );
+        assert_eq!(
+            grid_column_alignment_with("timestamp", true, true, false),
+            GridColumnAlign::Left
+        );
+        assert_eq!(
+            grid_column_alignment_with("boolean", true, true, true),
+            GridColumnAlign::Center
+        );
+        assert_eq!(
+            grid_column_alignment_with("bit", false, true, true),
+            GridColumnAlign::Left
+        );
+        assert_eq!(
+            grid_column_alignment_with("text", false, false, false),
+            GridColumnAlign::Left
+        );
     }
 
     #[test]

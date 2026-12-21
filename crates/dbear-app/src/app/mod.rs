@@ -47,7 +47,7 @@ use crate::session::{
     CellSelection, ConnectionNode, ConnectionStatus, DatabaseNode, EditAction, GridFieldLayout,
     GridState, Loadable, QueryHistoryEntry, QueryResultPlan, QueryResultSummary, QueryTab,
     RoutineTab, RoutineTabState, RunEntry, RunScope, SortRule, TableTreeDetails, ViewExplainTab,
-    ViewTab, ViewTabState, compute_column_widths, page_column_widths,
+    ViewTab, ViewTabState, compute_column_widths_with, page_column_widths_with,
 };
 use crate::sql::{self, SqlToken};
 use crate::theme::{ConnectionColor, Theme, UserTheme};
@@ -2424,6 +2424,9 @@ struct GridView {
     column_menu_index: Option<usize>,
     /// The grid pane's own window-space bounds, so the popup can be clamped inside it.
     grid_pane_bounds: Rc<RefCell<Bounds<Pixels>>>,
+    /// The pane width measured by the last prepaint, driving the 最大默认列宽 cap. Kept apart so a
+    /// change of width can schedule the one re-render the cap needs.
+    pane_width: f32,
 
     /// DBeaver-style Show SQL popup: open, the generated statement it shows and the cached
     /// read-only editor (selectable / Ctrl+C / syntax highlighted) that renders it.
@@ -3355,6 +3358,28 @@ pub struct AppView {
     grid_show_column_position: bool,
     /// Whether sortable column headers always show their sort indicator.
     grid_show_attribute_ordering: bool,
+    /// Whether odd row batches get the alternate row background (Options → 表格).
+    grid_show_odd_rows: bool,
+    /// How many rows share one odd/even batch in the row alternation.
+    grid_row_batch_size: u32,
+    /// Whether rows owning selected cells get the selection tint.
+    grid_highlight_selected_rows: bool,
+    /// Whether boolean values render as checkboxes.
+    grid_show_boolean_as_checkbox: bool,
+    /// Whether clicking a boolean checkbox toggles it.
+    grid_click_toggle_boolean: bool,
+    /// Whether numeric values right-align.
+    grid_right_justify_numbers: bool,
+    /// Whether datetime values right-align.
+    grid_right_justify_datetime: bool,
+    /// What a double click on a cell does (DBeaver `DoubleClickBehavior`).
+    grid_double_click_behavior: dbear_config::GridDoubleClickBehavior,
+    /// Whether Enter in an inline editor moves to the next cell and keeps editing.
+    grid_inline_enter: bool,
+    /// Whether auto column widths fit values only (ignoring the column name).
+    grid_calc_column_width_by_values: bool,
+    /// Maximum share (%) an auto-sized column may take of the grid width.
+    grid_max_column_def_width: u32,
     /// The manual-commit default (DBeaver's 手动提交) per connection index: the transaction-mode
     /// toggle on the main toolbar flips it, and a new query tab on that connection opens in it.
     tx_manual_default: std::collections::HashMap<usize, bool>,
@@ -3539,6 +3564,21 @@ pub struct AppView {
     options_grid_show_column_position: bool,
     /// The staged 数据 page toggle (always show sort indicators), applied on OK.
     options_grid_show_attribute_ordering: bool,
+    /// The staged 表格 page grid presentation settings, applied on OK.
+    options_grid_show_odd_rows: bool,
+    options_grid_row_batch_size: String,
+    options_grid_row_batch_size_input: Option<Entity<TextInput>>,
+    options_grid_highlight_selected_rows: bool,
+    options_grid_show_boolean_as_checkbox: bool,
+    options_grid_click_toggle_boolean: bool,
+    options_grid_right_justify_numbers: bool,
+    options_grid_right_justify_datetime: bool,
+    options_grid_double_click_behavior: dbear_config::GridDoubleClickBehavior,
+    grid_double_click_combo: Option<Entity<ComboBox>>,
+    options_grid_inline_enter: bool,
+    options_grid_calc_column_width_by_values: bool,
+    options_grid_max_column_def_width: String,
+    options_grid_max_column_def_width_input: Option<Entity<TextInput>>,
     /// The staged 常规 page toggle (keep the object search across tab switches), applied on OK.
     options_preserve_object_search: bool,
     /// The staged 常规 page toggle (restore the session at the next start), applied on OK.
@@ -4516,6 +4556,17 @@ impl AppView {
             grid_colorize_types: settings.grid_colorize_types,
             grid_show_column_position: settings.grid_show_column_position,
             grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
+            grid_show_odd_rows: settings.grid_show_odd_rows,
+            grid_row_batch_size: settings.grid_row_batch_size,
+            grid_highlight_selected_rows: settings.grid_highlight_selected_rows,
+            grid_show_boolean_as_checkbox: settings.grid_show_boolean_as_checkbox,
+            grid_click_toggle_boolean: settings.grid_click_toggle_boolean,
+            grid_right_justify_numbers: settings.grid_right_justify_numbers,
+            grid_right_justify_datetime: settings.grid_right_justify_datetime,
+            grid_double_click_behavior: settings.grid_double_click_behavior,
+            grid_inline_enter: settings.grid_inline_enter,
+            grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
+            grid_max_column_def_width: settings.grid_max_column_def_width,
             tx_manual_default: std::collections::HashMap::new(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
@@ -4682,6 +4733,20 @@ impl AppView {
             options_grid_colorize_types: settings.grid_colorize_types,
             options_grid_show_column_position: settings.grid_show_column_position,
             options_grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
+            options_grid_show_odd_rows: settings.grid_show_odd_rows,
+            options_grid_row_batch_size: settings.grid_row_batch_size.to_string(),
+            options_grid_row_batch_size_input: None,
+            options_grid_highlight_selected_rows: settings.grid_highlight_selected_rows,
+            options_grid_show_boolean_as_checkbox: settings.grid_show_boolean_as_checkbox,
+            options_grid_click_toggle_boolean: settings.grid_click_toggle_boolean,
+            options_grid_right_justify_numbers: settings.grid_right_justify_numbers,
+            options_grid_right_justify_datetime: settings.grid_right_justify_datetime,
+            options_grid_double_click_behavior: settings.grid_double_click_behavior,
+            grid_double_click_combo: None,
+            options_grid_inline_enter: settings.grid_inline_enter,
+            options_grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
+            options_grid_max_column_def_width: settings.grid_max_column_def_width.to_string(),
+            options_grid_max_column_def_width_input: None,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
@@ -5494,6 +5559,17 @@ impl AppView {
             grid_colorize_types: self.grid_colorize_types,
             grid_show_column_position: self.grid_show_column_position,
             grid_show_attribute_ordering: self.grid_show_attribute_ordering,
+            grid_show_odd_rows: self.grid_show_odd_rows,
+            grid_row_batch_size: self.grid_row_batch_size,
+            grid_highlight_selected_rows: self.grid_highlight_selected_rows,
+            grid_show_boolean_as_checkbox: self.grid_show_boolean_as_checkbox,
+            grid_click_toggle_boolean: self.grid_click_toggle_boolean,
+            grid_right_justify_numbers: self.grid_right_justify_numbers,
+            grid_right_justify_datetime: self.grid_right_justify_datetime,
+            grid_double_click_behavior: self.grid_double_click_behavior,
+            grid_inline_enter: self.grid_inline_enter,
+            grid_calc_column_width_by_values: self.grid_calc_column_width_by_values,
+            grid_max_column_def_width: self.grid_max_column_def_width,
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
             preserve_object_search: self.preserve_object_search,
@@ -5565,6 +5641,50 @@ impl AppView {
     /// 显示属性排序).
     pub(super) fn show_grid_attribute_ordering(&self) -> bool {
         self.grid_show_attribute_ordering
+    }
+
+    pub(super) fn show_grid_odd_rows(&self) -> bool {
+        self.grid_show_odd_rows
+    }
+
+    pub(super) fn grid_row_batch_size(&self) -> u32 {
+        self.grid_row_batch_size
+    }
+
+    pub(super) fn highlight_selected_grid_rows(&self) -> bool {
+        self.grid_highlight_selected_rows
+    }
+
+    pub(super) fn show_boolean_as_checkbox(&self) -> bool {
+        self.grid_show_boolean_as_checkbox
+    }
+
+    pub(super) fn click_toggles_boolean(&self) -> bool {
+        self.grid_click_toggle_boolean
+    }
+
+    pub(super) fn right_justify_numbers(&self) -> bool {
+        self.grid_right_justify_numbers
+    }
+
+    pub(super) fn right_justify_datetime(&self) -> bool {
+        self.grid_right_justify_datetime
+    }
+
+    pub(super) fn grid_double_click_behavior(&self) -> dbear_config::GridDoubleClickBehavior {
+        self.grid_double_click_behavior
+    }
+
+    pub(super) fn grid_inline_enter(&self) -> bool {
+        self.grid_inline_enter
+    }
+
+    pub(super) fn calc_grid_column_width_by_values(&self) -> bool {
+        self.grid_calc_column_width_by_values
+    }
+
+    pub(super) fn grid_max_column_def_width(&self) -> u32 {
+        self.grid_max_column_def_width
     }
 
     /// The persisted field layout for one table grid, if the user has configured one.
@@ -7384,7 +7504,7 @@ fn temporal_has_time_for_dialect(data_type: &str, dialect: DriverDialect) -> boo
 
 /// A data grid column's value alignment (DBeaver's rule): numbers, dates and times hug the
 /// right edge, booleans sit centered, everything else (text) hugs the left.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GridColumnAlign {
     Left,
     Right,
@@ -7438,28 +7558,67 @@ pub(super) fn is_numeric_data_type(data_type: &str) -> bool {
     )
 }
 
-/// The alignment of one grid column, from the engine's data type name. The base name (before
-/// any parenthesis or qualifier) decides: `character varying(50)` is a text column, `timestamp
-/// with time zone` is temporal.
-pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
+/// Whether the engine's data type name is a boolean (DBeaver's BOOLEAN data kind). SQL Server
+/// exposes booleans as `bit`, SQLite/SQL Server may also report `boolean`/`bool`.
+pub(super) fn is_boolean_data_type(data_type: &str) -> bool {
     let base = data_type
         .split(['(', ' ', '\t'])
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    // SQL Server exposes booleans as `bit` (DBeaver's data kind for it is BOOLEAN, so it renders
-    // the same centered checkbox as `boolean`/`bool`).
-    if base == "boolean" || base == "bool" || base == "bit" {
-        return GridColumnAlign::Center;
+    base == "boolean" || base == "bool" || base == "bit"
+}
+
+/// Whether the type belongs to DBeaver's DATETIME data kind (dates, timestamps and time-only
+/// types all right-align under the same right-justify switch).
+fn is_datetime_data_type(data_type: &str) -> bool {
+    let base = data_type
+        .split(['(', ' ', '\t'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    is_temporal_type(data_type) || base.starts_with("time") || base.starts_with("date")
+}
+
+/// The alignment of one grid column, from the engine's data type name and the 表格 presentation
+/// preferences (DBeaver's `SpreadsheetPresentation.getCellAlign`): booleans center when rendered
+/// as checkboxes (left as text otherwise), numeric and datetime values right-align unless their
+/// right-justify switch is off, everything else hugs the left.
+pub(super) fn grid_column_alignment_with(
+    data_type: &str,
+    boolean_as_checkbox: bool,
+    right_justify_numbers: bool,
+    right_justify_datetime: bool,
+) -> GridColumnAlign {
+    if is_boolean_data_type(data_type) {
+        return if boolean_as_checkbox {
+            GridColumnAlign::Center
+        } else {
+            GridColumnAlign::Left
+        };
     }
-    if is_numeric_data_type(data_type)
-        || is_temporal_type(data_type)
-        || base.starts_with("time")
-        || base.starts_with("date")
-    {
-        return GridColumnAlign::Right;
+    if is_numeric_data_type(data_type) {
+        return if right_justify_numbers {
+            GridColumnAlign::Right
+        } else {
+            GridColumnAlign::Left
+        };
+    }
+    if is_datetime_data_type(data_type) {
+        return if right_justify_datetime {
+            GridColumnAlign::Right
+        } else {
+            GridColumnAlign::Left
+        };
     }
     GridColumnAlign::Left
+}
+
+/// The alignment of one grid column with the default presentation preferences (booleans as
+/// checkboxes, numbers and datetimes right-aligned).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
+    grid_column_alignment_with(data_type, true, true, true)
 }
 
 fn parse_datetime(value: &str) -> Option<NaiveDateTime> {

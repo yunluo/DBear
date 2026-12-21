@@ -1299,11 +1299,23 @@ pub struct GridState {
     pub color_rules_cache: std::cell::RefCell<Option<crate::app::grid_colors::ColorRulesCache>>,
 }
 
-pub fn compute_column_widths(columns: &[ColumnInfo], rows: &[Vec<CellValue>]) -> Vec<f32> {
-    let mut widths: Vec<usize> = columns
-        .iter()
-        .map(|column| display_width(&column.name))
-        .collect();
+/// Automatic column widths, optionally ignoring the column name so the width follows the values
+/// alone (DBeaver's `RESULT_SET_CALC_COLUMN_WIDTH_BY_VALUES` / `OPTION_EXCLUDE_COLUMN_NAME_FOR_
+/// WIDTH_CALC`). When the name is excluded `GridColumn.computeHeaderWidth` measures just `"X"`,
+/// so the header may truncate and the values still fit.
+pub fn compute_column_widths_with(
+    columns: &[ColumnInfo],
+    rows: &[Vec<CellValue>],
+    calc_by_values: bool,
+) -> Vec<f32> {
+    let mut widths: Vec<usize> = if calc_by_values {
+        vec![1; columns.len()]
+    } else {
+        columns
+            .iter()
+            .map(|column| display_width(&column.name))
+            .collect()
+    };
 
     for row in rows.iter().take(200) {
         for (index, cell) in row.iter().enumerate() {
@@ -1321,11 +1333,15 @@ pub fn compute_column_widths(columns: &[ColumnInfo], rows: &[Vec<CellValue>]) ->
         .zip(columns.iter())
         .map(|(width, column)| {
             let chrome = header_chrome_width(column);
-            let name_width = display_width(&column.name) as f32 * 7.5 + chrome + 4.0;
-            (width as f32 * 7.5 + chrome + 4.0)
+            let fitted = (width as f32 * 7.5 + chrome + 4.0)
                 .clamp(56.0, 320.0)
-                .max(name_width)
-                .min(480.0)
+                .min(480.0);
+            if calc_by_values {
+                fitted
+            } else {
+                let name_width = display_width(&column.name) as f32 * 7.5 + chrome + 4.0;
+                fitted.max(name_width).min(480.0)
+            }
         })
         .collect()
 }
@@ -1357,6 +1373,7 @@ const FILTER_FUNNEL_ALLOWANCE: f32 = 15.0;
 /// not snap the widths back. The same carry-over applies when the page keeps the same column set:
 /// sorting changes the rows, not the schema, so a column must not shrink because the new first page
 /// happens to hold shorter values (its later values then clipped).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn page_column_widths(
     columns: &[ColumnInfo],
     rows: &[Vec<CellValue>],
@@ -1364,7 +1381,18 @@ pub fn page_column_widths(
     previous_widths: &[f32],
     manual: bool,
 ) -> Vec<f32> {
-    let mut widths = compute_column_widths(columns, rows);
+    page_column_widths_with(columns, rows, previous, previous_widths, manual, false)
+}
+
+pub fn page_column_widths_with(
+    columns: &[ColumnInfo],
+    rows: &[Vec<CellValue>],
+    previous: &[ColumnInfo],
+    previous_widths: &[f32],
+    manual: bool,
+    calc_by_values: bool,
+) -> Vec<f32> {
+    let mut widths = compute_column_widths_with(columns, rows, calc_by_values);
     let same_columns = previous.len() == columns.len()
         && columns.iter().all(|column| {
             previous
@@ -2134,6 +2162,19 @@ mod tests {
         assert_eq!(tab.batch.as_ref().unwrap().grid_for_page(2), None);
         assert_eq!(tab.all_grid_ids(), vec![7]);
         assert!(tab.has_result_grid());
+    }
+
+    #[test]
+    fn calc_column_width_by_values_ignores_the_header_name() {
+        let mut columns = columns(&["A_VERY_LONG_COLUMN_NAME_XYZ"]);
+        columns[0].data_type = "text".to_string();
+        let rows = vec![vec![CellValue::Text("x".to_string())]];
+        let with_name = compute_column_widths_with(&columns, &rows, false);
+        let by_values = compute_column_widths_with(&columns, &rows, true);
+        assert_eq!(with_name.len(), 1);
+        assert_eq!(by_values.len(), 1);
+        assert!(by_values[0] < with_name[0]);
+        assert!(by_values[0] >= 56.0);
     }
 
     #[test]

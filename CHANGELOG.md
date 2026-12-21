@@ -24,6 +24,12 @@ Russian ones.
 - Grid options (Options → 表格), all off by default: show whitespace characters (spaces as `·`,
   line breaks as `¶`, tabs as `»`), mark equal cell values when a single cell is selected,
   colorize data types, show column positions (`name (n)`), and always show sort indicators.
+- Grid options (Options → 表格): DBeaver's grid presentation and behaviour preferences — show odd
+  rows with a row batch size (on by default), highlight rows with selected cells (on), show
+  booleans as checkboxes and toggle them on click (on), right-justify numbers and date/time (on),
+  the double-click action (inline edit / value editor / copy value / copy and paste / nothing),
+  moving down (Shift+Enter: right) and continuing to edit after Enter in the inline editor,
+  calculating column widths by values, and the maximum default column width percentage.
 - Data grid: cells whose text is wider than the column (or multi-line) show the full value in a
   hover tooltip; headers of filtered columns turn bold.
 

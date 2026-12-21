@@ -1013,11 +1013,13 @@ impl GridView {
         let Some((row, col)) = self.record_logical_cell(field, record) else {
             return;
         };
-        if self.is_bool_cell(row, col) {
+        if self.is_bool_cell(row, col, cx) {
             self.toggle_bool_cell((row, col), cx);
         } else {
             let reselect = std::mem::take(&mut self.cell_press_reselect);
-            if click_count >= 2 || reselect {
+            if click_count >= 2 {
+                self.apply_cell_double_click((row, col), window, cx);
+            } else if reselect {
                 self.begin_edit((row, col), None, window, cx);
             }
         }
@@ -1238,6 +1240,7 @@ impl GridView {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let prefs = self.presentation_prefs(cx);
         let grid_id = self.state.id;
         let Some(view) = self.record_view.as_ref() else {
             return div().into_any_element();
@@ -1435,7 +1438,14 @@ impl GridView {
         let column_aligns: Arc<Vec<GridColumnAlign>> = Arc::new(
             columns
                 .iter()
-                .map(|column| grid_column_alignment(&column.data_type))
+                .map(|column| {
+                    grid_column_alignment_with(
+                        &column.data_type,
+                        prefs.show_boolean_as_checkbox,
+                        prefs.right_justify_numbers,
+                        prefs.right_justify_datetime,
+                    )
+                })
                 .collect(),
         );
         let data_rows = rows.len();
@@ -1607,7 +1617,8 @@ impl GridView {
                             } else {
                                 display
                             };
-                            let bool_glyph = matches!(align, GridColumnAlign::Center)
+                            let bool_glyph = prefs.show_boolean_as_checkbox
+                                && matches!(align, GridColumnAlign::Center)
                                 && !editing_here
                                 && !pressing_here
                                 && matches!(display.as_str(), "true" | "false");

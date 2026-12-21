@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use super::sql_safety::RuleId;
 use super::*;
 use crate::theme::ThemeEntry;
-use dbear_config::{ConfigError, PendingDataDir, SqlSafetyLevel};
+use dbear_config::{ConfigError, GridDoubleClickBehavior, PendingDataDir, SqlSafetyLevel};
 use gpui_kit::component::switch::Switch;
 use rfd::AsyncFileDialog;
 
@@ -98,6 +98,47 @@ fn theme_from_value(value: &str) -> ThemeSetting {
         "light" => ThemeSetting::Light,
         "dark" => ThemeSetting::Dark,
         _ => ThemeSetting::System,
+    }
+}
+
+/// The 表格 page's double-click action choices (DBeaver's `Spreadsheet.DoubleClickBehavior`).
+fn double_click_options() -> Vec<ComboOption> {
+    vec![
+        ComboOption::new("none", t!("options.grid.double_click_none").to_string()),
+        ComboOption::new("editor", t!("options.grid.double_click_editor").to_string()),
+        ComboOption::new(
+            "inline_editor",
+            t!("options.grid.double_click_inline_editor").to_string(),
+        ),
+        ComboOption::new(
+            "copy_value",
+            t!("options.grid.double_click_copy_value").to_string(),
+        ),
+        ComboOption::new(
+            "copy_paste_value",
+            t!("options.grid.double_click_copy_paste_value").to_string(),
+        ),
+    ]
+}
+
+fn double_click_value(behavior: GridDoubleClickBehavior) -> &'static str {
+    match behavior {
+        GridDoubleClickBehavior::None => "none",
+        GridDoubleClickBehavior::Editor => "editor",
+        GridDoubleClickBehavior::InlineEditor => "inline_editor",
+        GridDoubleClickBehavior::CopyValue => "copy_value",
+        GridDoubleClickBehavior::CopyPasteValue => "copy_paste_value",
+    }
+}
+
+fn double_click_from_value(value: &str) -> GridDoubleClickBehavior {
+    match value {
+        "none" => GridDoubleClickBehavior::None,
+        "editor" => GridDoubleClickBehavior::Editor,
+        "inline_editor" => GridDoubleClickBehavior::InlineEditor,
+        "copy_value" => GridDoubleClickBehavior::CopyValue,
+        "copy_paste_value" => GridDoubleClickBehavior::CopyPasteValue,
+        _ => GridDoubleClickBehavior::InlineEditor,
     }
 }
 
@@ -444,6 +485,18 @@ impl AppView {
         self.options_grid_colorize_types = self.grid_colorize_types;
         self.options_grid_show_column_position = self.grid_show_column_position;
         self.options_grid_show_attribute_ordering = self.grid_show_attribute_ordering;
+        self.options_grid_show_odd_rows = self.grid_show_odd_rows;
+        self.set_options_grid_row_batch_size(self.grid_row_batch_size.to_string(), cx);
+        self.options_grid_highlight_selected_rows = self.grid_highlight_selected_rows;
+        self.options_grid_show_boolean_as_checkbox = self.grid_show_boolean_as_checkbox;
+        self.options_grid_click_toggle_boolean = self.grid_click_toggle_boolean;
+        self.options_grid_right_justify_numbers = self.grid_right_justify_numbers;
+        self.options_grid_right_justify_datetime = self.grid_right_justify_datetime;
+        self.options_grid_double_click_behavior = self.grid_double_click_behavior;
+        self.ensure_grid_double_click_combo(cx);
+        self.options_grid_inline_enter = self.grid_inline_enter;
+        self.options_grid_calc_column_width_by_values = self.grid_calc_column_width_by_values;
+        self.set_options_grid_max_column_def_width(self.grid_max_column_def_width.to_string(), cx);
         self.options_shortcuts = self.shortcuts.clone();
         self.options_preserve_object_search = self.preserve_object_search;
         self.options_restore_session = self.restore_session;
@@ -572,6 +625,48 @@ impl AppView {
                 }))
         });
         self.theme_combo = Some(combo);
+    }
+
+    /// The 表格 page's 双击行为 dropdown, created on first open and reused afterwards.
+    fn ensure_grid_double_click_combo(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(combo) = self.grid_double_click_combo.clone() {
+            let selected = double_click_value(self.options_grid_double_click_behavior).to_string();
+            combo.update(cx, |combo, cx| {
+                combo.set_options(double_click_options(), cx);
+                combo.set_selected(selected, cx);
+            });
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let selected = double_click_value(self.options_grid_double_click_behavior);
+        let combo = cx.new(|cx| {
+            ComboBox::new(theme, double_click_options(), selected, 200.0, cx)
+                .field_width(200.0)
+                .height(24.0)
+                .text_size(12.5)
+                .searchable(false)
+                .on_select(Rc::new(move |value, _window, cx| {
+                    let behavior = double_click_from_value(value);
+                    let _ = weak.update(cx, |app, cx| {
+                        app.options_grid_double_click_behavior = behavior;
+                        cx.notify();
+                    });
+                }))
+        });
+        self.grid_double_click_combo = Some(combo);
+    }
+
+    /// Keep the 表格 page's 双击行为 dropdown in step with the staged value (used by 恢复默认).
+    fn sync_grid_double_click_combo(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(combo) = self.grid_double_click_combo.clone() else {
+            return;
+        };
+        let selected = double_click_value(self.options_grid_double_click_behavior).to_string();
+        combo.update(cx, |combo, cx| {
+            combo.set_options(double_click_options(), cx);
+            combo.set_selected(selected, cx);
+        });
     }
 
     /// The 常规 page's theme list (参考 Winc's Appearance page): one row per appearance, each
@@ -1217,6 +1312,21 @@ impl AppView {
         self.grid_colorize_types = self.options_grid_colorize_types;
         self.grid_show_column_position = self.options_grid_show_column_position;
         self.grid_show_attribute_ordering = self.options_grid_show_attribute_ordering;
+        self.grid_show_odd_rows = self.options_grid_show_odd_rows;
+        if let Ok(size) = self.options_grid_row_batch_size.trim().parse::<u32>() {
+            self.grid_row_batch_size = size.max(1);
+        }
+        self.grid_highlight_selected_rows = self.options_grid_highlight_selected_rows;
+        self.grid_show_boolean_as_checkbox = self.options_grid_show_boolean_as_checkbox;
+        self.grid_click_toggle_boolean = self.options_grid_click_toggle_boolean;
+        self.grid_right_justify_numbers = self.options_grid_right_justify_numbers;
+        self.grid_right_justify_datetime = self.options_grid_right_justify_datetime;
+        self.grid_double_click_behavior = self.options_grid_double_click_behavior;
+        self.grid_inline_enter = self.options_grid_inline_enter;
+        self.grid_calc_column_width_by_values = self.options_grid_calc_column_width_by_values;
+        if let Ok(width) = self.options_grid_max_column_def_width.trim().parse::<u32>() {
+            self.grid_max_column_def_width = width.min(100);
+        }
         self.shortcuts = self.options_shortcuts.clone();
         self.preserve_object_search = self.options_preserve_object_search;
         self.restore_session = self.options_restore_session;
@@ -2616,6 +2726,25 @@ impl AppView {
             )
     }
 
+    /// One switch row of the 表格 page: the whole line toggles the staged value through `set`.
+    fn grid_toggle_row(
+        &self,
+        theme: Theme,
+        id: &'static str,
+        title: String,
+        hint: String,
+        checked: bool,
+        set: fn(&mut AppView, bool),
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        toggle_row(theme, id, title.clone(), Some(hint), checked, true)
+            .on_mouse_down(MouseButton::Right, self.copy_label_menu(title, cx))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                set(this, !checked);
+                cx.notify();
+            }))
+    }
+
     /// The 表格 page: how the grid presents a table's data.
     fn options_grid_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -2757,6 +2886,138 @@ impl AppView {
                             !this.options_grid_show_attribute_ordering;
                         cx.notify();
                     })),
+                )
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-show-odd-rows",
+                    t!("options.grid.show_odd_rows").to_string(),
+                    t!("options.grid.show_odd_rows_hint").to_string(),
+                    self.options_grid_show_odd_rows,
+                    |app, value| app.options_grid_show_odd_rows = value,
+                    cx,
+                ))
+                .child(
+                    setting_row(
+                        "options-grid-row-batch-size",
+                        theme,
+                        t!("options.grid.row_batch_size").to_string(),
+                        Some(t!("options.grid.row_batch_size_hint").to_string()),
+                        div()
+                            .w(px(80.0))
+                            .flex_none()
+                            .children(self.options_grid_row_batch_size_input.clone())
+                            .into_any_element(),
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.grid.row_batch_size").to_string(), cx),
+                    ),
+                )
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-highlight-selected-rows",
+                    t!("options.grid.highlight_selected_rows").to_string(),
+                    t!("options.grid.highlight_selected_rows_hint").to_string(),
+                    self.options_grid_highlight_selected_rows,
+                    |app, value| app.options_grid_highlight_selected_rows = value,
+                    cx,
+                ))
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-show-boolean-checkbox",
+                    t!("options.grid.show_boolean_as_checkbox").to_string(),
+                    t!("options.grid.show_boolean_as_checkbox_hint").to_string(),
+                    self.options_grid_show_boolean_as_checkbox,
+                    |app, value| app.options_grid_show_boolean_as_checkbox = value,
+                    cx,
+                ))
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-click-toggle-boolean",
+                    t!("options.grid.click_toggle_boolean").to_string(),
+                    t!("options.grid.click_toggle_boolean_hint").to_string(),
+                    self.options_grid_click_toggle_boolean,
+                    |app, value| app.options_grid_click_toggle_boolean = value,
+                    cx,
+                ))
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-right-justify-numbers",
+                    t!("options.grid.right_justify_numbers").to_string(),
+                    t!("options.grid.right_justify_numbers_hint").to_string(),
+                    self.options_grid_right_justify_numbers,
+                    |app, value| app.options_grid_right_justify_numbers = value,
+                    cx,
+                ))
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-right-justify-datetime",
+                    t!("options.grid.right_justify_datetime").to_string(),
+                    t!("options.grid.right_justify_datetime_hint").to_string(),
+                    self.options_grid_right_justify_datetime,
+                    |app, value| app.options_grid_right_justify_datetime = value,
+                    cx,
+                ))
+                .child(
+                    setting_row(
+                        "options-grid-double-click",
+                        theme,
+                        t!("options.grid.double_click_behavior").to_string(),
+                        Some(t!("options.grid.double_click_behavior_hint").to_string()),
+                        div()
+                            .w(px(200.0))
+                            .flex_none()
+                            .child(Self::combo_element(&self.grid_double_click_combo))
+                            .into_any_element(),
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(
+                            t!("options.grid.double_click_behavior").to_string(),
+                            cx,
+                        ),
+                    ),
+                )
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-inline-enter",
+                    t!("options.grid.inline_enter").to_string(),
+                    t!("options.grid.inline_enter_hint").to_string(),
+                    self.options_grid_inline_enter,
+                    |app, value| app.options_grid_inline_enter = value,
+                    cx,
+                ))
+                .child(self.grid_toggle_row(
+                    theme,
+                    "options-grid-calc-width-by-values",
+                    t!("options.grid.calc_column_width_by_values").to_string(),
+                    t!("options.grid.calc_column_width_by_values_hint").to_string(),
+                    self.options_grid_calc_column_width_by_values,
+                    |app, value| app.options_grid_calc_column_width_by_values = value,
+                    cx,
+                ))
+                .child(
+                    setting_row(
+                        "options-grid-max-column-def-width",
+                        theme,
+                        t!("options.grid.max_column_def_width").to_string(),
+                        Some(t!("options.grid.max_column_def_width_hint").to_string()),
+                        div()
+                            .w(px(80.0))
+                            .flex_none()
+                            .children(self.options_grid_max_column_def_width_input.clone())
+                            .into_any_element(),
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(
+                            t!("options.grid.max_column_def_width").to_string(),
+                            cx,
+                        ),
+                    ),
                 ),
         )
     }
@@ -3074,6 +3335,52 @@ impl AppView {
         self.options_query_max_rows_input = Some(input);
     }
 
+    /// Stage the row-batch size and show it in its field (built on first use).
+    fn set_options_grid_row_batch_size(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        self.options_grid_row_batch_size = value.clone();
+        if let Some(input) = self.options_grid_row_batch_size_input.clone() {
+            input.update(cx, |input, cx| input.set_text(value, cx));
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let input = cx.new(move |cx| {
+            TextInput::new(theme, value, TextInputOptions::default(), cx).on_change(Rc::new(
+                move |text, _window, cx| {
+                    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                    let _ = weak.update(cx, |app, cx| {
+                        app.options_grid_row_batch_size = digits;
+                        cx.notify();
+                    });
+                },
+            ))
+        });
+        self.options_grid_row_batch_size_input = Some(input);
+    }
+
+    /// Stage the maximum default column width (%) and show it in its field (built on first use).
+    fn set_options_grid_max_column_def_width(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        self.options_grid_max_column_def_width = value.clone();
+        if let Some(input) = self.options_grid_max_column_def_width_input.clone() {
+            input.update(cx, |input, cx| input.set_text(value, cx));
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let input = cx.new(move |cx| {
+            TextInput::new(theme, value, TextInputOptions::default(), cx).on_change(Rc::new(
+                move |text, _window, cx| {
+                    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                    let _ = weak.update(cx, |app, cx| {
+                        app.options_grid_max_column_def_width = digits;
+                        cx.notify();
+                    });
+                },
+            ))
+        });
+        self.options_grid_max_column_def_width_input = Some(input);
+    }
+
     /// The 编辑器 page: a live preview plus the editor settings.
     fn options_editor_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -3265,6 +3572,26 @@ impl AppView {
             || self.options_grid_colorize_types != self.grid_colorize_types
             || self.options_grid_show_column_position != self.grid_show_column_position
             || self.options_grid_show_attribute_ordering != self.grid_show_attribute_ordering
+            || self.options_grid_show_odd_rows != self.grid_show_odd_rows
+            || self
+                .options_grid_row_batch_size
+                .trim()
+                .parse::<u32>()
+                .is_ok_and(|size| size.max(1) != self.grid_row_batch_size)
+            || self.options_grid_highlight_selected_rows != self.grid_highlight_selected_rows
+            || self.options_grid_show_boolean_as_checkbox != self.grid_show_boolean_as_checkbox
+            || self.options_grid_click_toggle_boolean != self.grid_click_toggle_boolean
+            || self.options_grid_right_justify_numbers != self.grid_right_justify_numbers
+            || self.options_grid_right_justify_datetime != self.grid_right_justify_datetime
+            || self.options_grid_double_click_behavior != self.grid_double_click_behavior
+            || self.options_grid_inline_enter != self.grid_inline_enter
+            || self.options_grid_calc_column_width_by_values
+                != self.grid_calc_column_width_by_values
+            || self
+                .options_grid_max_column_def_width
+                .trim()
+                .parse::<u32>()
+                .is_ok_and(|width| width.min(100) != self.grid_max_column_def_width)
             || self.options_shortcuts != self.shortcuts
             || self.options_preserve_object_search != self.preserve_object_search
             || self.options_restore_session != self.restore_session
@@ -3339,6 +3666,17 @@ impl AppView {
                     this.options_grid_colorize_types = false;
                     this.options_grid_show_column_position = false;
                     this.options_grid_show_attribute_ordering = false;
+                    this.options_grid_show_odd_rows = true;
+                    this.set_options_grid_row_batch_size("1".to_string(), cx);
+                    this.options_grid_highlight_selected_rows = true;
+                    this.options_grid_show_boolean_as_checkbox = true;
+                    this.options_grid_click_toggle_boolean = true;
+                    this.options_grid_right_justify_numbers = true;
+                    this.options_grid_right_justify_datetime = true;
+                    this.options_grid_double_click_behavior = GridDoubleClickBehavior::InlineEditor;
+                    this.options_grid_inline_enter = false;
+                    this.options_grid_calc_column_width_by_values = false;
+                    this.set_options_grid_max_column_def_width("30".to_string(), cx);
                     this.options_shortcuts.clear();
                     this.options_preserve_object_search = true;
                     this.options_restore_session = true;
@@ -3359,6 +3697,7 @@ impl AppView {
                     this.sync_language_combo(cx);
                     this.sync_theme_combo(cx);
                     this.sync_editor_combos(cx);
+                    this.sync_grid_double_click_combo(cx);
                     cx.notify();
                 }),
             ))

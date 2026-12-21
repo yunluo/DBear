@@ -2466,7 +2466,9 @@ impl AppView {
         let id = self.next_grid_id;
         self.next_grid_id += 1;
         let total = result.rows.len() as u64;
-        let column_widths = compute_column_widths(&result.columns, &result.rows);
+        let calc_by_values = self.calc_grid_column_width_by_values();
+        let column_widths =
+            compute_column_widths_with(&result.columns, &result.rows, calc_by_values);
         let column_count = result.columns.len();
         let state = GridState {
             id,
@@ -2770,7 +2772,12 @@ impl AppView {
                         let id = self.next_grid_id;
                         self.next_grid_id += 1;
                         let total = result.rows.len() as u64;
-                        let column_widths = compute_column_widths(&result.columns, &result.rows);
+                        let calc_by_values = self.calc_grid_column_width_by_values();
+                        let column_widths = compute_column_widths_with(
+                            &result.columns,
+                            &result.rows,
+                            calc_by_values,
+                        );
                         let column_count = result.columns.len();
                         let reference_connection =
                             (editable && !table.is_empty()).then(|| connection.clone());

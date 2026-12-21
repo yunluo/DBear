@@ -193,6 +193,30 @@ pub enum ThemeSetting {
     System,
 }
 
+/// What a double click on a result-grid cell does (DBeaver's `DoubleClickBehavior`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridDoubleClickBehavior {
+    None,
+    Editor,
+    #[default]
+    InlineEditor,
+    CopyValue,
+    CopyPasteValue,
+}
+
+fn default_grid_double_click_behavior() -> GridDoubleClickBehavior {
+    GridDoubleClickBehavior::InlineEditor
+}
+
+fn default_row_batch_size() -> u32 {
+    1
+}
+
+fn default_max_column_def_width() -> u32 {
+    30
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum LanguageSetting {
     #[serde(rename = "en")]
@@ -579,6 +603,42 @@ struct SettingsFile {
     /// Whether sortable column headers always show their sort indicator.
     #[serde(default)]
     grid_show_attribute_ordering: bool,
+    /// Whether odd row batches get the alternate row background (DBeaver `RESULT_SET_SHOW_ODD_ROWS`, on by default).
+    #[serde(default = "default_true")]
+    grid_show_odd_rows: bool,
+    /// How many rows share one odd/even batch in the row alternation (DBeaver `RESULT_SET_ROW_BATCH_SIZE`).
+    #[serde(default = "default_row_batch_size")]
+    grid_row_batch_size: u32,
+    /// Whether rows owning selected cells get the selection tint (DBeaver `RESULT_SET_HIGHLIGHT_SELECTED_ROWS`).
+    #[serde(default = "default_true")]
+    grid_highlight_selected_rows: bool,
+    /// Whether boolean values render as checkboxes (DBeaver `RESULT_SET_SHOW_BOOLEAN_AS_CHECKBOX`).
+    #[serde(default = "default_true")]
+    grid_show_boolean_as_checkbox: bool,
+    /// Whether clicking a boolean checkbox toggles its value (DBeaver `RESULT_SET_CLICK_TOGGLE_BOOLEAN`).
+    #[serde(default = "default_true")]
+    grid_click_toggle_boolean: bool,
+    /// Whether numeric values are right-aligned (DBeaver `RESULT_SET_RIGHT_JUSTIFY_NUMBERS`).
+    #[serde(default = "default_true")]
+    grid_right_justify_numbers: bool,
+    /// Whether datetime values are right-aligned (DBeaver `RESULT_SET_RIGHT_JUSTIFY_DATETIME`).
+    #[serde(default = "default_true")]
+    grid_right_justify_datetime: bool,
+    /// What a double click on a cell does (DBeaver `RESULT_SET_DOUBLE_CLICK`).
+    #[serde(default = "default_grid_double_click_behavior")]
+    grid_double_click_behavior: GridDoubleClickBehavior,
+    /// Whether Enter in an inline editor moves down (Shift+Enter right) and keeps editing
+    /// (DBeaver `RESULT_SET_INLINE_ENTER`).
+    #[serde(default)]
+    grid_inline_enter: bool,
+    /// Whether automatic column widths ignore the column name and fit the values only
+    /// (DBeaver `RESULT_SET_CALC_COLUMN_WIDTH_BY_VALUES`).
+    #[serde(default)]
+    grid_calc_column_width_by_values: bool,
+    /// Maximum share (%) an auto-sized column may take of the grid width (DBeaver
+    /// `RESULT_SET_MAX_COLUMN_DEF_WIDTH`).
+    #[serde(default = "default_max_column_def_width")]
+    grid_max_column_def_width: u32,
     /// Hide the transfer table rows whose comparison found no difference (on by default).
     #[serde(default = "default_true")]
     sync_hide_same: bool,
@@ -795,6 +855,28 @@ pub struct AppSettings {
     pub grid_show_column_position: bool,
     /// Whether sortable column headers always show their sort indicator.
     pub grid_show_attribute_ordering: bool,
+    /// Whether odd row batches get the alternate row background.
+    pub grid_show_odd_rows: bool,
+    /// How many rows share one odd/even batch in the row alternation.
+    pub grid_row_batch_size: u32,
+    /// Whether rows owning selected cells get the selection tint.
+    pub grid_highlight_selected_rows: bool,
+    /// Whether boolean values render as checkboxes.
+    pub grid_show_boolean_as_checkbox: bool,
+    /// Whether clicking a boolean checkbox toggles its value.
+    pub grid_click_toggle_boolean: bool,
+    /// Whether numeric values are right-aligned.
+    pub grid_right_justify_numbers: bool,
+    /// Whether datetime values are right-aligned.
+    pub grid_right_justify_datetime: bool,
+    /// What a double click on a cell does.
+    pub grid_double_click_behavior: GridDoubleClickBehavior,
+    /// Whether Enter in an inline editor moves to the next cell and keeps editing.
+    pub grid_inline_enter: bool,
+    /// Whether automatic column widths fit the values only (ignoring the column name).
+    pub grid_calc_column_width_by_values: bool,
+    /// Maximum share (%) an auto-sized column may take of the grid width.
+    pub grid_max_column_def_width: u32,
     /// Hide the transfer table rows whose comparison found no difference.
     pub sync_hide_same: bool,
     /// The keymap overrides edited on the Options window's 快捷键 page: command id -> gpui
@@ -861,6 +943,17 @@ impl Default for AppSettings {
             grid_colorize_types: false,
             grid_show_column_position: false,
             grid_show_attribute_ordering: false,
+            grid_show_odd_rows: true,
+            grid_row_batch_size: 1,
+            grid_highlight_selected_rows: true,
+            grid_show_boolean_as_checkbox: true,
+            grid_click_toggle_boolean: true,
+            grid_right_justify_numbers: true,
+            grid_right_justify_datetime: true,
+            grid_double_click_behavior: GridDoubleClickBehavior::InlineEditor,
+            grid_inline_enter: false,
+            grid_calc_column_width_by_values: false,
+            grid_max_column_def_width: 30,
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
             preserve_object_search: true,
@@ -1338,6 +1431,17 @@ impl ConfigStore {
             grid_colorize_types: file.grid_colorize_types,
             grid_show_column_position: file.grid_show_column_position,
             grid_show_attribute_ordering: file.grid_show_attribute_ordering,
+            grid_show_odd_rows: file.grid_show_odd_rows,
+            grid_row_batch_size: file.grid_row_batch_size,
+            grid_highlight_selected_rows: file.grid_highlight_selected_rows,
+            grid_show_boolean_as_checkbox: file.grid_show_boolean_as_checkbox,
+            grid_click_toggle_boolean: file.grid_click_toggle_boolean,
+            grid_right_justify_numbers: file.grid_right_justify_numbers,
+            grid_right_justify_datetime: file.grid_right_justify_datetime,
+            grid_double_click_behavior: file.grid_double_click_behavior,
+            grid_inline_enter: file.grid_inline_enter,
+            grid_calc_column_width_by_values: file.grid_calc_column_width_by_values,
+            grid_max_column_def_width: file.grid_max_column_def_width,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
                 file.shortcuts,
@@ -1397,6 +1501,17 @@ impl ConfigStore {
             grid_colorize_types: settings.grid_colorize_types,
             grid_show_column_position: settings.grid_show_column_position,
             grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
+            grid_show_odd_rows: settings.grid_show_odd_rows,
+            grid_row_batch_size: settings.grid_row_batch_size,
+            grid_highlight_selected_rows: settings.grid_highlight_selected_rows,
+            grid_show_boolean_as_checkbox: settings.grid_show_boolean_as_checkbox,
+            grid_click_toggle_boolean: settings.grid_click_toggle_boolean,
+            grid_right_justify_numbers: settings.grid_right_justify_numbers,
+            grid_right_justify_datetime: settings.grid_right_justify_datetime,
+            grid_double_click_behavior: settings.grid_double_click_behavior,
+            grid_inline_enter: settings.grid_inline_enter,
+            grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
+            grid_max_column_def_width: settings.grid_max_column_def_width,
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,

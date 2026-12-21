@@ -616,12 +616,13 @@ impl GridView {
                         let previous_columns = grid.state.columns.clone();
                         let previous_widths = grid.state.column_widths.clone();
                         let manual = grid.state.manual_column_widths;
-                        let widths = page_column_widths(
+                        let widths = page_column_widths_with(
                             &page.columns,
                             &page.rows,
                             &previous_columns,
                             &previous_widths,
                             manual,
+                            grid.presentation_prefs(cx).calc_column_width_by_values,
                         );
                         grid.state
                             .install_page(page.columns, page.rows, widths, page.row_keys);
@@ -876,8 +877,11 @@ impl GridView {
                         let total = query_result.rows.len() as u64;
                         // A query grid has no table to key a field layout on, so it always shows
                         // every column in the statement's own order.
-                        let widths =
-                            compute_column_widths(&query_result.columns, &query_result.rows);
+                        let widths = compute_column_widths_with(
+                            &query_result.columns,
+                            &query_result.rows,
+                            grid.presentation_prefs(cx).calc_column_width_by_values,
+                        );
                         grid.state.install_page(
                             query_result.columns,
                             query_result.rows,
