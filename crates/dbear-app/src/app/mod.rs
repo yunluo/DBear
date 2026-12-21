@@ -284,7 +284,7 @@ pub(super) fn table_sub_tab_switch(
 
 /// A page inside the 属性 editor, in DBeaver's order: 列/约束/外键/索引/依赖关系/参考/分区/触发器/
 /// 规则/Policies/Statistics/权限/DDL/虚拟.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum GridPropsPage {
     Columns,
     Constraints,
@@ -425,6 +425,7 @@ gpui::actions!(
         GridCopySpecial,
         GridCopySpecialLast,
         GridPasteSpecial,
+        GridNavigateLink,
         GridEditValue,
         GridFind,
         GridCalcPanel,
@@ -2210,6 +2211,12 @@ struct GridClipboard {
 enum GridRow {
     Data(usize),
     Insert(usize),
+    /// A child row shown under an expanded complex (array/composite) cell of data row `data`,
+    /// at child position `index`. It is display-only (viewing/copying sub-values).
+    ComplexChild {
+        data: usize,
+        index: usize,
+    },
 }
 
 /// A pending insert row and where it sits in the display order.
@@ -2336,6 +2343,19 @@ struct GridView {
     /// index to its staged value: `None` is an explicit SQL `NULL`, an absent entry leaves the
     /// column to its default (how an auto-increment column stays empty).
     inserts: Vec<PendingInsert>,
+
+    /// DBeaver's expanded complex cells ("Visualize complex columns"): data row -> display
+    /// columns expanded to child rows, plus the parsed-value cache keyed by the effective cell
+    /// text (cleared on reload / quick-filter change).
+    complex_expanded: BTreeMap<usize, BTreeSet<usize>>,
+    complex_cache: Rc<
+        RefCell<
+            std::collections::HashMap<
+                (usize, usize),
+                (Option<String>, Option<Rc<grid_complex::ComplexValue>>),
+            >,
+        >,
+    >,
 
     /// The column edge being dragged, with the pointer x and width captured on mouse-down.
     column_resize: Option<ColumnResize>,
@@ -2759,6 +2779,10 @@ enum DialogKind {
     CopySpecial,
     /// DBeaver's Advanced Paste Options dialog.
     PasteSpecial,
+    /// The 属性 pane bottom bar's Filter settings dialog (`EditObjectFilterDialog`).
+    PropsFilter,
+    /// The 属性 pane bottom bar's Configure columns dialog (`ViewerColumnController.ConfigDialog`).
+    PropsColumns,
     /// The column menu's 过滤值 prompt.
     GridFilterValue,
     /// The column menu's 排序/过滤设置 editor.
@@ -3028,6 +3052,21 @@ pub struct AppView {
     props_cell_edit: Option<PropsCellEdit>,
     /// The blur subscription of the open columns-page cell editor; dropped with the edit.
     props_cell_blur: Option<Subscription>,
+    /// Hidden columns of the 属性 pane's editable grids, keyed by page (`columns`, `indexes`,
+    /// `foreign_keys`, `constraints`, `triggers`, `partitions`), persisted in settings.json.
+    props_hidden_columns: BTreeMap<String, Vec<String>>,
+    /// DBeaver's Filter settings per 属性 grid page (`DBSObjectFilter`), in memory.
+    props_filters: std::collections::HashMap<(u64, GridPropsPage), props_bar::PropsFilter>,
+    /// The 属性 bottom bar's search field state (DBeaver's `ProgressPageControl` search box).
+    props_search_open: bool,
+    props_search_grid: Option<u64>,
+    props_search_page: Option<GridPropsPage>,
+    props_search_query: String,
+    props_search_input: Entity<TextInput>,
+    /// The Filter settings modal's working draft.
+    props_filter_dialog: Option<props_bar::PropsFilterDialog>,
+    /// The Configure columns modal's working draft.
+    props_columns_dialog: Option<props_bar::PropsColumnsDialog>,
     /// The 属性 header form's editable drafts (PostgreSQL only), keyed by grid id.
     grid_props_header: std::collections::HashMap<u64, PropsHeaderForm>,
     /// The 权限 page's role list (PostgreSQL only): every server role plus PUBLIC.
@@ -3952,6 +3991,7 @@ mod grid_clipboard;
 pub(crate) mod grid_colors;
 mod grid_column_menu;
 mod grid_commit;
+mod grid_complex;
 mod grid_document;
 mod grid_edit_ops;
 mod grid_expr;
@@ -3985,6 +4025,7 @@ mod options;
 mod oracle_tree;
 mod plan;
 mod privilege_manager;
+mod props_bar;
 mod props_edit;
 mod query;
 mod query_editor;
@@ -4379,6 +4420,43 @@ impl AppView {
             props_edit_pending: std::collections::HashMap::new(),
             props_cell_edit: None,
             props_cell_blur: None,
+            props_hidden_columns: settings.props_hidden_columns.clone(),
+            props_filters: std::collections::HashMap::new(),
+            props_search_open: false,
+            props_search_grid: None,
+            props_search_page: None,
+            props_search_query: String::new(),
+            props_search_input: {
+                let weak = app.clone();
+                cx.new(move |cx| {
+                    TextInput::new(
+                        Theme::dark(),
+                        "",
+                        TextInputOptions {
+                            placeholder: t!("grid.props.search_placeholder").to_string().into(),
+                            icon: Some("icons/search.svg"),
+                            clearable: false,
+                            text_size: Some(12.0),
+                            size: Some(gpui_kit::component::Size::XSmall),
+                            ..Default::default()
+                        },
+                        cx,
+                    )
+                    .on_change(Rc::new({
+                        let weak = weak.clone();
+                        move |text, _window, cx| {
+                            let text = text.to_string();
+                            let _ = weak.update(cx, |app, cx| app.props_search_changed(text, cx));
+                        }
+                    }))
+                    .on_cancel(Rc::new(move |_window, cx| {
+                        let weak = weak.clone();
+                        let _ = weak.update(cx, |app, cx| app.close_props_search(cx));
+                    }))
+                })
+            },
+            props_filter_dialog: None,
+            props_columns_dialog: None,
             grid_props_header: std::collections::HashMap::new(),
             grid_props_roles: std::collections::HashMap::new(),
             grid_props_role: std::collections::HashMap::new(),
@@ -5633,6 +5711,7 @@ impl AppView {
             grid_find_all_interactive: self.grid_find_all_interactive,
             grid_copy_settings: self.grid_copy_settings.clone(),
             grid_paste_settings: self.grid_paste_settings.clone(),
+            props_hidden_columns: self.props_hidden_columns.clone(),
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
             preserve_object_search: self.preserve_object_search,
@@ -6402,6 +6481,13 @@ impl AppView {
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.tree_search_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
+        self.props_search_input
+            .update(cx, |input, cx| input.set_theme(theme, cx));
+        if let Some(dialog) = self.props_filter_dialog.as_ref() {
+            for input in [&dialog.include_input, &dialog.exclude_input] {
+                input.update(cx, |input, cx| input.set_theme(theme, cx));
+            }
+        }
         self.user_search_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.backup_search_input

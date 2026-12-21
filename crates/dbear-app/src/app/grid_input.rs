@@ -113,15 +113,18 @@ impl GridView {
                     self.cell_press = None;
                     self.add_or_remove_range(row, col, row, col);
                 } else {
+                    // A complex child row is display-only: selecting it never starts an editor.
+                    let complex_child =
+                        matches!(self.row_at(row), Some(GridRow::ComplexChild { .. }));
                     // Clicking the cell that is already selected edits it (Navicat).
-                    self.cell_press_reselect =
-                        self.state.selection.as_ref().is_some_and(|selection| {
+                    self.cell_press_reselect = !complex_child
+                        && self.state.selection.as_ref().is_some_and(|selection| {
                             selection.ranges.len() == 1
                                 && selection.active().anchor == (row, col)
                                 && selection.active().cursor == (row, col)
                         });
                     self.state.selection = Some(CellSelection::new(row, col));
-                    self.cell_press = Some((row, col));
+                    self.cell_press = (!complex_child).then_some((row, col));
                 }
             }
         }
@@ -1314,6 +1317,10 @@ impl GridView {
         if row >= self.display_row_count() || col >= self.state.visible_columns {
             return;
         }
+        // Expanded complex child rows are display-only sub-values; they never open an editor.
+        if matches!(self.row_at(row), Some(GridRow::ComplexChild { .. })) {
+            return;
+        }
         // A row staged for deletion cannot be edited: the row is going away on Save, so an edit
         // would be invisible work (the staged edits were already dropped when it was marked).
         if matches!(self.row_at(row), Some(GridRow::Data(data)) if self.state.deletes.contains(&data))
@@ -1716,7 +1723,7 @@ impl GridView {
                     action.push(((row, col), previous));
                     self.state.edits.insert((row, col), desired);
                 }
-                None => continue,
+                Some(GridRow::ComplexChild { .. }) | None => continue,
             }
         }
         if !action.is_empty() {

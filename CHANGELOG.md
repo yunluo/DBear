@@ -14,6 +14,18 @@ Russian ones.
 
 ### Added
 
+- Data grid: DBeaver's "Visualize complex columns" expansion — PostgreSQL array and composite
+  columns (and columns typed `type[]`) show an expand/collapse icon; expanding reveals child rows
+  (`1.1`, `1.2`, …) with array elements or composite fields (prefixed with their field names),
+  shared across expanded columns of the same row, and compatible with the Find All quick filter.
+  Child values can be selected and copied; Alt+Space (DBeaver's Open link) toggles booleans,
+  expands/collapses complex cells and opens URLs. The PostgreSQL driver resolves array/composite
+  type metadata from `pg_type`.
+- Properties pane bottom bar: the search trigger (live name filter with DBeaver's LIKE masks),
+  Filter settings dialog (enable + include/exclude masks), Configure columns dialog (column
+  visibility with the required `#` column and Reset to defaults, persisted as
+  `props_hidden_columns`, settings version 30) and Top/Up/Down/Bottom column reordering on the
+  MySQL/MariaDB columns page.
 - Data grid: Excel-style grid editing aligned with DBeaver 26.0.2. Ctrl+D copies the row above
   into the selected cells (Ctrl+Alt+D from the row below) using DBeaver's consecutive-row
   partition rule; Ctrl+Alt+Insert / Ctrl+Shift+Alt+Insert duplicate the selected row(s) after /

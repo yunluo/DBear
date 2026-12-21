@@ -2290,6 +2290,7 @@ mod tests {
                 auto_increment: false,
                 generated: false,
                 comment: String::new(),
+                complex: None,
             },
             ColumnInfo {
                 name: "COLUMN_COMMENT".to_string(),
@@ -2299,6 +2300,7 @@ mod tests {
                 auto_increment: false,
                 generated: false,
                 comment: String::new(),
+                complex: None,
             },
             ColumnInfo {
                 name: "IS_AUTO".to_string(),
@@ -2308,6 +2310,7 @@ mod tests {
                 auto_increment: false,
                 generated: false,
                 comment: String::new(),
+                complex: None,
             },
             ColumnInfo {
                 name: "IS_GENERATED".to_string(),
@@ -2317,6 +2320,7 @@ mod tests {
                 auto_increment: false,
                 generated: false,
                 comment: String::new(),
+                complex: None,
             },
         ];
         let rows = vec![vec![

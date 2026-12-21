@@ -10,6 +10,15 @@
 
 ### 新增
 
+- 数据网格：补齐 DBeaver“复杂值展开”（Visualize complex columns）——PostgreSQL 数组与复合类型列（以及
+  声明为 `type[]` 的列）显示展开/折叠图标；展开后在数据行下插入子行（行号 `1.1`、`1.2`…），数组子行
+  显示元素值、复合类型子行以「字段名: 值」显示，同一行多个展开列共享子行，兼容 Find All 快速过滤；
+  子行可选中、复制，不可编辑。Alt+Space（DBeaver 的 Open link）按当前格切换布尔、展开/折叠复杂值或
+  打开 URL。PostgreSQL 驱动从 `pg_type` 解析数组/复合类型元数据。
+- 属性面板底部操作栏：新增搜索图标与搜索框（按行名实时过滤，支持 DBeaver LIKE 通配符）、筛选设置
+  对话框（启用 + 包含/排除掩码）、列配置对话框（勾选显示列、必需 `#` 列、恢复默认，持久化到
+  settings.json `props_hidden_columns`，设置版本 30），以及 MySQL/MariaDB 列页的置顶/上移/下移/置底
+  列排序。
 - 数据网格：Excel 式网格编辑对齐 DBeaver 26.0.2。Ctrl+D 从上一行复制值到选中单元格（Ctrl+Alt+D 从
   下一行），按 DBeaver 的连续选区分区规则；Ctrl+Alt+Insert / Ctrl+Shift+Alt+Insert 在选区后 / 前
   复制选中行；Alt+Insert / Shift+Alt+Insert 在选区后 / 前添加空行；Alt+Delete 暂存删除选中行。

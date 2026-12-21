@@ -34,7 +34,11 @@ impl GridView {
         if self.is_key_page() {
             return 0.0;
         }
-        let digits = self.display_row_count().max(1).to_string().len();
+        let mut digits = self.display_row_count().max(1).to_string().len();
+        // Expanded complex child rows are numbered `parent.child` (`2.1`), two extra glyphs.
+        if !self.complex_expanded.is_empty() {
+            digits += 2;
+        }
         (GRID_GUTTER_WIDTH + digits as f32 * 7.0).max(GRID_GUTTER_WIDTH)
     }
 

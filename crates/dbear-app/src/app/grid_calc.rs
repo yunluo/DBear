@@ -618,7 +618,7 @@ impl GridView {
                 // An explicit NULL or an untouched new-row cell both read as NULL.
                 Some(None) | None => CalcValue::Null,
             },
-            None => CalcValue::Null,
+            Some(GridRow::ComplexChild { .. }) | None => CalcValue::Null,
         }
     }
 

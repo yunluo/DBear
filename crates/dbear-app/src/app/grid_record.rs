@@ -400,6 +400,9 @@ impl GridView {
         if self.value_editor.is_some() {
             self.save_value_editor(window, cx);
         }
+        // Complex child rows exist only in the spreadsheet view; record view addresses base
+        // records (DBeaver's record mode expands complex values per field instead).
+        self.clear_complex_expansion();
         let rows = self.display_row_count();
         let active = self
             .state

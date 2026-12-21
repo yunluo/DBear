@@ -79,6 +79,7 @@ fn column(name: &str) -> ColumnInfo {
         auto_increment: false,
         generated: false,
         comment: String::new(),
+        complex: None,
     }
 }
 

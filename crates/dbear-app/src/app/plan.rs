@@ -231,6 +231,7 @@ pub(super) fn plan_columns() -> Vec<ColumnInfo> {
             auto_increment: false,
             generated: false,
             comment: String::new(),
+            complex: None,
         })
         .collect()
 }
@@ -616,6 +617,7 @@ mod tests {
                     auto_increment: false,
                     generated: false,
                     comment: String::new(),
+                    complex: None,
                 })
                 .collect()
         };

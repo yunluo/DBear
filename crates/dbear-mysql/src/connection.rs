@@ -580,6 +580,7 @@ impl MysqlConnection {
                     .iter()
                     .any(|token| matches!(*token, "virtual" | "stored" | "persistent")),
                 comment: cell("Comment").unwrap_or_default(),
+                complex: None,
             });
         }
         Ok(columns)
@@ -947,6 +948,7 @@ impl Connection for MysqlConnection {
                     .iter()
                     .any(|token| matches!(*token, "virtual" | "stored" | "persistent")),
                 comment,
+                complex: None,
             });
         }
         Ok(columns)
@@ -4069,6 +4071,7 @@ fn column_info(column: &MySqlColumn) -> ColumnInfo {
         auto_increment: false,
         generated: false,
         comment: String::new(),
+        complex: None,
     }
 }
 
@@ -5261,6 +5264,7 @@ mod tests {
             auto_increment: false,
             generated: false,
             comment: String::new(),
+            complex: None,
         };
         assert_eq!(
             default_order_clause(&[column("id", true), column("name", false)]),

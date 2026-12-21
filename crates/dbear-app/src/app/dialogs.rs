@@ -93,6 +93,10 @@ impl AppView {
                 Some(DialogKind::CopySpecial)
             } else if self.paste_special_dialog.is_some() {
                 Some(DialogKind::PasteSpecial)
+            } else if self.props_filter_dialog.is_some() {
+                Some(DialogKind::PropsFilter)
+            } else if self.props_columns_dialog.is_some() {
+                Some(DialogKind::PropsColumns)
             } else if self.grid_filter_value_dialog.is_some() {
                 Some(DialogKind::GridFilterValue)
             } else if self.grid_filter_settings_dialog.is_some() {
@@ -151,6 +155,8 @@ impl AppView {
             Some(DialogKind::GroupingConfig) => self.open_grouping_config_dialog(window, cx),
             Some(DialogKind::CopySpecial) => self.open_copy_special_dialog(window, cx),
             Some(DialogKind::PasteSpecial) => self.open_paste_special_dialog(window, cx),
+            Some(DialogKind::PropsFilter) => self.open_props_filter_modal(window, cx),
+            Some(DialogKind::PropsColumns) => self.open_props_columns_modal(window, cx),
             Some(DialogKind::GridFilterValue) => self.open_grid_filter_value_modal(window, cx),
             Some(DialogKind::GridFilterSettings) => {
                 self.open_grid_filter_settings_modal(window, cx)

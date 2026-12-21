@@ -7309,6 +7309,7 @@ mod tests {
             auto_increment: false,
             generated: false,
             comment: String::new(),
+            complex: None,
         }];
         assert!(streamable_keys(&numeric, &["id".to_string()]));
 
@@ -7320,6 +7321,7 @@ mod tests {
             auto_increment: false,
             generated: false,
             comment: String::new(),
+            complex: None,
         }];
         assert!(!streamable_keys(&text, &["code".to_string()]));
     }

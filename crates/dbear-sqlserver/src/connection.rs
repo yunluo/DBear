@@ -593,6 +593,7 @@ impl Connection for SqlServerConnection {
                 auto_increment: text_cell(row, 8) == "1",
                 generated: text_cell(row, 9) == "1",
                 comment: text_cell(row, 10),
+                complex: None,
             });
         }
         Ok(columns)
@@ -2516,6 +2517,7 @@ fn column_info(column: &tiberius::Column) -> ColumnInfo {
         auto_increment: false,
         generated: false,
         comment: String::new(),
+        complex: None,
     }
 }
 

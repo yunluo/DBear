@@ -397,7 +397,7 @@ impl GridView {
                         toggled = true;
                     }
                 }
-                None => {}
+                Some(GridRow::ComplexChild { .. }) | None => {}
             }
         }
         // Highest insert index first, so the remaining indices stay valid.

@@ -365,6 +365,54 @@ pub struct ColumnInfo {
     /// The column's comment, when the engine exposes one (e.g. MySQL's `column_comment`).
     #[serde(default)]
     pub comment: String,
+    /// Structured type metadata when the column's values are PostgreSQL-style complex literals
+    /// (arrays `{...}` and composite records `(a,b,...)`). The cell keeps its text value; the
+    /// grid parses it on demand to render DBeaver's "Visualize complex columns" expansion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complex: Option<ComplexType>,
+}
+
+/// The layout of a complex (structured) column value, mirroring DBeaver's `DBPDataKind`
+/// ARRAY/STRUCT metadata. PostgreSQL is the driver that resolves this (from `pg_type`); the
+/// value itself stays the database's text literal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ComplexType {
+    /// A PostgreSQL array literal (`{1,2,3}`, nested `{{1,2},{3,4}}`). `element` is present when
+    /// the element type is itself structured (an array or a composite record).
+    Array {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        element: Option<Box<ComplexType>>,
+    },
+    /// A PostgreSQL composite record (`(field1,field2,...)`) with its ordered attributes.
+    Struct { fields: Vec<ComplexField> },
+}
+
+impl ComplexType {
+    /// Whether the value text is a PostgreSQL array literal (a `DBDCollection` in DBeaver).
+    pub fn is_array(&self) -> bool {
+        matches!(self, ComplexType::Array { .. })
+    }
+
+    /// The number of direct children: array length is read from the value, so only a composite
+    /// type has a fixed child count.
+    pub fn field_count(&self) -> usize {
+        match self {
+            ComplexType::Struct { fields } => fields.len(),
+            ComplexType::Array { .. } => 0,
+        }
+    }
+}
+
+/// One attribute of a composite type (name plus its `format_type` text and nested complex
+/// metadata when the attribute is itself an array or composite).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComplexField {
+    pub name: String,
+    #[serde(default)]
+    pub data_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complex: Option<Box<ComplexType>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

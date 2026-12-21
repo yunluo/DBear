@@ -175,6 +175,14 @@ impl GridView {
                 }
             }
             GridRow::Insert(_) => None,
+            GridRow::ComplexChild { data, index } => {
+                if self.is_complex_expanded(data, col) {
+                    self.complex_child_cell(data, col, index)
+                        .and_then(|child| child.copy)
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -699,7 +707,7 @@ impl GridView {
                     insert.values.insert(col, value.clone());
                 }
             }
-            None => {}
+            Some(GridRow::ComplexChild { .. }) | None => {}
         }
     }
 }

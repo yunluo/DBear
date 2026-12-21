@@ -87,6 +87,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 排序构建器 | 排序面板(启用/方向/拖拽排序/增删;字段下拉对齐 DBeaver 栏位选择器 `4274a3a`)按用户要求整体移除:工具栏排序按钮、排序面板渲染与草稿状态 (`ac70403`) | ✅ | 对齐 DBeaver 表头排序:保留列头点击三态(ASC→DESC→取消)多键排序;列菜单 Order by 行与自定义过滤对话框的排序字段同样排序;Show SQL/导出仍带当前 ORDER BY |
 | 选中区域数值求和 | 求和(Excel 风格,多选矩形去重) | ✅ | |
 | Excel 式网格编辑(复制粘贴/剪切/填充/Ctrl+D/默认值/重置) | **复制/粘贴**:Ctrl+C 复制选区(TSV,含列/行分隔符的单元格自动加引号,应用内剪贴板保留 NULL),Ctrl+V 解析引号与多行单元格、单值填充选区、溢出自动新增待行;右键「高级复制...」(Ctrl+Shift+C)/「高级粘贴...」(Ctrl+Shift+V) 与「使用最近设置的高级复制」(Ctrl+Shift+Alt+C) 对话框:列/行分隔符、引号字符、复制表头、复制行号、给单元格值加引号/始终加引号、值显示格式(显示/可编辑/数据库原生)、复制为 HTML 选项;粘贴选项卡:插入多行、插入新行(在选区前插入待提交行)、忽略引号、插入 NULL 及自定义 NULL 标记;设置持久化到 settings.json `grid_copy_settings`/`grid_paste_settings`(设置版本 29);**Ctrl+X** 剪切(复制后把可写选中格暂存为 NULL);**Ctrl+D / Ctrl+Alt+D** 从上一行/下一行复制值(按 DBeaver `copyRowValues` 的连续选区分区规则,跳过自增/生成列);**Ctrl+Backspace** 设为默认值(字符串=空串、数值=0、布尔=false、日期时间=当前时间);**Esc** 重置选中单元格的暂存修改; **Ctrl+R** 放弃全部未保存更改;填充柄支持纵向、横向(按行延续数字/日期序列或循环重复)及对角拖拽,预览高亮扩展区域并整块选中 | ✅ | 对齐 DBeaver 26.0.2 `SpreadsheetPresentation.copySelection`/`parseGridLines`/`pasteFromClipboard`/`ResultSetViewer.copyRowValues`/`ResultSetHandlerMain`(`CMD_CELL_SET_DEFAULT`/`CMD_CELL_RESET`/`CMD_REJECT_CHANGES`/`EDIT_CUT`)/`ResultSetCopySettings`/`ResultSetPasteSettings`/`AdvancedCopyConfigDialog`/`AdvancedPasteConfigDialog`;复制为 HTML 与值显示格式当前仅保存设置(gpui 剪贴板只写纯文本);记录视图高级粘贴映射已显示记录,不新增记录 |
+| 复杂值展开("Visualize complex columns") | PostgreSQL 数组/复合类型(及任意声明为 `type[]` 的列)单元格显示展开/折叠图标:折叠显示原生字面量(空数组留白),展开显示 `[N]` 并在数据行下插入子行(行号 `1.1`/`1.2`,同一行多个展开列共享子行,其他列留白),数组子行显示元素值,复合类型子行以 `字段名: 值` 显示;子行可选中/复制(Ctrl+C 得子值),不可编辑;`Alt+Space`(DBeaver "Open link")对当前格切换布尔、展开/折叠复杂值或打开 URL;Find All 快速过滤时只保留匹配父行的子行,重载/排序/过滤清空展开;PostgreSQL 驱动从 `pg_type`/`pg_attribute` 解析数组/复合/域类型元数据(表列与查询结果),其他引擎按 `[]` 后缀推断数组 | ✅ | 对齐 DBeaver 26.0.2 `SpreadsheetPresentation.getCellInfo`/`formatValue`/`LightGrid.toggleRowExpand`/`PostgreValueParser`/`PostgreDataType`/`ModelPreferences.RESULT_TRANSFORM_COMPLEX_TYPES`(默认开启,无独立开关);限制:复合类型用带字段名子行近似 DBeaver 的嵌套列头,数组元素为复合类型时显示字面量不再递归展开,记录视图暂不展开复杂值 |
 | 只读网格标识 | 只读标签 | ✅ | |
 | 记录(表单)视图 | 编辑表单(行表单 + JSON 文档视图、字段高度记忆、密码显隐) | ✅ | |
 | 表格/记录视图切换(Grid/Record) | 记录视图:选中行转置为列(左列字段名、右列各记录值,表头 `行 #N`),支持编辑/选择/复制/粘贴/设为 NULL/删除/Calc 统计,底栏按钮 + 右键菜单 + Ctrl+Alt+F7 (`7c66178`) | ✅ | 对齐 DBeaver 26.0.2 Toggle Grid/Record view;DBeaver 用 Tab,DBear 的 Tab 是下一单元格,改用 Ctrl+Alt+F7 |
@@ -130,7 +131,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | --- | --- | --- | --- |
 | 对象属性页(详细信息) | 属性页(表状态/库选项/服务器信息) | ✅ | |
 | DDL 源码页 | 属性面板 DDL 视图:**可编辑编辑器 + 底部操作栏(执行脚本/格式化/复制/刷新,执行走 pinned 会话逐条执行+SQL 安全预检,成功后刷新 DDL/状态/树)**(`ead81e6`, `38cd030`) | ✅ | Redis/文档库隐藏执行按钮 |
-| 属性面板底部操作栏 | **常驻底栏**(DBeaver `ItemListControl.fillCustomActions` + `contributeStandardEditorActions` 的机械转译):**[刷新 \| 保存 \| SQL 预览 \| 撤销] + 页级行动作(创建新列/删除列等,按页映射)+ 状态文案 + 右侧计数(「N 项」/「没有任何项」)**,横跨类别列表+内容区,所有页恒在(焦点无关,任意处 Ctrl+S 同效);**切到属性页签自动进入编辑态——内容可直接修改、底部保存**(ODBC/Access 无 schema 支持则静默只读);非 dirty 时保存禁用灰显(同 DBeaver);保存成功后自动重建会话保持可编辑;撤销 = 还原草稿并留在编辑态(未保存更改先弹确认,DBeaver `confirm.entity_reject` 语义);刷新重载属性文档并重建会话。行动作同时在网格右键菜单(`ContextTarget::PropsPage`,无动作页不弹空菜单);保存亦绑定页级 **Ctrl+S**(query/designer/row-form 的内层 Ctrl+S 遮蔽);表 tab 标题带未保存 ` *`。历史:`5a5258a` 首版底栏 → `4359d07` 误拆(源码核查漏了 ItemListControl 链,用户 DBeaver 截图纠错)→ 按真实结构恢复+增强 | ✅ | DBeaver 底栏还有打开/排序/展开折叠/漏斗/列配置/搜索,DBear 暂未做(计数先对齐) |
+| 属性面板底部操作栏 | **常驻底栏**(DBeaver `ItemListControl.fillCustomActions` + `contributeStandardEditorActions` + `ProgressPageControl` 的机械转译):**[刷新 \| 保存 \| SQL 预览 \| 撤销] + 页级行动作(创建新列/删除列等,按页映射)+ [MySQL/MariaDB 列页:置顶/上移/下移/置底] + [筛选设置 \| 列配置] + 状态文案 + 右侧计数(「N 项」/「没有任何项」)+ 最右侧**搜索**图标(点击展开搜索框,按行名实时过滤,支持 DBeaver LIKE 通配 `%`/`_`/`*`/`?`,✕/Esc 关闭);**筛选设置**对话框(启用复选 + 包含/排除掩码,整名匹配,同 DBeaver `DBSObjectFilter`);**列配置**对话框(勾选列显示、必需列 `#` 锁定、恢复默认,存 settings.json `props_hidden_columns`,设置版本 30);搜索/筛选影响编辑页行显示与计数;横跨类别列表+内容区,所有页恒在(焦点无关,任意处 Ctrl+S 同效);**切到属性页签自动进入编辑态——内容可直接修改、底部保存**(ODBC/Access 无 schema 支持则静默只读);非 dirty 时保存禁用灰显(同 DBeaver);保存成功后自动重建会话保持可编辑;撤销 = 还原草稿并留在编辑态(未保存更改先弹确认,DBeaver `confirm.entity_reject` 语义);刷新重载属性文档并重建会话。行动作同时在网格右键菜单(`ContextTarget::PropsPage`,无动作页不弹空菜单);保存亦绑定页级 **Ctrl+S**(query/designer/row-form 的内层 Ctrl+S 遮蔽);表 tab 标题带未保存 ` *`。历史:`5a5258a` 首版底栏 → `4359d07` 误拆(源码核查漏了 ItemListControl 链,用户 DBeaver 截图纠错)→ 按真实结构恢复+增强 | ✅ | DBeaver 的「打开」(打开选中子对象编辑器)与「展开折叠」(约束/外键/索引页内联列树)在 DBear 扁平属性网格中无对应交互,未做;MySQL 列排序仅 MySQL/MariaDB 列页显示 |
 | 表编辑器列页(可视化列编辑) | 数据表属性 → 列页:切到属性页签即进入可编辑网格(名称/类型/长度/小数/默认值/注释双击单元格就地编辑,非空/主键/自增勾选切换),底栏/右键「创建新列」「删除列」增删,保存 = 底栏按钮或 Ctrl+S 直接落库(差异 ALTER,与设计器同源 `table_schema_script`+`save_table_schema`),SQL 预览对话框只读可复制,保存后刷新属性页/网格/树并保持可编辑 (`38cd030`) | ✅ | 查询结果网格与 Redis 不提供编辑 |
 | 表编辑器索引/外键/约束页(可视化编辑) | 数据表属性 → 索引页(名称/列逗号分隔/类型/注释,PK 只读镜像,唯一勾选切换)/外键页(名称/列/被引用模式·表·字段/删除时/更新时,改引用表清空被引用字段)/约束页(唯一键+检查约束两区块,空名留给引擎自动命名),共用同一编辑会话,底栏/右键创建、删除删选中行,一次保存生成整表差异(`37b7f0c`) | ✅ | 校验空名/重名/空列/空表达式;主键索引不可删 |
 | 表编辑器触发器/分区页(可视化编辑) | 触发器页(名称/时机/事件/语句就地编辑,底栏/右键创建删除触发器,校验按方言区分:MySQL 拆分语义要求有名行全字段,其余引擎要求语句非空)/分区页(`PARTITION BY …` 子句单格编辑,右键「编辑分区」进入,仅 MySQL/MariaDB,其余引擎只读)(`2292de9`) | ✅ | sqlite 补齐 `table_schema_trigger_sql` 触发器差异(此前编辑保存静默无效) |
@@ -144,7 +145,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 列/索引/外键/唯一键/检查约束/触发器编辑 | Fields/Indexes/ForeignKeys/UniqueKeys/Checks/Excludes/Rules/Triggers 页签,全部内联编辑 | ✅ | PG 另有排除约束 |
 | 类型默认长度、ON UPDATE CURRENT_TIMESTAMP | #84/#89 | ✅ | |
 | 设计器撤销 | `designer.undo` | ✅ | |
-| ER 图 | — | ⏳ | — |
+| ER 图 | — | ➖ | 用户明确不做 |
 | 设计器 DDL 预览/同步脚本 | 设计器 `readonly` SQL 预览 | 🔶 | 同步脚本生成见 dbear-sync(Sync 页签) |
 
 ## 7. 视图 / 例程编辑器
@@ -231,7 +232,6 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 ## 15. ⏳ 待办汇总(按建议优先级)
 
 1. SQL 模板
-2. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 

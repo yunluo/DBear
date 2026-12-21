@@ -387,6 +387,7 @@ impl Connection for SqliteConnection {
                 // column of a virtual table, which stays out of the catalog.
                 generated: hidden == 2 || hidden == 3,
                 comment: String::new(),
+                complex: None,
             });
         }
         // `table_xinfo` keeps the declared column order, generated columns included.
@@ -1348,6 +1349,7 @@ fn column_info(column: &SqliteColumn) -> ColumnInfo {
         auto_increment: false,
         generated: false,
         comment: String::new(),
+        complex: None,
     }
 }
 

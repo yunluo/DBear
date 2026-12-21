@@ -72,6 +72,16 @@ pub(crate) enum PropsCellField {
     PartitionClause,
 }
 
+/// DBeaver's reorder action on the 列 page (MySQL/MariaDB, where `ALTER TABLE ... MODIFY ...
+/// AFTER` can move a column; PostgreSQL has no reorderer so the buttons are absent).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PropsMoveTarget {
+    Top,
+    Up,
+    Down,
+    Bottom,
+}
+
 /// Which list of the edit session a toolbar button or a row click acts on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PropsEditSection {
@@ -85,20 +95,54 @@ pub(crate) enum PropsEditSection {
     Partitions,
 }
 
-/// The columns-page edit grid's layout: `(label, width)` pairs (`0.0` = stretch).
-fn props_edit_columns() -> Vec<(String, f32)> {
-    vec![
-        ("#".to_string(), 36.0),
-        (t!("grid.columns.name").to_string(), 200.0),
-        (t!("grid.columns.type").to_string(), 150.0),
-        (t!("grid.props.col_length").to_string(), 60.0),
-        (t!("grid.props.col_decimals").to_string(), 50.0),
-        (t!("grid.props.col_default").to_string(), 220.0),
-        (t!("grid.columns.comment").to_string(), 0.0),
-        (t!("grid.props.col_not_null").to_string(), 48.0),
-        ("PK".to_string(), 48.0),
-        (t!("grid.props.col_identity").to_string(), 48.0),
-    ]
+/// Configure-columns ids of the columns edit grid's fields/flags (shared with the 列配置 dialog).
+fn props_column_field_id(field: PropsColumnField) -> &'static str {
+    match field {
+        PropsColumnField::Name => "name",
+        PropsColumnField::DataType => "type",
+        PropsColumnField::Length => "length",
+        PropsColumnField::Decimals => "decimals",
+        PropsColumnField::Default => "default",
+        PropsColumnField::Comment => "comment",
+    }
+}
+
+fn props_column_flag_id(flag: PropsColumnFlag) -> &'static str {
+    match flag {
+        PropsColumnFlag::Nullable => "not_null",
+        PropsColumnFlag::PrimaryKey => "pk",
+        PropsColumnFlag::AutoIncrement => "identity",
+    }
+}
+
+fn props_index_field_id(field: PropsIndexField) -> &'static str {
+    match field {
+        PropsIndexField::Name => "name",
+        PropsIndexField::Columns => "columns",
+        PropsIndexField::IndexType => "type",
+        PropsIndexField::Comment => "comment",
+    }
+}
+
+fn props_fk_field_id(field: PropsFkField) -> &'static str {
+    match field {
+        PropsFkField::Name => "name",
+        PropsFkField::Columns => "columns",
+        PropsFkField::ReferencedSchema => "ref_schema",
+        PropsFkField::ReferencedTable => "ref_table",
+        PropsFkField::ReferencedColumns => "ref_columns",
+        PropsFkField::OnDelete => "on_delete",
+        PropsFkField::OnUpdate => "on_update",
+    }
+}
+
+fn props_trigger_field_id(field: PropsTriggerField) -> &'static str {
+    match field {
+        PropsTriggerField::Name => "name",
+        PropsTriggerField::Timing => "timing",
+        PropsTriggerField::Event => "event",
+        PropsTriggerField::Statement => "statement",
+    }
 }
 
 /// Read one text cell of a column definition.
@@ -829,6 +873,43 @@ impl AppView {
     }
 
     /// Select a row (a single click on any of its cells).
+    /// Move the selected 列 row (DBeaver's `CMD_OBJECT_MOVE_TOP/UP/DOWN/BOTTOM` on the MySQL
+    /// columns reorderer). The draft order is what `save_table_schema` diffs, so saving emits
+    /// `MODIFY COLUMN ... AFTER` for the moved columns.
+    pub(super) fn props_edit_move_column(
+        &mut self,
+        grid_id: u64,
+        target: PropsMoveTarget,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) else {
+            return;
+        };
+        let len = ready.working.columns.len();
+        let from = ready.selected;
+        if len < 2 || from >= len {
+            return;
+        }
+        let to = match target {
+            PropsMoveTarget::Top => 0,
+            PropsMoveTarget::Up => from.saturating_sub(1),
+            PropsMoveTarget::Down => (from + 1).min(len - 1),
+            PropsMoveTarget::Bottom => len - 1,
+        };
+        if to == from {
+            return;
+        }
+        let column = ready.working.columns.remove(from);
+        ready.working.columns.insert(to, column);
+        ready.selected = to;
+        if !ready.dirty {
+            ready.dirty = true;
+            ready.status = None;
+        }
+        self.close_props_cell_edit();
+        cx.notify();
+    }
+
     pub(super) fn props_edit_select_row(
         &mut self,
         grid_id: u64,
@@ -953,7 +1034,7 @@ impl AppView {
     }
 
     /// Drop the cell editor state (the blur subscription goes with it).
-    fn close_props_cell_edit(&mut self) {
+    pub(super) fn close_props_cell_edit(&mut self) {
         self.props_cell_blur = None;
         self.props_cell_edit = None;
     }
@@ -1383,8 +1464,16 @@ impl AppView {
             .overflow_y_scroll()
             .overflow_x_scroll()
             .text_size(px(12.0));
-        grid = grid.child(Self::props_header_row(theme, &props_edit_columns()));
+        let specs = props_bar::props_column_specs();
+        grid = grid.child(Self::props_header_row(
+            theme,
+            &self.props_visible_header(GridPropsPage::Columns, &specs),
+        ));
+        let filter = self.props_row_filter(grid_id, GridPropsPage::Columns);
         for (row, column) in ready.working.columns.iter().enumerate() {
+            if filter.is_active() && !filter.matches(&column.name) {
+                continue;
+            }
             let selected = row == ready.selected;
             let mut line = div()
                 .flex()
@@ -1396,7 +1485,9 @@ impl AppView {
                 .border_color(rgb(theme.grid_line))
                 .when(selected, |style| style.bg(rgb(theme.tree_active_bg)));
             // 序号
-            line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            if self.props_column_visible(GridPropsPage::Columns, "num") {
+                line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            }
             for field in [
                 PropsColumnField::Name,
                 PropsColumnField::DataType,
@@ -1405,6 +1496,10 @@ impl AppView {
                 PropsColumnField::Default,
                 PropsColumnField::Comment,
             ] {
+                if !self.props_column_visible(GridPropsPage::Columns, props_column_field_id(field))
+                {
+                    continue;
+                }
                 let editing_input = self
                     .props_cell_edit
                     .as_ref()
@@ -1431,6 +1526,9 @@ impl AppView {
                 PropsColumnFlag::PrimaryKey,
                 PropsColumnFlag::AutoIncrement,
             ] {
+                if !self.props_column_visible(GridPropsPage::Columns, props_column_flag_id(flag)) {
+                    continue;
+                }
                 let checked = match flag {
                     PropsColumnFlag::Nullable => column.nullable,
                     PropsColumnFlag::PrimaryKey => column.primary_key,
@@ -1475,7 +1573,7 @@ impl AppView {
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
-        let columns = props_index_columns();
+        let specs = props_bar::props_index_specs();
         let mut grid = div()
             .id("props-indexes-edit")
             .flex()
@@ -1486,8 +1584,15 @@ impl AppView {
             .overflow_y_scroll()
             .overflow_x_scroll()
             .text_size(px(12.0));
-        grid = grid.child(Self::props_header_row(theme, &columns));
+        grid = grid.child(Self::props_header_row(
+            theme,
+            &self.props_visible_header(GridPropsPage::Indexes, &specs),
+        ));
+        let filter = self.props_row_filter(grid_id, GridPropsPage::Indexes);
         for (row, index) in ready.working.indexes.iter().enumerate() {
+            if filter.is_active() && !filter.matches(&index.name) {
+                continue;
+            }
             let selected = row == ready.selected;
             let mut line = div()
                 .flex()
@@ -1498,13 +1603,18 @@ impl AppView {
                 .border_b_1()
                 .border_color(rgb(theme.grid_line))
                 .when(selected, |style| style.bg(rgb(theme.tree_active_bg)));
-            line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            if self.props_column_visible(GridPropsPage::Indexes, "num") {
+                line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            }
             for field in [
                 PropsIndexField::Name,
                 PropsIndexField::Columns,
                 PropsIndexField::IndexType,
                 PropsIndexField::Comment,
             ] {
+                if !self.props_column_visible(GridPropsPage::Indexes, props_index_field_id(field)) {
+                    continue;
+                }
                 let width = props_index_field_width(field);
                 let editing_input = self
                     .props_cell_edit
@@ -1529,28 +1639,32 @@ impl AppView {
                 line = line.child(cell);
             }
             // PK is the 列 page's business: the checkbox only mirrors the state.
-            line = line.child(Self::props_edit_flag_cell(
-                grid_id,
-                row,
-                index.primary,
-                false,
-                44.0,
-                &weak,
-                theme,
-                PROPS_FLAG_INDEX_PK,
-                |_app, _cx| {},
-            ));
-            line = line.child(Self::props_edit_flag_cell(
-                grid_id,
-                row,
-                index.unique,
-                true,
-                44.0,
-                &weak,
-                theme,
-                PROPS_FLAG_INDEX_UNIQUE,
-                move |app, cx| app.toggle_props_index_unique(grid_id, row, cx),
-            ));
+            if self.props_column_visible(GridPropsPage::Indexes, "pk") {
+                line = line.child(Self::props_edit_flag_cell(
+                    grid_id,
+                    row,
+                    index.primary,
+                    false,
+                    44.0,
+                    &weak,
+                    theme,
+                    PROPS_FLAG_INDEX_PK,
+                    |_app, _cx| {},
+                ));
+            }
+            if self.props_column_visible(GridPropsPage::Indexes, "unique") {
+                line = line.child(Self::props_edit_flag_cell(
+                    grid_id,
+                    row,
+                    index.unique,
+                    true,
+                    44.0,
+                    &weak,
+                    theme,
+                    PROPS_FLAG_INDEX_UNIQUE,
+                    move |app, cx| app.toggle_props_index_unique(grid_id, row, cx),
+                ));
+            }
             grid = grid.child(line);
         }
         // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
@@ -1568,7 +1682,7 @@ impl AppView {
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
-        let columns = props_foreign_key_columns();
+        let specs = props_bar::props_foreign_key_specs();
         let mut grid = div()
             .id("props-foreign-keys-edit")
             .flex()
@@ -1579,8 +1693,15 @@ impl AppView {
             .overflow_y_scroll()
             .overflow_x_scroll()
             .text_size(px(12.0));
-        grid = grid.child(Self::props_header_row(theme, &columns));
+        grid = grid.child(Self::props_header_row(
+            theme,
+            &self.props_visible_header(GridPropsPage::ForeignKeys, &specs),
+        ));
+        let filter = self.props_row_filter(grid_id, GridPropsPage::ForeignKeys);
         for (row, foreign_key) in ready.working.foreign_keys.iter().enumerate() {
+            if filter.is_active() && !filter.matches(&foreign_key.name) {
+                continue;
+            }
             let selected = row == ready.selected;
             let mut line = div()
                 .flex()
@@ -1591,7 +1712,9 @@ impl AppView {
                 .border_b_1()
                 .border_color(rgb(theme.grid_line))
                 .when(selected, |style| style.bg(rgb(theme.tree_active_bg)));
-            line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            if self.props_column_visible(GridPropsPage::ForeignKeys, "num") {
+                line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            }
             for field in [
                 PropsFkField::Name,
                 PropsFkField::Columns,
@@ -1601,6 +1724,10 @@ impl AppView {
                 PropsFkField::OnDelete,
                 PropsFkField::OnUpdate,
             ] {
+                if !self.props_column_visible(GridPropsPage::ForeignKeys, props_fk_field_id(field))
+                {
+                    continue;
+                }
                 let width = props_foreign_key_field_width(field);
                 let editing_input = self
                     .props_cell_edit
@@ -1651,13 +1778,22 @@ impl AppView {
             .overflow_y_scroll()
             .overflow_x_scroll()
             .text_size(px(12.0));
+        let unique_specs = props_bar::props_constraint_unique_specs();
+        let check_specs = props_bar::props_constraint_check_specs();
+        let filter = self.props_row_filter(grid_id, GridPropsPage::Constraints);
         // 唯一键
         grid = grid.child(Self::props_section_label(
             theme,
             t!("grid.props.unique_keys_section").to_string(),
         ));
-        grid = grid.child(Self::props_header_row(theme, &props_unique_key_columns()));
+        grid = grid.child(Self::props_header_row(
+            theme,
+            &self.props_visible_header(GridPropsPage::Constraints, &unique_specs),
+        ));
         for (row, key) in ready.working.unique_keys.iter().enumerate() {
+            if filter.is_active() && !filter.matches(&key.name) {
+                continue;
+            }
             let selected = row == ready.selected;
             let mut line = div()
                 .flex()
@@ -1668,47 +1804,53 @@ impl AppView {
                 .border_b_1()
                 .border_color(rgb(theme.grid_line))
                 .when(selected, |style| style.bg(rgb(theme.tree_active_bg)));
-            line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
-            let name_editing = self
-                .props_cell_edit
-                .as_ref()
-                .filter(|edit| {
-                    edit.grid_id == grid_id
-                        && edit.row == row
-                        && edit.field == PropsCellField::UniqueKeyName
-                })
-                .map(|edit| edit.input.clone());
-            line = line.child(Self::props_edit_text_cell(
-                grid_id,
-                GridPropsPage::Constraints,
-                row,
-                PropsCellField::UniqueKeyName,
-                220.0,
-                key.name.clone(),
-                name_editing,
-                &weak,
-                theme,
-            ));
-            let columns_editing = self
-                .props_cell_edit
-                .as_ref()
-                .filter(|edit| {
-                    edit.grid_id == grid_id
-                        && edit.row == row
-                        && edit.field == PropsCellField::UniqueKeyColumns
-                })
-                .map(|edit| edit.input.clone());
-            line = line.child(Self::props_edit_text_cell(
-                grid_id,
-                GridPropsPage::Constraints,
-                row,
-                PropsCellField::UniqueKeyColumns,
-                0.0,
-                key.columns.join(", "),
-                columns_editing,
-                &weak,
-                theme,
-            ));
+            if self.props_column_visible(GridPropsPage::Constraints, "unique_num") {
+                line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            }
+            if self.props_column_visible(GridPropsPage::Constraints, "unique_name") {
+                let name_editing = self
+                    .props_cell_edit
+                    .as_ref()
+                    .filter(|edit| {
+                        edit.grid_id == grid_id
+                            && edit.row == row
+                            && edit.field == PropsCellField::UniqueKeyName
+                    })
+                    .map(|edit| edit.input.clone());
+                line = line.child(Self::props_edit_text_cell(
+                    grid_id,
+                    GridPropsPage::Constraints,
+                    row,
+                    PropsCellField::UniqueKeyName,
+                    220.0,
+                    key.name.clone(),
+                    name_editing,
+                    &weak,
+                    theme,
+                ));
+            }
+            if self.props_column_visible(GridPropsPage::Constraints, "unique_columns") {
+                let columns_editing = self
+                    .props_cell_edit
+                    .as_ref()
+                    .filter(|edit| {
+                        edit.grid_id == grid_id
+                            && edit.row == row
+                            && edit.field == PropsCellField::UniqueKeyColumns
+                    })
+                    .map(|edit| edit.input.clone());
+                line = line.child(Self::props_edit_text_cell(
+                    grid_id,
+                    GridPropsPage::Constraints,
+                    row,
+                    PropsCellField::UniqueKeyColumns,
+                    0.0,
+                    key.columns.join(", "),
+                    columns_editing,
+                    &weak,
+                    theme,
+                ));
+            }
             grid = grid.child(line);
         }
         // 检查约束
@@ -1716,8 +1858,14 @@ impl AppView {
             theme,
             t!("grid.props.checks_section").to_string(),
         ));
-        grid = grid.child(Self::props_header_row(theme, &props_check_columns()));
+        grid = grid.child(Self::props_header_row(
+            theme,
+            &self.props_visible_header(GridPropsPage::Constraints, &check_specs),
+        ));
         for (row, check) in ready.working.checks.iter().enumerate() {
+            if filter.is_active() && !filter.matches(&check.name) {
+                continue;
+            }
             let selected = row == ready.selected_extra;
             let mut line = div()
                 .flex()
@@ -1728,7 +1876,9 @@ impl AppView {
                 .border_b_1()
                 .border_color(rgb(theme.grid_line))
                 .when(selected, |style| style.bg(rgb(theme.tree_active_bg)));
-            line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            if self.props_column_visible(GridPropsPage::Constraints, "check_num") {
+                line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            }
             for (field, width, value) in [
                 (PropsCellField::CheckName, 220.0, check.name.clone()),
                 (
@@ -1737,6 +1887,14 @@ impl AppView {
                     check.expression.clone(),
                 ),
             ] {
+                let visible_id = if field == PropsCellField::CheckName {
+                    "check_name"
+                } else {
+                    "check_expression"
+                };
+                if !self.props_column_visible(GridPropsPage::Constraints, visible_id) {
+                    continue;
+                }
                 let editing_input = self
                     .props_cell_edit
                     .as_ref()
@@ -1774,7 +1932,7 @@ impl AppView {
         let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get(&grid_id) else {
             return div().into_any_element();
         };
-        let columns = props_trigger_columns();
+        let specs = props_bar::props_trigger_specs();
         let mut grid = div()
             .id("props-triggers-edit")
             .flex()
@@ -1785,8 +1943,15 @@ impl AppView {
             .overflow_y_scroll()
             .overflow_x_scroll()
             .text_size(px(12.0));
-        grid = grid.child(Self::props_header_row(theme, &columns));
+        grid = grid.child(Self::props_header_row(
+            theme,
+            &self.props_visible_header(GridPropsPage::Triggers, &specs),
+        ));
+        let filter = self.props_row_filter(grid_id, GridPropsPage::Triggers);
         for (row, trigger) in ready.working.triggers.iter().enumerate() {
+            if filter.is_active() && !filter.matches(&trigger.name) {
+                continue;
+            }
             let selected = row == ready.selected;
             let mut line = div()
                 .flex()
@@ -1797,13 +1962,20 @@ impl AppView {
                 .border_b_1()
                 .border_color(rgb(theme.grid_line))
                 .when(selected, |style| style.bg(rgb(theme.tree_active_bg)));
-            line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            if self.props_column_visible(GridPropsPage::Triggers, "num") {
+                line = line.child(Self::props_cell(theme, (row + 1).to_string(), 36.0, true));
+            }
             for field in [
                 PropsTriggerField::Name,
                 PropsTriggerField::Timing,
                 PropsTriggerField::Event,
                 PropsTriggerField::Statement,
             ] {
+                if !self
+                    .props_column_visible(GridPropsPage::Triggers, props_trigger_field_id(field))
+                {
+                    continue;
+                }
                 let editing_input = self
                     .props_cell_edit
                     .as_ref()
@@ -1854,7 +2026,11 @@ impl AppView {
             .overflow_y_scroll()
             .overflow_x_scroll()
             .text_size(px(12.0));
-        grid = grid.child(Self::props_header_row(theme, &props_partition_columns()));
+        let specs = props_bar::props_partition_specs();
+        grid = grid.child(Self::props_header_row(
+            theme,
+            &self.props_visible_header(GridPropsPage::Partitions, &specs),
+        ));
         let mut line = div()
             .flex()
             .flex_row()
@@ -1866,33 +2042,39 @@ impl AppView {
             .when(ready.selected == 0, |style| {
                 style.bg(rgb(theme.tree_active_bg))
             });
-        line = line.child(Self::props_cell(theme, "1".to_string(), 36.0, true));
-        line = line.child(Self::props_cell(
-            theme,
-            t!("grid.props.partition_clause").to_string(),
-            220.0,
-            true,
-        ));
-        let editing_input = self
-            .props_cell_edit
-            .as_ref()
-            .filter(|edit| {
-                edit.grid_id == grid_id
-                    && edit.row == 0
-                    && edit.field == PropsCellField::PartitionClause
-            })
-            .map(|edit| edit.input.clone());
-        line = line.child(Self::props_edit_text_cell(
-            grid_id,
-            GridPropsPage::Partitions,
-            0,
-            PropsCellField::PartitionClause,
-            0.0,
-            ready.working.partitioning.clone(),
-            editing_input,
-            &weak,
-            theme,
-        ));
+        if self.props_column_visible(GridPropsPage::Partitions, "num") {
+            line = line.child(Self::props_cell(theme, "1".to_string(), 36.0, true));
+        }
+        if self.props_column_visible(GridPropsPage::Partitions, "clause") {
+            line = line.child(Self::props_cell(
+                theme,
+                t!("grid.props.partition_clause").to_string(),
+                220.0,
+                true,
+            ));
+        }
+        if self.props_column_visible(GridPropsPage::Partitions, "value") {
+            let editing_input = self
+                .props_cell_edit
+                .as_ref()
+                .filter(|edit| {
+                    edit.grid_id == grid_id
+                        && edit.row == 0
+                        && edit.field == PropsCellField::PartitionClause
+                })
+                .map(|edit| edit.input.clone());
+            line = line.child(Self::props_edit_text_cell(
+                grid_id,
+                GridPropsPage::Partitions,
+                0,
+                PropsCellField::PartitionClause,
+                0.0,
+                ready.working.partitioning.clone(),
+                editing_input,
+                &weak,
+                theme,
+            ));
+        }
         grid = grid.child(line);
         // The save/cancel/preview bar lives at the pane's bottom (see the columns page).
         grid.into_any_element()
@@ -1938,14 +2120,61 @@ impl AppView {
             edit.as_ref()
                 .is_some_and(|ready| Self::props_edit_row_count(&ready.working, row_section) > 0)
         };
+        let actions_ready =
+            edit.is_some() && partitions_editable && props_bar::props_page_filterable(page);
+        let row_filter = if actions_ready {
+            self.props_row_filter(grid_id, page)
+        } else {
+            props_bar::PropsRowFilter::default()
+        };
+        let visible = |name: &str| !row_filter.is_active() || row_filter.matches(name);
         let count = match (&edit, page) {
-            (Some(ready), GridPropsPage::Columns) => Some(ready.working.columns.len()),
-            (Some(ready), GridPropsPage::Constraints) => {
-                Some(ready.working.unique_keys.len() + ready.working.checks.len())
-            }
-            (Some(ready), GridPropsPage::ForeignKeys) => Some(ready.working.foreign_keys.len()),
-            (Some(ready), GridPropsPage::Indexes) => Some(ready.working.indexes.len()),
-            (Some(ready), GridPropsPage::Triggers) => Some(ready.working.triggers.len()),
+            (Some(ready), GridPropsPage::Columns) => Some(
+                ready
+                    .working
+                    .columns
+                    .iter()
+                    .filter(|column| visible(&column.name))
+                    .count(),
+            ),
+            (Some(ready), GridPropsPage::Constraints) => Some(
+                ready
+                    .working
+                    .unique_keys
+                    .iter()
+                    .filter(|key| visible(&key.name))
+                    .count()
+                    + ready
+                        .working
+                        .checks
+                        .iter()
+                        .filter(|check| visible(&check.name))
+                        .count(),
+            ),
+            (Some(ready), GridPropsPage::ForeignKeys) => Some(
+                ready
+                    .working
+                    .foreign_keys
+                    .iter()
+                    .filter(|foreign_key| visible(&foreign_key.name))
+                    .count(),
+            ),
+            (Some(ready), GridPropsPage::Indexes) => Some(
+                ready
+                    .working
+                    .indexes
+                    .iter()
+                    .filter(|index| visible(&index.name))
+                    .count(),
+            ),
+            (Some(ready), GridPropsPage::Triggers) => Some(
+                ready
+                    .working
+                    .triggers
+                    .iter()
+                    .filter(|trigger| visible(&trigger.name))
+                    .count(),
+            ),
             (
                 None,
                 GridPropsPage::Columns
@@ -2089,6 +2318,83 @@ impl AppView {
                 },
             ));
         }
+        if actions_ready
+            && page == GridPropsPage::Columns
+            && self.grid_supports_column_reorder(grid_id, cx)
+        {
+            // DBeaver's MySQL column reorderer buttons: move top/up/down/bottom the selected 列.
+            let selected = edit.as_ref().map(|ready| ready.selected).unwrap_or(0);
+            let len = edit
+                .as_ref()
+                .map(|ready| ready.working.columns.len())
+                .unwrap_or(0);
+            for (target, label_key) in [
+                (PropsMoveTarget::Top, "grid.props.move_top"),
+                (PropsMoveTarget::Up, "grid.props.move_up"),
+                (PropsMoveTarget::Down, "grid.props.move_down"),
+                (PropsMoveTarget::Bottom, "grid.props.move_bottom"),
+            ] {
+                let move_weak = weak.clone();
+                let enabled = match target {
+                    PropsMoveTarget::Top | PropsMoveTarget::Up => selected > 0,
+                    PropsMoveTarget::Down | PropsMoveTarget::Bottom => selected + 1 < len,
+                };
+                bar = bar.child(ui::button(
+                    format!("props-move-{grid_id}-{}", move_target_id(target)),
+                    t!(label_key).to_string(),
+                    if enabled {
+                        ButtonKind::Normal
+                    } else {
+                        ButtonKind::Disabled
+                    },
+                    theme,
+                    move |_event, _window, cx| {
+                        let _ = move_weak.update(cx, |app, cx| {
+                            app.props_edit_move_column(grid_id, target, cx);
+                        });
+                    },
+                ));
+            }
+        }
+        if actions_ready {
+            // DBeaver's ItemListControl toolbar order: page actions, reorder actions, separator,
+            // Filter settings (funnel) and Configure columns (gear).
+            bar = bar.child(
+                div()
+                    .flex_none()
+                    .w(px(1.0))
+                    .h(px(16.0))
+                    .bg(rgb(theme.border)),
+            );
+            let filter_weak = weak.clone();
+            bar = bar.child(ui::button(
+                format!("props-filter-{grid_id}"),
+                t!("grid.props.filter_settings").to_string(),
+                if self.props_filter_active(grid_id, page) {
+                    ButtonKind::Default
+                } else {
+                    ButtonKind::Normal
+                },
+                theme,
+                move |_event, _window, cx| {
+                    let _ = filter_weak.update(cx, |app, cx| {
+                        app.open_props_filter_dialog(grid_id, page, cx);
+                    });
+                },
+            ));
+            let columns_weak = weak.clone();
+            bar = bar.child(ui::button(
+                format!("props-columns-{grid_id}"),
+                t!("grid.props.configure_columns").to_string(),
+                ButtonKind::Normal,
+                theme,
+                move |_event, _window, cx| {
+                    let _ = columns_weak.update(cx, |app, cx| {
+                        app.open_props_columns_dialog(grid_id, page, cx);
+                    });
+                },
+            ));
+        }
         bar = bar.child(
             div()
                 .flex_1()
@@ -2111,6 +2417,26 @@ impl AppView {
                         t!("grid.props.item_count", count = count).to_string()
                     }),
             );
+        }
+        if actions_ready {
+            // The default toolbar's search action lives at the right end (DBeaver's
+            // `ProgressPageControl.createProgressPanel` search controls).
+            if self.props_search_shown(grid_id, page) {
+                bar = bar.child(props_bar::props_search_field(
+                    grid_id,
+                    page,
+                    &self.props_search_input,
+                    weak.clone(),
+                    theme,
+                ));
+            } else {
+                bar = bar.child(props_bar::props_search_trigger(
+                    grid_id,
+                    page,
+                    weak.clone(),
+                    theme,
+                ));
+            }
         }
         bar.into_any_element()
     }
@@ -2239,6 +2565,15 @@ fn props_field_code(field: PropsCellField) -> u32 {
     }
 }
 
+fn move_target_id(target: PropsMoveTarget) -> &'static str {
+    match target {
+        PropsMoveTarget::Top => "top",
+        PropsMoveTarget::Up => "up",
+        PropsMoveTarget::Down => "down",
+        PropsMoveTarget::Bottom => "bottom",
+    }
+}
+
 /// Short ids for the bottom bar's row-action buttons.
 fn props_section_id(section: PropsEditSection) -> &'static str {
     match section {
@@ -2277,19 +2612,6 @@ fn props_edit_column_width(field: PropsColumnField) -> f32 {
     }
 }
 
-/// The indexes edit grid's header layout: `(label, width)` pairs (`0.0` = stretch).
-fn props_index_columns() -> Vec<(String, f32)> {
-    vec![
-        ("#".to_string(), 36.0),
-        (t!("grid.props.col_index_name").to_string(), 170.0),
-        (t!("grid.props.col_columns").to_string(), 0.0),
-        (t!("grid.props.col_type").to_string(), 90.0),
-        ("PK".to_string(), 44.0),
-        (t!("grid.props.col_unique").to_string(), 44.0),
-        (t!("grid.columns.comment").to_string(), 170.0),
-    ]
-}
-
 /// The fixed width of one text column in the indexes edit grid (`0.0` = stretch, the columns).
 fn props_index_field_width(field: PropsIndexField) -> f32 {
     match field {
@@ -2298,20 +2620,6 @@ fn props_index_field_width(field: PropsIndexField) -> f32 {
         PropsIndexField::IndexType => 90.0,
         PropsIndexField::Comment => 170.0,
     }
-}
-
-/// The foreign-keys edit grid's header layout (`0.0` = stretch).
-fn props_foreign_key_columns() -> Vec<(String, f32)> {
-    vec![
-        ("#".to_string(), 36.0),
-        (t!("grid.props.col_name").to_string(), 150.0),
-        (t!("grid.props.col_columns").to_string(), 130.0),
-        (t!("design.fk.schema").to_string(), 100.0),
-        (t!("design.fk.ref_table").to_string(), 130.0),
-        (t!("design.fk.ref_columns").to_string(), 130.0),
-        (t!("design.fk.delete").to_string(), 85.0),
-        (t!("design.fk.update").to_string(), 0.0),
-    ]
 }
 
 /// The fixed width of one text column in the foreign-keys edit grid (`0.0` = stretch).
@@ -2327,35 +2635,6 @@ fn props_foreign_key_field_width(field: PropsFkField) -> f32 {
     }
 }
 
-/// The unique-keys edit grid's header layout (`0.0` = stretch).
-fn props_unique_key_columns() -> Vec<(String, f32)> {
-    vec![
-        ("#".to_string(), 36.0),
-        (t!("grid.props.col_name").to_string(), 220.0),
-        (t!("grid.props.col_columns").to_string(), 0.0),
-    ]
-}
-
-/// The check-constraints edit grid's header layout (`0.0` = stretch).
-fn props_check_columns() -> Vec<(String, f32)> {
-    vec![
-        ("#".to_string(), 36.0),
-        (t!("grid.props.col_name").to_string(), 220.0),
-        (t!("grid.props.col_expression").to_string(), 0.0),
-    ]
-}
-
-/// The triggers edit grid's header layout (`0.0` = stretch).
-fn props_trigger_columns() -> Vec<(String, f32)> {
-    vec![
-        ("#".to_string(), 36.0),
-        (t!("grid.props.col_name").to_string(), 170.0),
-        (t!("grid.props.col_timing").to_string(), 80.0),
-        (t!("grid.props.col_manipulation").to_string(), 90.0),
-        (t!("grid.props.col_statement").to_string(), 0.0),
-    ]
-}
-
 /// The fixed width of one text column in the triggers edit grid (`0.0` = stretch).
 fn props_trigger_field_width(field: PropsTriggerField) -> f32 {
     match field {
@@ -2364,13 +2643,4 @@ fn props_trigger_field_width(field: PropsTriggerField) -> f32 {
         PropsTriggerField::Event => 90.0,
         PropsTriggerField::Statement => 0.0,
     }
-}
-
-/// The 分区 edit grid's single row: the clause label and the `PARTITION BY …` text.
-fn props_partition_columns() -> Vec<(String, f32)> {
-    vec![
-        ("#".to_string(), 36.0),
-        (t!("grid.props.partition_clause").to_string(), 220.0),
-        (t!("grid.props.col_value").to_string(), 0.0),
-    ]
 }

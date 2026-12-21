@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 29;
+const SETTINGS_VERSION: u32 = 30;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -716,6 +716,11 @@ struct SettingsFile {
     /// The last settings used by the grid's Advanced Paste dialog.
     #[serde(default)]
     grid_paste_settings: GridPasteSettings,
+    /// Hidden columns of the 属性 pane's editable grids, keyed by page (`columns`, `indexes`,
+    /// `foreign_keys`, `constraints`, `triggers`, `partitions`), from DBeaver's "Configure
+    /// columns" dialog.
+    #[serde(default)]
+    props_hidden_columns: BTreeMap<String, Vec<String>>,
     /// Hide the transfer table rows whose comparison found no difference (on by default).
     #[serde(default = "default_true")]
     sync_hide_same: bool,
@@ -961,6 +966,9 @@ pub struct AppSettings {
     pub grid_copy_settings: GridCopySettings,
     /// The last settings used by the grid's Advanced Paste dialog.
     pub grid_paste_settings: GridPasteSettings,
+    /// Hidden columns of the 属性 pane's editable grids, keyed by page (`columns`, `indexes`,
+    /// `foreign_keys`, `constraints`, `triggers`, `partitions`).
+    pub props_hidden_columns: BTreeMap<String, Vec<String>>,
     /// Hide the transfer table rows whose comparison found no difference.
     pub sync_hide_same: bool,
     /// The keymap overrides edited on the Options window's 快捷键 page: command id -> gpui
@@ -1041,6 +1049,7 @@ impl Default for AppSettings {
             grid_find_all_interactive: true,
             grid_copy_settings: GridCopySettings::default(),
             grid_paste_settings: GridPasteSettings::default(),
+            props_hidden_columns: BTreeMap::new(),
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
             preserve_object_search: true,
@@ -1532,6 +1541,7 @@ impl ConfigStore {
             grid_find_all_interactive: file.grid_find_all_interactive,
             grid_copy_settings: file.grid_copy_settings,
             grid_paste_settings: file.grid_paste_settings,
+            props_hidden_columns: file.props_hidden_columns,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
                 file.shortcuts,
@@ -1605,6 +1615,7 @@ impl ConfigStore {
             grid_find_all_interactive: settings.grid_find_all_interactive,
             grid_copy_settings: settings.grid_copy_settings.clone(),
             grid_paste_settings: settings.grid_paste_settings.clone(),
+            props_hidden_columns: settings.props_hidden_columns.clone(),
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
@@ -2127,6 +2138,25 @@ mod tests {
         let parsed: SettingsFile = serde_json::from_str(&written).expect("parse settings");
         assert_eq!(parsed.grid_copy_settings, saved);
         assert_eq!(parsed.grid_paste_settings, paste);
+    }
+
+    #[test]
+    fn props_hidden_columns_default_empty_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 29 }"#).expect("parse v29");
+        assert!(older.props_hidden_columns.is_empty());
+
+        let mut hidden = BTreeMap::new();
+        hidden.insert(
+            "columns".to_string(),
+            vec!["comment".to_string(), "decimals".to_string()],
+        );
+        let written = serde_json::json!({
+            "version": SETTINGS_VERSION,
+            "props_hidden_columns": hidden,
+        })
+        .to_string();
+        let parsed: SettingsFile = serde_json::from_str(&written).expect("parse settings");
+        assert_eq!(parsed.props_hidden_columns, hidden);
     }
 
     #[test]

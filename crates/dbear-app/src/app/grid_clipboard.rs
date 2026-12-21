@@ -425,7 +425,7 @@ impl GridView {
             // (DBeaver's preserveNewRows).
             let anchor = self.row_at(start_row).and_then(|origin| match origin {
                 GridRow::Data(data) => Some(data),
-                GridRow::Insert(_) => None,
+                GridRow::Insert(_) | GridRow::ComplexChild { .. } => None,
             });
             let mut created = Vec::with_capacity(lines.len());
             for _ in &lines {

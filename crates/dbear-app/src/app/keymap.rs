@@ -25,19 +25,19 @@ use super::{
     GridCalcPanel, GridColumnMenu, GridCopyFromAbove, GridCopyFromBelow, GridCopySpecial,
     GridCopySpecialLast, GridCut, GridDeleteRow, GridDuplicateRow, GridDuplicateRowBefore,
     GridEditValue, GridFilterByValue, GridFind, GridFirstCell, GridGroupingPanel, GridInsertRow,
-    GridInsertRowBefore, GridLastCell, GridNextCell, GridPageDown, GridPageUp, GridPasteSpecial,
-    GridPrevCell, GridRecordView, GridRefresh, GridRejectChanges, GridRowEnd, GridRowStart,
-    GridSelectPageDown, GridSelectPageUp, GridSetDefault, MoveLinesDown, MoveLinesUp, NewQueryTab,
-    NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
-    ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp,
-    OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
-    QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage,
-    RenameBackupFile, RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign,
-    SaveProps, SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
-    SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment,
-    TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown,
-    TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch,
-    WORKSPACE_CONTEXT,
+    GridInsertRowBefore, GridLastCell, GridNavigateLink, GridNextCell, GridPageDown, GridPageUp,
+    GridPasteSpecial, GridPrevCell, GridRecordView, GridRefresh, GridRejectChanges, GridRowEnd,
+    GridRowStart, GridSelectPageDown, GridSelectPageUp, GridSetDefault, MoveLinesDown, MoveLinesUp,
+    NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch,
+    ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight,
+    ObjectSelectAll, ObjectUp, OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile,
+    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT,
+    RefreshPage, RenameBackupFile, RenameQueryFile, RunQuery, RunScript, RunSelectedQuery,
+    SaveDesign, SaveProps, SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences,
+    SelectAllQueries, SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT,
+    ToggleComment, TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome,
+    TreeOpen, TreePageDown, TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT,
+    UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -456,6 +456,14 @@ pub(super) const COMMANDS: &[Command] = &[
         "keymap.grid.paste_special",
         &["secondary-shift-v"],
         GridPasteSpecial
+    ),
+    // DBeaver's ResultSet "Open link" (Alt+Space): expands complex cells / toggles booleans /
+    // opens hyperlinks.
+    grid_command!(
+        "grid.navigate_link",
+        "keymap.grid.navigate_link",
+        &["alt-space"],
+        GridNavigateLink
     ),
     grid_command!(
         "grid.page_up",
@@ -1058,6 +1066,7 @@ mod tests {
         assert_eq!(defaults("grid.cut"), keys(&["secondary-x"]));
         assert_eq!(defaults("grid.reject_changes"), keys(&["secondary-r"]));
         assert_eq!(defaults("grid.set_default"), keys(&["secondary-backspace"]));
+        assert_eq!(defaults("grid.navigate_link"), keys(&["alt-space"]));
         assert_eq!(defaults("grid.copy_special"), keys(&["secondary-shift-c"]));
         assert_eq!(
             defaults("grid.copy_special_last"),

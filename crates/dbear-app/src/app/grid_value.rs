@@ -137,17 +137,8 @@ impl GridView {
 
     /// A cell's current text (a staged edit, else the loaded value) and its column's name.
     fn cell_value_and_column(&self, row: usize, col: usize) -> (String, String) {
-        let value = self
-            .staged_value(row, col)
-            .cloned()
-            .flatten()
-            .unwrap_or_else(|| match self.row_at(row) {
-                Some(GridRow::Data(data)) => self.state.rows[data]
-                    .get(self.state.source_col(col))
-                    .map(|cell| cell.as_edit_string())
-                    .unwrap_or_default(),
-                _ => String::new(),
-            });
+        // `cell_edit_value` also resolves expanded complex child rows (their sub-value text).
+        let value = self.cell_edit_value(row, col).unwrap_or_default();
         let column = self
             .state
             .columns

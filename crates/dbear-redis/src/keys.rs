@@ -59,6 +59,7 @@ impl KeyType {
             auto_increment: false,
             generated: false,
             comment: String::new(),
+            complex: None,
         };
         let columns = match self {
             Self::String | Self::Json => vec![column("value", "text", true)],

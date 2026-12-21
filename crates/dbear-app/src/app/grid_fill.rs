@@ -540,7 +540,7 @@ impl GridView {
                 }
                 insert.values.insert(col, value);
             }
-            None => {}
+            Some(GridRow::ComplexChild { .. }) | None => {}
         }
     }
 }

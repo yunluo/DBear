@@ -326,6 +326,10 @@ impl GridView {
             cx.notify();
             return false;
         };
+        // A quick-filter change renumbers display rows; drop complex expansion so row indices
+        // and selection remapping stay on the base page rows.
+        self.complex_expanded.clear();
+        self.complex_cache.borrow_mut().clear();
         let data_rows = self.state.rows.len();
         let cols = self.state.visible_columns;
         let sources: Vec<usize> = (0..cols).map(|col| self.state.source_col(col)).collect();
@@ -400,6 +404,8 @@ impl GridView {
         let Some(old) = self.find_quick_filter.take() else {
             return;
         };
+        self.complex_expanded.clear();
+        self.complex_cache.borrow_mut().clear();
         let inserts = &self.inserts;
         let data_rows = self.state.rows.len();
         let new_count = self.base_display_row_count();
@@ -540,6 +546,7 @@ impl GridView {
                         .unwrap_or_default(),
                 )
             }
+            GridRow::ComplexChild { .. } => None,
         }
     }
 
@@ -781,6 +788,7 @@ impl GridView {
                     cx.notify();
                 }
             }
+            GridRow::ComplexChild { .. } => {}
         }
     }
 
@@ -903,7 +911,7 @@ impl GridView {
                             }
                         }
                     }
-                    None => {}
+                    Some(GridRow::ComplexChild { .. }) | None => {}
                 }
             }
         }

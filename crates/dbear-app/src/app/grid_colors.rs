@@ -1599,6 +1599,7 @@ mod tests {
                 auto_increment: false,
                 generated: false,
                 comment: String::new(),
+                complex: None,
             })
             .collect()
     }

@@ -662,6 +662,7 @@ impl Connection for OracleConnection {
                     auto_increment,
                     generated,
                     comment,
+                    complex: None,
                 });
             }
             Ok(columns)

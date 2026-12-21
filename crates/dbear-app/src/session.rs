@@ -2112,6 +2112,7 @@ mod tests {
                 auto_increment: false,
                 generated: false,
                 comment: String::new(),
+                complex: None,
             })
             .collect()
     }
@@ -2440,6 +2441,7 @@ mod tests {
             auto_increment: false,
             generated: false,
             comment: String::new(),
+            complex: None,
         };
         let table = vec![
             column("price", "DECIMAL(10,2)"),

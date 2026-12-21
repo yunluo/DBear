@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dbear_core::{
-    BackupObjectKind, CatalogKind, CatalogList, CellValue, ColumnInfo, Connection, DatabaseInfo,
-    DatabaseOptions, DriverId, Error, FilterNode, LockInfo, MetadataHit, MetadataHitKind,
-    MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, OptimizationForeignKeyStats,
-    OptimizationIndexColumn, OptimizationIndexStats, OptimizationSnapshot, OptimizationTableStats,
-    PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
-    RoutineKind, RowInsert, RowUpdate, ScriptSession, SessionInfo, TableInfo, TablePage,
-    TableSchema, TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails,
-    ViewEdit, like_pattern,
+    BackupObjectKind, CatalogKind, CatalogList, CellValue, ColumnInfo, ComplexType, Connection,
+    DatabaseInfo, DatabaseOptions, DriverId, Error, FilterNode, LockInfo, MetadataHit,
+    MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow,
+    OptimizationForeignKeyStats, OptimizationIndexColumn, OptimizationIndexStats,
+    OptimizationSnapshot, OptimizationTableStats, PageRequest, PrivilegeCatalog, QueryResult,
+    Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate,
+    ScriptSession, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus, UserAccount,
+    UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit, like_pattern,
 };
 use futures_util::TryStreamExt;
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -612,11 +612,15 @@ impl Connection for PostgresConnection {
                     ({identity} \
                      OR COALESCE(pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%', false)) \
                         AS auto_increment, \
-                    {generated} AS generated \
+                    {generated} AS generated, \
+                    a.atttypid::int8 AS type_oid, \
+                    COALESCE(t.typtype::text, '') AS type_type, \
+                    COALESCE(t.typcategory::text, '') AS type_category \
              FROM pg_attribute a \
              JOIN pg_class c ON c.oid = a.attrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             LEFT JOIN pg_type t ON t.oid = a.atttypid \
              WHERE n.nspname = $1 AND c.relname = $2 \
                AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY a.attnum"
@@ -629,7 +633,15 @@ impl Connection for PostgresConnection {
             .map_err(map_query_error)?;
 
         let mut columns = Vec::with_capacity(rows.len());
+        let mut complex_candidates: Vec<(usize, i64)> = Vec::new();
         for row in &rows {
+            let index = columns.len();
+            let type_type: String = row.try_get(8).unwrap_or_default();
+            let type_category: String = row.try_get(9).unwrap_or_default();
+            let type_oid: i64 = row.try_get(7).unwrap_or(0);
+            if type_oid != 0 && (type_category == "A" || type_type == "c" || type_type == "d") {
+                complex_candidates.push((index, type_oid));
+            }
             columns.push(ColumnInfo {
                 name: row.try_get(0).map_err(map_query_error)?,
                 data_type: row.try_get(1).map_err(map_query_error)?,
@@ -638,7 +650,14 @@ impl Connection for PostgresConnection {
                 auto_increment: row.try_get(5).unwrap_or(false),
                 generated: row.try_get(6).unwrap_or(false),
                 comment: row.try_get(3).unwrap_or(None).unwrap_or_default(),
+                complex: None,
             });
+        }
+        if !complex_candidates.is_empty() {
+            let mut connection = pool.acquire().await.map_err(map_query_error)?;
+            let oids: Vec<i64> = complex_candidates.iter().map(|&(_, oid)| oid).collect();
+            let resolved = crate::complex::resolve_types(&mut connection, &oids).await;
+            crate::complex::apply_resolved(&mut columns, &complex_candidates, &resolved);
         }
         Ok(columns)
     }
@@ -1916,6 +1935,7 @@ fn column_info(column: &sqlx::postgres::PgColumn) -> ColumnInfo {
         auto_increment: false,
         generated: false,
         comment: String::new(),
+        complex: None,
     }
 }
 
@@ -1929,6 +1949,8 @@ async fn collect_results(
     let limit = dbear_core::query_row_limit();
     let mut stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *connection);
     let mut results: Vec<QueryResult> = Vec::new();
+    let mut result_complex_candidates: Vec<Vec<(usize, i64)>> = Vec::new();
+    let mut current_complex_candidates: Vec<(usize, i64)> = Vec::new();
     let mut columns: Vec<ColumnInfo> = Vec::new();
     let mut types: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
@@ -1940,6 +1962,7 @@ async fn collect_results(
         match item {
             Either::Left(done) => {
                 let has_result_set = !columns.is_empty() || !rows.is_empty();
+                result_complex_candidates.push(std::mem::take(&mut current_complex_candidates));
                 results.push(QueryResult {
                     statement: String::new(),
                     columns: std::mem::take(&mut columns),
@@ -1960,6 +1983,21 @@ async fn collect_results(
                         .iter()
                         .map(|column| column.type_info().name().to_ascii_uppercase())
                         .collect();
+                    for (index, column) in row.columns().iter().enumerate() {
+                        let type_info = column.type_info();
+                        let name = type_info.name();
+                        if name == "?" {
+                            // Unknown custom type: resolve its shape from pg_type after the
+                            // stream releases the connection.
+                            if let Some(oid) = type_info.oid() {
+                                current_complex_candidates.push((index, i64::from(oid.0)));
+                            }
+                        } else if name.ends_with("[]")
+                            && let Some(target) = columns.get_mut(index)
+                        {
+                            target.complex = Some(ComplexType::Array { element: None });
+                        }
+                    }
                 }
                 if limit > 0 && rows.len() >= limit as usize {
                     truncated = true;
@@ -1979,6 +2017,33 @@ async fn collect_results(
         }
     }
     drop(stream);
+
+    // Resolve custom-type complex metadata (`?` type names) from pg_type on the now-free
+    // connection; array/composite expansions need only the metadata, the cell text stays as-is.
+    let mut pending_oids: Vec<i64> = result_complex_candidates
+        .iter()
+        .flatten()
+        .map(|&(_, oid)| oid)
+        .collect();
+    pending_oids.sort_unstable();
+    pending_oids.dedup();
+    if !pending_oids.is_empty() {
+        let resolved = crate::complex::resolve_types(connection, &pending_oids).await;
+        for (result, candidates) in results.iter_mut().zip(result_complex_candidates.iter()) {
+            for &(index, oid) in candidates {
+                let Some(entry) = resolved.get(&oid) else {
+                    continue;
+                };
+                let Some(column) = result.columns.get_mut(index) else {
+                    continue;
+                };
+                column.complex = entry.complex.clone();
+                if column.data_type == "?" && !entry.display.is_empty() {
+                    column.data_type = entry.display.clone();
+                }
+            }
+        }
+    }
 
     let statements = split_statements(sql);
     if results.len() == statements.len() {

@@ -309,34 +309,54 @@ impl GridView {
     }
 
     /// The number of rows the grid paints: the quick-filtered page rows followed by any pending
-    /// inserts while Find All ("Show matching only") is active, or the whole page otherwise.
+    /// inserts while Find All ("Show matching only") is active, or the whole page otherwise, plus
+    /// the child rows of expanded complex cells.
     pub(super) fn display_row_count(&self) -> usize {
-        match self.find_quick_filter.as_ref() {
+        let base = match self.find_quick_filter.as_ref() {
             Some(filter) => filter.data_rows.len() + self.inserts.len(),
             None => self.base_display_row_count(),
+        };
+        if self.complex_expanded.is_empty() {
+            return base;
         }
+        base + self
+            .complex_blocks()
+            .iter()
+            .map(|block| block.count)
+            .sum::<usize>()
     }
 
-    /// The displayed row at `row`: a page row or a pending insert. While the Find All quick
-    /// filter is active, `row` indexes the filtered display (matching page rows, then pending
-    /// inserts).
+    /// The displayed row at `row`: a page row, a pending insert, or a child row of an expanded
+    /// complex cell. While the Find All quick filter is active, `row` indexes the filtered
+    /// display (matching page rows, then pending inserts).
     pub(super) fn row_at(&self, row: usize) -> Option<GridRow> {
-        filtered_row_origin(
-            self.find_quick_filter
-                .as_ref()
-                .map(|filter| filter.data_rows.as_slice()),
-            &self.inserts,
-            self.state.rows.len(),
-            row,
-        )
+        let quick = self
+            .find_quick_filter
+            .as_ref()
+            .map(|filter| filter.data_rows.as_slice());
+        if self.complex_expanded.is_empty() {
+            return filtered_row_origin(quick, &self.inserts, self.state.rows.len(), row);
+        }
+        let blocks = self.complex_blocks();
+        grid_complex::display_row_origin(quick, &self.inserts, self.state.rows.len(), &blocks, row)
     }
 
     /// The display position of pending insert `index` in the current (possibly filtered) view.
     pub(super) fn insert_display_row(&self, index: usize) -> Option<usize> {
-        match self.find_quick_filter.as_ref() {
-            Some(filter) => (index < self.inserts.len()).then(|| filter.data_rows.len() + index),
-            None => display_of_insert(&self.inserts, self.state.rows.len(), index),
+        let base = match self.find_quick_filter.as_ref() {
+            Some(filter) => (index < self.inserts.len()).then(|| filter.data_rows.len() + index)?,
+            None => display_of_insert(&self.inserts, self.state.rows.len(), index)?,
+        };
+        if self.complex_expanded.is_empty() {
+            return Some(base);
         }
+        let shift: usize = self
+            .complex_blocks()
+            .iter()
+            .filter(|block| block.base < base)
+            .map(|block| block.count)
+            .sum();
+        Some(base + shift)
     }
 
     /// The staged value of a cell, whether it is an existing row's pending edit or a pending
@@ -345,6 +365,7 @@ impl GridView {
         match self.row_at(row)? {
             GridRow::Data(data) => self.state.edits.get(&(data, col)),
             GridRow::Insert(index) => self.inserts.get(index)?.values.get(&col),
+            GridRow::ComplexChild { .. } => None,
         }
     }
 
@@ -444,12 +465,12 @@ impl GridView {
             let data_anchor = if before {
                 partition.iter().find_map(|origin| match origin {
                     GridRow::Data(data) => Some(*data),
-                    GridRow::Insert(_) => None,
+                    GridRow::Insert(_) | GridRow::ComplexChild { .. } => None,
                 })
             } else {
                 partition.iter().rev().find_map(|origin| match origin {
                     GridRow::Data(data) => Some(*data),
-                    GridRow::Insert(_) => None,
+                    GridRow::Insert(_) | GridRow::ComplexChild { .. } => None,
                 })
             };
             let mut new_rows = Vec::with_capacity(partition.len());
@@ -467,6 +488,7 @@ impl GridView {
                         .map_or((None, false), |insert| (insert.after, insert.before)),
                     _ => (None, false),
                 };
+                // A complex child row is display-only; it never seeds a new pending row.
                 new_rows.push((values, after, row_before));
             }
             for (values, after, row_before) in new_rows {
@@ -510,6 +532,7 @@ impl GridView {
                     })
                     .unwrap_or_default()
             }
+            GridRow::ComplexChild { .. } => BTreeMap::new(),
         }
     }
 
@@ -611,6 +634,7 @@ impl GridView {
         self.state.undo.clear();
         self.state.redo.clear();
         self.fill_drag = None;
+        self.clear_complex_expansion();
 
         let connection = self.state.connection.clone();
         let database = self.state.database.clone();
@@ -912,6 +936,7 @@ impl GridView {
         self.inserts.clear();
         self.state.undo.clear();
         self.state.redo.clear();
+        self.clear_complex_expansion();
         self.cell_editor = None;
         self.cell_editor_blur_subscription = None;
         self.date_picker = None;
@@ -977,6 +1002,7 @@ impl GridView {
                                     column.auto_increment = found.auto_increment;
                                     column.generated = found.generated;
                                     column.data_type = found.data_type.clone();
+                                    column.complex = found.complex.clone();
                                 }
                             }
                         }
@@ -1831,6 +1857,7 @@ pub(super) fn identity_display_row(
     match identity {
         GridRow::Data(data) => rows.binary_search(&data).ok(),
         GridRow::Insert(index) => (index < inserts.len()).then(|| rows.len() + index),
+        GridRow::ComplexChild { .. } => None,
     }
 }
 
@@ -1950,6 +1977,7 @@ mod tests {
             auto_increment,
             generated,
             comment: String::new(),
+            complex: None,
         }
     }
 

@@ -784,6 +784,24 @@ impl AppView {
         body
     }
 
+    /// Whether the table's driver can reorder columns (DBeaver's MySQL column reorderer):
+    /// MySQL/MariaDB diff a changed column order with `MODIFY ... AFTER`.
+    pub(super) fn grid_supports_column_reorder(
+        &self,
+        grid_id: u64,
+        cx: &Context<'_, Self>,
+    ) -> bool {
+        self.grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+            .is_some_and(|grid| {
+                matches!(
+                    grid.read(cx).state.connection.driver_id().as_str(),
+                    "mysql" | "mariadb"
+                )
+            })
+    }
+
     /// Whether the table's driver can save a changed `PARTITION BY …` clause: only MySQL/
     /// MariaDB diff the partitioning; the other engines expose it read-only.
     pub(super) fn grid_supports_partition_edit(
@@ -2472,6 +2490,10 @@ impl AppView {
         page: GridPropsPage,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.grid_props_pages.get(&grid_id).copied() != Some(page) {
+            // Each page's list control has its own search field (DBeaver's folder page control).
+            self.close_props_search(cx);
+        }
         self.grid_props_pages.insert(grid_id, page);
         self.ensure_grid_table_properties(grid_id, cx);
         if page == GridPropsPage::Ddl {
