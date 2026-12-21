@@ -118,6 +118,7 @@ impl GridView {
         let (value, column) = self.cell_value_and_column(row, col);
         let view = auto_view_for(&value);
         self.close_calc_panel();
+        self.close_grouping_panel();
         if self.record_view.is_none() {
             self.state.selection = Some(CellSelection::new(row, col));
         }

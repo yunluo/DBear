@@ -1491,6 +1491,22 @@ fn display_table_reference(dialect: DriverDialect, database: &str, table: &str) 
     }
 }
 
+/// The un-paged `SELECT *` a table grid reads, with the current filter inlined in `dialect`'s
+/// own SQL. The grouping panel wraps or rewrites this statement to run its `GROUP BY` query over
+/// the same rows the grid shows.
+pub(crate) fn table_base_sql(
+    dialect: DriverDialect,
+    database: &str,
+    table: &str,
+    filters: &[FilterNode],
+    columns: &[ColumnInfo],
+) -> String {
+    let relation = display_table_reference(dialect, database, table);
+    let mut sql = format!("SELECT * FROM {relation}");
+    sql.push_str(&filter_display_clause(filters, dialect, columns));
+    sql
+}
+
 /// The `SELECT` a table page runs, written in `dialect`'s own SQL so the grid's status line is
 /// truthful for every engine: identifiers quoted the engine's way, and paging in the engine's
 /// syntax (MySQL's `LIMIT o,n`, PostgreSQL/SQLite's `LIMIT n OFFSET o`, SQL Server/Oracle's
@@ -1511,10 +1527,7 @@ pub(crate) fn page_display_sql(
     offset: u64,
     page_size: u64,
 ) -> String {
-    let relation = display_table_reference(dialect, database, table);
-
-    let mut sql = format!("SELECT * FROM {relation}");
-    sql.push_str(&filter_display_clause(filters, dialect, columns));
+    let mut sql = table_base_sql(dialect, database, table, filters, columns);
 
     let mut order = sorts
         .iter()

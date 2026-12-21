@@ -462,6 +462,7 @@ impl GridView {
             if self.value_editor.is_some() {
                 self.save_value_editor(window, cx);
             }
+            self.grouping.open = false;
             self.calc.open = true;
         }
         cx.notify();

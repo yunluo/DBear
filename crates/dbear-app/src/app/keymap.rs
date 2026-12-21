@@ -23,18 +23,19 @@ use super::{
     DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow, DesignerMoveDown,
     DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines, ExplainQuery, GRID_CONTEXT,
     GridCalcPanel, GridColumnMenu, GridDuplicateRow, GridEditValue, GridFilterByValue, GridFind,
-    GridFirstCell, GridInsertRow, GridLastCell, GridNextCell, GridPageDown, GridPageUp,
-    GridPrevCell, GridRecordView, GridRefresh, GridRowEnd, GridRowStart, GridSelectPageDown,
-    GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
-    ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown,
-    ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenTransferConfig,
-    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
-    QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
-    RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign, SaveProps, SaveQuery,
-    SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllTransfers,
-    SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment, TreeCollapse, TreeDown,
-    TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename,
-    TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
+    GridFirstCell, GridGroupingPanel, GridInsertRow, GridLastCell, GridNextCell, GridPageDown,
+    GridPageUp, GridPrevCell, GridRecordView, GridRefresh, GridRowEnd, GridRowStart,
+    GridSelectPageDown, GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab,
+    OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
+    ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp,
+    OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
+    QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage,
+    RenameBackupFile, RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign,
+    SaveProps, SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
+    SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment,
+    TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown,
+    TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch,
+    WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -352,6 +353,12 @@ pub(super) const COMMANDS: &[Command] = &[
         "keymap.grid.calc_panel",
         &["ctrl-alt-f6"],
         GridCalcPanel
+    ),
+    grid_command!(
+        "grid.grouping_panel",
+        "keymap.grid.grouping_panel",
+        &["ctrl-alt-f5"],
+        GridGroupingPanel
     ),
     grid_command!(
         "grid.record_view",

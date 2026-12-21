@@ -417,6 +417,8 @@ gpui::actions!(
         GridFind,
         GridCalcPanel,
         GridRecordView,
+        /// Ctrl+Alt+F5: toggle DBeaver's grouping (GROUP BY) panel.
+        GridGroupingPanel,
         /// F11: the selected column's funnel menu (DBeaver's filter menu).
         GridColumnMenu,
         /// Ctrl+F11: the selected column's 值清单 popup (DBeaver's Filter by value).
@@ -2256,6 +2258,8 @@ struct GridView {
     value_editor: Option<grid_value::ValueEditor>,
     /// The Calc (计算) panel state for this grid (see `grid_calc.rs`).
     calc: grid_calc::CalcPanel,
+    /// DBeaver's grouping (GROUP BY) panel state for this grid (see `grid_grouping.rs`).
+    grouping: grid_grouping::GroupingPanel,
     /// DBeaver's Grid/Record view for this grid, when active (see `grid_record.rs`).
     record_view: Option<grid_record::RecordView>,
     /// The table's foreign keys, loaded in the background for 引用导航 (see `grid_references.rs`).
@@ -2722,6 +2726,8 @@ enum DialogKind {
     VirtualForeignKey,
     /// The 虚拟列 modal.
     VirtualColumns,
+    /// The grouping configuration modal (DBeaver's `GroupingConfigDialog`).
+    GroupingConfig,
     /// The column menu's 过滤值 prompt.
     GridFilterValue,
     /// The column menu's 排序/过滤设置 editor.
@@ -3151,6 +3157,9 @@ pub struct AppView {
     virtual_key_dialog: Option<VirtualKeysDialog>,
     virtual_fk_dialog: Option<VirtualForeignKeyDialog>,
     virtual_column_dialog: Option<grid_virtual::VirtualColumnsDialog>,
+    /// The grouping configuration modal, open while editing one grid's grouping columns and
+    /// functions.
+    grouping_dialog: Option<grid_grouping::GroupingConfigDialog>,
     /// The column menu's 过滤值 prompt / 排序/过滤设置 editor, open while editing one grid.
     grid_filter_value_dialog: Option<GridFilterValueDialog>,
     grid_filter_settings_dialog: Option<GridFilterSettingsDialog>,
@@ -3906,6 +3915,7 @@ mod grid_fields;
 mod grid_fill;
 mod grid_filter_completion;
 mod grid_find;
+mod grid_grouping;
 mod grid_input;
 mod grid_key;
 mod grid_menu;
@@ -4443,6 +4453,7 @@ impl AppView {
             virtual_key_dialog: None,
             virtual_fk_dialog: None,
             virtual_column_dialog: None,
+            grouping_dialog: None,
             grid_filter_value_dialog: None,
             grid_filter_settings_dialog: None,
             next_optimize_token: 0,
@@ -6376,6 +6387,9 @@ impl AppView {
             dialog.update_theme(theme, cx);
         }
         if let Some(dialog) = self.virtual_column_dialog.as_ref() {
+            dialog.update_theme(theme, cx);
+        }
+        if let Some(dialog) = self.grouping_dialog.as_ref() {
             dialog.update_theme(theme, cx);
         }
         for input in &self.param_bind_rows {

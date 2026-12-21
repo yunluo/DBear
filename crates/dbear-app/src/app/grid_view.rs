@@ -224,6 +224,7 @@ impl GridView {
             fill_drag: None,
             value_editor: None,
             calc: grid_calc::CalcPanel::default(),
+            grouping: grid_grouping::GroupingPanel::default(),
             record_view: None,
             foreign_keys: None,
             virtual_structure: GridVirtualStructure::default(),
@@ -326,6 +327,7 @@ impl GridView {
                 let replace_input = self.find_replace_input.clone();
                 replace_input.update(cx, |input, cx| input.set_theme(theme, cx));
                 self.sync_calc_theme(theme, cx);
+                self.sync_grouping_theme(theme, cx);
             }
             let virtual_structure = app.read(cx).virtual_structure_for_state(&self.state);
             if virtual_structure != self.virtual_structure {
@@ -2542,6 +2544,9 @@ impl Render for GridView {
                 .on_action(cx.listener(|this, _: &GridRecordView, window, cx| {
                     this.toggle_record_view(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridGroupingPanel, window, cx| {
+                    this.toggle_grouping_panel(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &GridColumnMenu, window, cx| {
                     this.open_column_menu_for_selection(window, cx)
                 }))
@@ -2706,6 +2711,9 @@ impl Render for GridView {
             root = root.child(panel);
         }
         if let Some(panel) = self.render_calc_panel(cx) {
+            root = root.child(panel);
+        }
+        if let Some(panel) = self.render_grouping_panel(cx) {
             root = root.child(panel);
         }
 

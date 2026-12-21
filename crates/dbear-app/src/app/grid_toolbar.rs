@@ -840,6 +840,23 @@ impl GridView {
             Some(&GridRecordView),
             cx.listener(|this, _event, window, cx| this.toggle_record_view(window, cx)),
         ));
+        // DBeaver's Grouping (GROUP BY) panel toggle: sits beside Calc / Record view and lights
+        // up while the panel under the rows is open.
+        bar = bar.child(self.grid_icon_button(
+            "grid-grouping",
+            "icons/grouping.svg",
+            if self.grouping.open {
+                theme.primary
+            } else {
+                muted
+            },
+            !self.state.all_columns.is_empty()
+                && !self.state.documents
+                && self.state.key_status.is_none(),
+            t!("grid.grouping.toggle_hint").to_string(),
+            Some(&GridGroupingPanel),
+            cx.listener(|this, _event, window, cx| this.toggle_grouping_panel(window, cx)),
+        ));
         // A fetch on a grid without a toolbar (SQL results) spins here, next to its status.
         if (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar {
             bar = bar.child(self.render_loading_spinner());

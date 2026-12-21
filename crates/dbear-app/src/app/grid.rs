@@ -627,6 +627,16 @@ impl GridView {
                         grid.state
                             .install_page(page.columns, page.rows, widths, page.row_keys);
                         grid.open_requested_new_row(cx);
+                        let grouping_rebuilt = grid.sync_grouping_with_base(cx);
+                        // An explicit refresh or a post-write reload (no scroll reset) can change
+                        // the rows under an unchanged filter, so the open grouping panel re-runs.
+                        if !grouping_rebuilt
+                            && !reset_scroll
+                            && grid.grouping.open
+                            && !grid.grouping.attributes.is_empty()
+                        {
+                            grid.grouping_rebuild(cx);
+                        }
                         if row_count > 0 {
                             grid.loaded_page = Some(page_index);
                         }
@@ -889,6 +899,13 @@ impl GridView {
                             Vec::new(),
                         );
                         grid.open_requested_new_row(cx);
+                        let grouping_rebuilt = grid.sync_grouping_with_base(cx);
+                        if !grouping_rebuilt
+                            && grid.grouping.open
+                            && !grid.grouping.attributes.is_empty()
+                        {
+                            grid.grouping_rebuild(cx);
+                        }
                         grid.state.total_rows = Some(total);
                         grid.state.page_index = 0;
                         grid.state.page_size = total.max(1);

@@ -1975,6 +1975,9 @@ impl GridView {
                 .on_action(cx.listener(|this, _: &GridRecordView, window, cx| {
                     this.toggle_record_view(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridGroupingPanel, window, cx| {
+                    this.toggle_grouping_panel(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &GridPageUp, _window, cx| {
                     this.grid_jump(GridJump::PageUp, false, cx)
                 }))

@@ -32,6 +32,15 @@ Russian ones.
   calculating column widths by values, and the maximum default column width percentage.
 - Data grid: cells whose text is wider than the column (or multi-line) show the full value in a
   hover tooltip; headers of filtered columns turn bold.
+- Data grid: grouping (GROUP BY) panel (Ctrl+Alt+F5 or the footer button) — runs a generated
+  grouping query over the table page's filtered `SELECT *` or a query result's statement. Its
+  "Grouping configuration" dialog edits grouping columns and aggregate functions (COUNT / SUM /
+  AVG / MAX / MIN presets or custom expressions, with add / remove / clear / move up / move
+  down), and the panel toolbar offers default sorting (Unsorted / Ascending / Descending, applied
+  when the only function is `COUNT(*)`), "Show duplicates only (COUNT > 1)" (`HAVING COUNT(*) >
+  1`), Edit / Remove / Clear grouping columns, and "Percent from total rows" (adds a `COUNT(*)`
+  column formatted as a percentage of the base row count). The panel re-runs when the grid is
+  refreshed, its filter changes, or a save reloads the rows.
 
 ### Changed
 

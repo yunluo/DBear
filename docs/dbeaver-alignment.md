@@ -91,7 +91,8 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 表格/记录视图切换(Grid/Record) | 记录视图:选中行转置为列(左列字段名、右列各记录值,表头 `行 #N`),支持编辑/选择/复制/粘贴/设为 NULL/删除/Calc 统计,底栏按钮 + 右键菜单 + Ctrl+Alt+F7 (`7c66178`) | ✅ | 对齐 DBeaver 26.0.2 Toggle Grid/Record view;DBeaver 用 Tab,DBear 的 Tab 是下一单元格,改用 Ctrl+Alt+F7 |
 | 列头注释/类型显示 | 列头内联字段类型图标(123/A-Z 等,DBeaver 风格默认显示,不增加表头高度)+ `grid_show_comments` 开关(表头字段名下方显示备注);类型全名第二行移除(类型图标已承担,`grid_show_types` 设置随之删除);悬浮列头 tooltip 恒显示 字段名+类型+注释,记录视图表单字段名 tooltip 同样带类型与注释 | ✅ | 对齐 DBeaver 列头 tooltip(Description);展示备注默认关 |
 | 值查看器(大文本/JSON) | 值查看器(F2 面板):表示页签 文本(可编辑)/ JSON(高亮 + 格式化开关,自动识别)/ 十六进制(8KB 转储,二进制自动识别);记录表单含日期选择、JSON 文档视图 | ✅ | 表示页签 `b80f161`(对齐 DBeaver 的 Text/JSON/Hex 表示);单元格内编辑齐全 |
-| 计算列统计(分布) | Calc 面板:选中区域本地聚合 9 种函数(计数/去重计数/空值计数/求和/平均值/最小值/最大值/中位数/众数),函数添加/移除/重置,按列分组,数字/字符串比较切换,底栏 Σ 按钮 + Ctrl+Alt+F6 (`ad0ae14`) | ✅ | 对齐 DBeaver Calc 面板;DBeaver 另有独立的 Grouping(GROUP BY) 面板待做 |
+| 计算列统计(分布) | Calc 面板:选中区域本地聚合 9 种函数(计数/去重计数/空值计数/求和/平均值/最小值/最大值/中位数/众数),函数添加/移除/重置,按列分组,数字/字符串比较切换,底栏 Σ 按钮 + Ctrl+Alt+F6 (`ad0ae14`) | ✅ | 对齐 DBeaver Calc 面板;分组面板见下行 |
+| 分组(GROUP BY)面板 | 底栏分组按钮 / Ctrl+Alt+F5 打开数据网格下方的分组面板:按 DBeaver `SQLGroupingQueryGenerator` 生成并执行分组查询(表格页走过滤后的 `SELECT * FROM …` 原地改写,查询结果走 `FROM (<SQL>) src` 子查询包裹;函数别名按 `makeGroupFunctionAlias` 小写化、括号转下划线、重名/保留字加 `_N` 后缀;标识符按方言与 DBeaver 保留字表按需加引号);分组列与分组函数(默认 `COUNT(*)`,可加 `COUNT/SUM/AVG/MAX/MIN` 预设或自定义表达式)在「分组配置」对话框编辑(添加下拉/移除/清空/上移/下移);面板工具栏含默认排序(不排序/升序/降序,仅单 `COUNT(*)` 函数生效并 `ORDER BY <alias>`)、仅显示重复项(`HAVING COUNT(*) > 1`)、编辑分组列、移除选中分组列(点击结果表头选中,至少保留一个分组列与一个函数)、清除分组、占总行数百分比(追加 `COUNT(*)` 列并查询基础行数,按 Java `0.##%` 格式显示);刷新/过滤变化/保存重载时面板自动重跑,表格页翻页不重跑 | ✅ | 对齐 DBeaver 26.0.2 `GroupingPanel`/`GroupingResultsContainer`/`GroupingConfigDialog`/`SQLGroupingQueryGenerator`/`PercentOfTotalGroupingAttributeTransformer`;拖拽结果列头到面板创建分组、分组结果内的次级过滤/排序未做(配置对话框是分组编辑主路径) |
 | 数据着色(行/列规则) | 自定义颜色:每表持久化规则(列、操作符 =/<>/>/>=/</<=/LIKE/NOT LIKE/ILIKE/REGEX 或数值区间渐变,整行/仅当前列,前景/背景色 #RRGGBB + 快捷色板),网格与记录视图实时着色,右键单元格/列头入口 (`a9881b1`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Color Settings;规则存 settings.json(`grid_color_rules`,设置版本 22),查询结果按连接+SQL 记忆 |
 | 引用表导航(References) | 引用导航:右键单元格/列头「引用导航」子菜单列当前表外键(跳转到被引用表并按关联列过滤,支持复合外键/SQLite 隐式主键/多选行 OR 过滤)与「引用本表的表…」弹窗(后台扫描引用当前表的表,点击跳转并按关联列过滤);外键单元格显示 ↗ 跳转按钮(DBeaver value hint);目标表复用/新开数据页签自动切到数据子页并应用过滤,脏数据走未保存确认;可编辑查询结果网格同样加载外键 (`91dc3c4`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Navigate Foreign Key/References;DBeaver 反向引用在菜单内嵌,DBear 用列表弹窗 |
 | 虚拟键(虚拟唯一键/虚拟外键) | 虚拟结构:右键网格/列头「虚拟结构」子菜单与表属性「虚拟」页可编辑;虚拟唯一键(名称+列勾选)为无主键表提供行标识,保存 UPDATE/DELETE 与生成 SQL 改用第一个可用虚拟键作 WHERE 条件;虚拟外键(名称/目标表/源列/目标列,逗号分隔按序对应)并入引用导航(网格 ↗ 图标、引用导航子菜单、引用本表反向扫描);存 settings.json `grid_virtual_structures`(设置版本 27,按连接/库/表) (`c1e887d`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Virtual Structure 的 Virtual Unique Keys / Virtual Foreign Keys;列映射按顺序对应 |
@@ -228,7 +229,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-1. SQL 模板、Grouping(GROUP BY) 面板
+1. SQL 模板
 2. ER 图(工作量最大,放最后)
 
 ## 16. 明确不做(DBeaver 有,定位外)
