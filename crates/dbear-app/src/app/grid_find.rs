@@ -1650,10 +1650,12 @@ mod tests {
             PendingInsert {
                 values: BTreeMap::new(),
                 after: Some(1),
+                before: false,
             },
             PendingInsert {
                 values: BTreeMap::new(),
                 after: None,
+                before: false,
             },
         ];
         // Unfiltered display: Data0, Data1, Insert0, Data2, Data3, Insert1.

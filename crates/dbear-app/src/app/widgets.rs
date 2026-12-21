@@ -1771,6 +1771,7 @@ impl AppView {
                     // DBeaver's result-set context menu: Copy, Copy as, Paste, Generate SQL,
                     // Filters, Order, Navigate, Edit, View, Layout, Virtual structure, Export,
                     // Refresh.
+                    let os = cx.platform_info().os;
                     let copy_label = t!("grid.copy").to_string();
                     items = items.child(if has_selection {
                         self.context_item_shortcut(
@@ -1781,6 +1782,19 @@ impl AppView {
                         )
                     } else {
                         self.context_item_disabled("grid-ctx-copy", copy_label)
+                    });
+                    let copy_special_label = t!("grid.copy_special.menu").to_string();
+                    items = items.child(if has_selection {
+                        self.context_item_shortcut(
+                            "grid-ctx-copy-special",
+                            copy_special_label.clone(),
+                            self.command_shortcut_label("grid.copy_special", os),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                grid.open_copy_special_dialog(cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-copy-special", copy_special_label)
                     });
 
                     let mut copy_as = MenuItemList::new();
@@ -1843,6 +1857,19 @@ impl AppView {
                         )
                     } else {
                         self.context_item_disabled("grid-ctx-paste", paste_label)
+                    });
+                    let paste_special_label = t!("grid.paste_special.menu").to_string();
+                    items = items.child(if editable {
+                        self.context_item_shortcut(
+                            "grid-ctx-paste-special",
+                            paste_special_label.clone(),
+                            self.command_shortcut_label("grid.paste_special", os),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                grid.open_paste_special_dialog(cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-paste-special", paste_special_label)
                     });
 
                     if !key_value && !documents && has_selection {
@@ -2001,12 +2028,52 @@ impl AppView {
                                 t!("grid.set_null").to_string(),
                             )
                         });
+                        let default_kind = column.and_then(|column| {
+                            let grid = grid.read(cx);
+                            let column = grid.state.columns.get(column)?;
+                            super::grid_edit_ops::cell_default(
+                                &column.data_type,
+                                grid.state.dialect,
+                            )
+                            .map(|(kind, _)| kind)
+                        });
+                        let default_label = match default_kind {
+                            Some(kind) => format!("{} ({})", t!("grid.set_default"), kind.label()),
+                            None => t!("grid.set_default").to_string(),
+                        };
+                        edit_menu = edit_menu.child(
+                            if editable && has_selection && default_kind.is_some() {
+                                self.context_item_shortcut(
+                                    "grid-ctx-default",
+                                    default_label.clone(),
+                                    self.command_shortcut_label("grid.set_default", os),
+                                    Self::grid_menu_action(&grid, |grid, cx| {
+                                        grid.set_selection_default(cx)
+                                    }),
+                                )
+                            } else {
+                                self.context_item_disabled("grid-ctx-default", default_label)
+                            },
+                        );
+                        let reset_label = t!("grid.reset_cell").to_string();
+                        edit_menu = edit_menu.child(if editable && has_selection {
+                            self.context_item(
+                                "grid-ctx-reset-cell",
+                                reset_label.clone(),
+                                Self::grid_menu_action(&grid, |grid, cx| {
+                                    grid.reset_selection_changes(cx)
+                                }),
+                            )
+                        } else {
+                            self.context_item_disabled("grid-ctx-reset-cell", reset_label)
+                        });
                     }
                     edit_menu = edit_menu.child(PopupMenuItem::separator());
                     edit_menu = edit_menu.child(if can_add && !key_value {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "grid-ctx-add-row",
                             t!("grid.add_row").to_string(),
+                            self.command_shortcut_label("grid.insert_row", os),
                             Self::grid_window_menu_action(&grid, |grid, window, cx| {
                                 grid.add_insert_row(window, cx)
                             }),
@@ -2019,9 +2086,10 @@ impl AppView {
                     });
                     if !key_value {
                         edit_menu = edit_menu.child(if deletable {
-                            self.context_item(
+                            self.context_item_shortcut(
                                 "grid-ctx-duplicate",
                                 t!("grid.duplicate_row").to_string(),
+                                self.command_shortcut_label("grid.duplicate_row", os),
                                 Self::grid_window_menu_action(&grid, |grid, window, cx| {
                                     grid.duplicate_row(window, cx)
                                 }),
@@ -2034,9 +2102,10 @@ impl AppView {
                         });
                     }
                     edit_menu = edit_menu.child(if deletable {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "grid-ctx-delete",
                             delete_label.clone(),
+                            self.command_shortcut_label("grid.delete_row", os),
                             Self::grid_menu_action(&grid, |grid, cx| {
                                 // Staging only marks the rows red; the DELETE runs on 保存.
                                 grid.stage_delete_rows(cx)
@@ -2044,6 +2113,33 @@ impl AppView {
                         )
                     } else {
                         self.context_item_disabled("grid-ctx-delete", delete_label)
+                    });
+                    edit_menu = edit_menu.child(PopupMenuItem::separator());
+                    let copy_above_label = t!("grid.copy_from_above").to_string();
+                    edit_menu = edit_menu.child(if editable && has_selection && !key_value {
+                        self.context_item_shortcut(
+                            "grid-ctx-copy-above",
+                            copy_above_label.clone(),
+                            self.command_shortcut_label("grid.copy_from_above", os),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                grid.copy_row_values(true, cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-copy-above", copy_above_label)
+                    });
+                    let copy_below_label = t!("grid.copy_from_below").to_string();
+                    edit_menu = edit_menu.child(if editable && has_selection && !key_value {
+                        self.context_item_shortcut(
+                            "grid-ctx-copy-below",
+                            copy_below_label.clone(),
+                            self.command_shortcut_label("grid.copy_from_below", os),
+                            Self::grid_menu_action(&grid, |grid, cx| {
+                                grid.copy_row_values(false, cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-copy-below", copy_below_label)
                     });
                     items = items.child(self.grid_submenu_item(
                         t!("grid.context.edit").to_string(),

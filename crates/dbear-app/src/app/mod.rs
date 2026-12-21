@@ -412,7 +412,19 @@ gpui::actions!(
     [
         GridRefresh,
         GridInsertRow,
+        GridInsertRowBefore,
         GridDuplicateRow,
+        GridDuplicateRowBefore,
+        GridDeleteRow,
+        GridCopyFromAbove,
+        GridCopyFromBelow,
+        GridCut,
+        GridRejectChanges,
+        GridSetDefault,
+        GridResetCell,
+        GridCopySpecial,
+        GridCopySpecialLast,
+        GridPasteSpecial,
         GridEditValue,
         GridFind,
         GridCalcPanel,
@@ -2207,8 +2219,11 @@ struct PendingInsert {
     /// column to its default.
     values: BTreeMap<usize, Option<String>>,
     /// The data row this row was cloned under (`复制行`); `None` appends after the whole page,
-    /// which is where the "+" button's blank row goes.
+    /// which is where the "+" button's blank row goes. With `before` it anchors immediately
+    /// before that data row instead (DBeaver's "insert before" placement).
     after: Option<usize>,
+    /// Anchor the row before the data row in `after` rather than after it.
+    before: bool,
 }
 
 impl PendingInsert {
@@ -2217,6 +2232,7 @@ impl PendingInsert {
         Self {
             values: BTreeMap::new(),
             after: None,
+            before: false,
         }
     }
 }
@@ -2739,6 +2755,10 @@ enum DialogKind {
     VirtualColumns,
     /// The grouping configuration modal (DBeaver's `GroupingConfigDialog`).
     GroupingConfig,
+    /// DBeaver's Advanced Copy dialog.
+    CopySpecial,
+    /// DBeaver's Advanced Paste Options dialog.
+    PasteSpecial,
     /// The column menu's 过滤值 prompt.
     GridFilterValue,
     /// The column menu's 排序/过滤设置 editor.
@@ -3171,6 +3191,9 @@ pub struct AppView {
     /// The grouping configuration modal, open while editing one grid's grouping columns and
     /// functions.
     grouping_dialog: Option<grid_grouping::GroupingConfigDialog>,
+    /// DBeaver's Advanced Copy / Advanced Paste Options modals.
+    copy_special_dialog: Option<grid_clipboard::CopySpecialDialog>,
+    paste_special_dialog: Option<grid_clipboard::PasteSpecialDialog>,
     /// The column menu's 过滤值 prompt / 排序/过滤设置 editor, open while editing one grid.
     grid_filter_value_dialog: Option<GridFilterValueDialog>,
     grid_filter_settings_dialog: Option<GridFilterSettingsDialog>,
@@ -3404,6 +3427,10 @@ pub struct AppView {
     /// typing (DBeaver's interactive filter setting); toggled from the find overlay's
     /// right-click menu on the Find All button.
     grid_find_all_interactive: bool,
+    /// The last settings used by the grid's Advanced Copy dialog (settings.json).
+    grid_copy_settings: dbear_config::GridCopySettings,
+    /// The last settings used by the grid's Advanced Paste dialog (settings.json).
+    grid_paste_settings: dbear_config::GridPasteSettings,
     /// The manual-commit default (DBeaver's 手动提交) per connection index: the transaction-mode
     /// toggle on the main toolbar flips it, and a new query tab on that connection opens in it.
     tx_manual_default: std::collections::HashMap<usize, bool>,
@@ -3921,10 +3948,12 @@ mod form;
 mod grid;
 mod grid_calc;
 mod grid_cell;
+mod grid_clipboard;
 pub(crate) mod grid_colors;
 mod grid_column_menu;
 mod grid_commit;
 mod grid_document;
+mod grid_edit_ops;
 mod grid_expr;
 mod grid_fields;
 mod grid_fill;
@@ -4469,6 +4498,8 @@ impl AppView {
             virtual_fk_dialog: None,
             virtual_column_dialog: None,
             grouping_dialog: None,
+            copy_special_dialog: None,
+            paste_special_dialog: None,
             grid_filter_value_dialog: None,
             grid_filter_settings_dialog: None,
             next_optimize_token: 0,
@@ -4594,6 +4625,8 @@ impl AppView {
             grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
             grid_max_column_def_width: settings.grid_max_column_def_width,
             grid_find_all_interactive: settings.grid_find_all_interactive,
+            grid_copy_settings: settings.grid_copy_settings.clone(),
+            grid_paste_settings: settings.grid_paste_settings.clone(),
             tx_manual_default: std::collections::HashMap::new(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
@@ -5598,6 +5631,8 @@ impl AppView {
             grid_calc_column_width_by_values: self.grid_calc_column_width_by_values,
             grid_max_column_def_width: self.grid_max_column_def_width,
             grid_find_all_interactive: self.grid_find_all_interactive,
+            grid_copy_settings: self.grid_copy_settings.clone(),
+            grid_paste_settings: self.grid_paste_settings.clone(),
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
             preserve_object_search: self.preserve_object_search,
@@ -6413,6 +6448,12 @@ impl AppView {
             dialog.update_theme(theme, cx);
         }
         if let Some(dialog) = self.grouping_dialog.as_ref() {
+            dialog.update_theme(theme, cx);
+        }
+        if let Some(dialog) = self.copy_special_dialog.as_ref() {
+            dialog.update_theme(theme, cx);
+        }
+        if let Some(dialog) = self.paste_special_dialog.as_ref() {
             dialog.update_theme(theme, cx);
         }
         for input in &self.param_bind_rows {

@@ -3,39 +3,60 @@ use super::*;
 use chrono::Duration as ChronoDuration;
 
 /// Excel's 自动填充: the fill handle at the bottom-right corner of the selection, dragged
-/// vertically. The source block is read when the pointer is released, so a drag never copies a
-/// whole page's worth of values up front, and nothing is written to the database before the usual
-/// Save / 提交 path.
+/// vertically or horizontally. The source block is read when the pointer is released, so a drag
+/// never copies a whole page's worth of values up front, and nothing is written to the database
+/// before the usual Save / 提交 path.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FillDrag {
-    /// The active selection's bounding rectangle at the start of the drag (display rows).
+    /// The active selection's bounding rectangle at the start of the drag (display rows/cols).
     start_row: usize,
     end_row: usize,
     start_col: usize,
     end_col: usize,
-    /// The row the pointer currently targets; clamped to the displayed rows.
+    /// The row/column the pointer currently targets, clamped to the loaded rows/columns.
     target_row: usize,
+    target_col: usize,
 }
 
 impl FillDrag {
     /// The rows a release would fill, beyond the source block: `(first, last)` in display order,
-    /// or `None` while the pointer is still inside the selection.
+    /// or `None` while the pointer is still inside the selection vertically.
     fn preview_rows(&self) -> Option<(usize, usize)> {
-        if self.target_row > self.end_row {
-            Some((self.end_row + 1, self.target_row))
-        } else if self.target_row < self.start_row {
-            Some((self.target_row, self.start_row.saturating_sub(1)))
+        self.extend_range(self.start_row, self.end_row, self.target_row)
+    }
+
+    /// The columns a release would fill horizontally, beyond the source block.
+    fn preview_cols(&self) -> Option<(usize, usize)> {
+        self.extend_range(self.start_col, self.end_col, self.target_col)
+    }
+
+    fn extend_range(&self, start: usize, end: usize, target: usize) -> Option<(usize, usize)> {
+        if target > end {
+            Some((end + 1, target))
+        } else if target < start {
+            Some((target, start.saturating_sub(1)))
         } else {
             None
         }
     }
 
-    /// Whether a cell is part of the extended range the drag is about to fill.
+    /// Whether a cell is part of the extended range the drag is about to fill (the union of the
+    /// extended rows across the source columns, the extended columns across the source rows and
+    /// the corner rectangle).
     pub(super) fn previews(&self, row: usize, col: usize) -> bool {
-        (self.start_col..=self.end_col).contains(&col)
-            && self
-                .preview_rows()
-                .is_some_and(|(first, last)| (first..=last).contains(&row))
+        let in_source_rows = (self.start_row..=self.end_row).contains(&row);
+        let in_source_cols = (self.start_col..=self.end_col).contains(&col);
+        if in_source_rows && in_source_cols {
+            return false;
+        }
+        let row_extended = self
+            .preview_rows()
+            .is_some_and(|(first, last)| (first..=last).contains(&row));
+        let col_extended = self
+            .preview_cols()
+            .is_some_and(|(first, last)| (first..=last).contains(&col));
+        (row_extended && (in_source_cols || col_extended))
+            || (col_extended && (in_source_rows || row_extended))
     }
 }
 
@@ -263,6 +284,7 @@ impl GridView {
             start_col,
             end_col,
             target_row: end_row,
+            target_col: end_col,
         });
         self.cell_press = None;
         self.cell_dragged = false;
@@ -291,18 +313,66 @@ impl GridView {
     /// Move the fill target with the pointer. Called from the window-level listener registered
     /// while a drag is active, so it also works when the pointer leaves the rows.
     pub(super) fn fill_drag_move(&mut self, position: Point<Pixels>, cx: &mut Context<'_, Self>) {
-        let Some(target) = self.fill_target_row(position) else {
+        let Some(target_row) = self.fill_target_row(position) else {
+            return;
+        };
+        let Some(target_col) = self.fill_target_col(position) else {
             return;
         };
         if let Some(drag) = self.fill_drag.as_mut()
-            && drag.target_row != target
+            && (drag.target_row != target_row || drag.target_col != target_col)
         {
-            drag.target_row = target;
+            drag.target_row = target_row;
+            drag.target_col = target_col;
             // Keep the target row on screen while the pointer is at the viewport edge.
             self.list_scroll
-                .scroll_to_item(target, ScrollStrategy::Nearest);
+                .scroll_to_item(target_row, ScrollStrategy::Nearest);
             cx.notify();
         }
+    }
+
+    /// The display column under a window-space pointer position, clamped to the loaded columns
+    /// (like [`Self::fill_target_row`], it also accepts a pointer beyond the grid edge).
+    fn fill_target_col(&self, position: Point<Pixels>) -> Option<usize> {
+        let columns = self.state.visible_columns;
+        if columns == 0 {
+            return None;
+        }
+        let handle = self.list_scroll.0.borrow().base_handle.clone();
+        let bounds = handle.bounds();
+        let viewport = self.hscroll.bounds();
+        let local_x = if viewport.size.width > px(0.0) {
+            f32::from(position.x) - f32::from(viewport.left())
+        } else {
+            f32::from(position.x) - f32::from(bounds.left())
+        };
+        let x = local_x - f32::from(self.gutter_width());
+        if x <= 0.0 {
+            return Some(0);
+        }
+        let frozen_split = self.frozen_split();
+        let frozen_width = f32::from(self.frozen_width());
+        let (start, local_x) = if frozen_split > 0 && x < frozen_width {
+            (0usize, x)
+        } else {
+            (frozen_split, x - frozen_width + self.grid_column_scroll())
+        };
+        let mut accumulated = 0.0;
+        for (offset, width) in self
+            .state
+            .column_widths
+            .iter()
+            .take(columns)
+            .skip(start)
+            .enumerate()
+        {
+            let width = f32::from(*width);
+            if local_x < accumulated + width {
+                return Some(start + offset);
+            }
+            accumulated += width;
+        }
+        Some(columns - 1)
     }
 
     /// The display row under a window-space pointer position, clamped to the rows actually
@@ -330,24 +400,65 @@ impl GridView {
         let Some(drag) = self.fill_drag.take() else {
             return;
         };
-        let Some((first, last)) = drag.preview_rows() else {
+        let row_ext = drag.preview_rows();
+        let col_ext = drag.preview_cols();
+        if row_ext.is_none() && col_ext.is_none() {
             cx.notify();
             return;
-        };
-        let series: Vec<FillSeries> = (drag.start_col..=drag.end_col)
-            .map(|col| {
-                let column: Vec<Option<String>> = (drag.start_row..=drag.end_row)
-                    .map(|row| self.fill_source_value(row, col))
-                    .collect();
-                FillSeries::build(&column)
-            })
-            .collect();
+        }
         let mut action = Vec::new();
-        for row in first..=last {
-            let offset = row as isize - drag.start_row as isize;
-            for (index, series) in series.iter().enumerate() {
-                let col = drag.start_col + index;
-                self.stage_fill_cell(row, col, series.value_at(offset), &mut action);
+        // Vertical extension: each source column continues its own number/date series or repeats
+        // its block downwards/upwards.
+        if let Some((first, last)) = row_ext {
+            let series: Vec<FillSeries> = (drag.start_col..=drag.end_col)
+                .map(|col| {
+                    let column: Vec<Option<String>> = (drag.start_row..=drag.end_row)
+                        .map(|row| self.fill_source_value(row, col))
+                        .collect();
+                    FillSeries::build(&column)
+                })
+                .collect();
+            for row in first..=last {
+                let offset = row as isize - drag.start_row as isize;
+                for (index, series) in series.iter().enumerate() {
+                    let col = drag.start_col + index;
+                    self.stage_fill_cell(row, col, series.value_at(offset), &mut action);
+                }
+            }
+        }
+        // Horizontal extension: each source row extends its own series across the columns.
+        if let Some((first, last)) = col_ext {
+            let series: Vec<FillSeries> = (drag.start_row..=drag.end_row)
+                .map(|row| {
+                    let values: Vec<Option<String>> = (drag.start_col..=drag.end_col)
+                        .map(|col| self.fill_source_value(row, col))
+                        .collect();
+                    FillSeries::build(&values)
+                })
+                .collect();
+            for col in first..=last {
+                let offset = col as isize - drag.start_col as isize;
+                for (index, series) in series.iter().enumerate() {
+                    let row = drag.start_row + index;
+                    self.stage_fill_cell(row, col, series.value_at(offset), &mut action);
+                }
+            }
+        }
+        // Diagonal drag: the corner rectangle repeats the source block cyclically, like Excel's
+        // copy fill in both dimensions.
+        if let (Some((row_first, row_last)), Some((col_first, col_last))) = (row_ext, col_ext) {
+            let height = (drag.end_row - drag.start_row + 1) as isize;
+            let width = (drag.end_col - drag.start_col + 1) as isize;
+            let wrap = |value: isize, modulus: isize| ((value % modulus) + modulus) % modulus;
+            for row in row_first..=row_last {
+                for col in col_first..=col_last {
+                    let source_row = drag.start_row
+                        + wrap(row as isize - drag.start_row as isize, height) as usize;
+                    let source_col = drag.start_col
+                        + wrap(col as isize - drag.start_col as isize, width) as usize;
+                    let value = self.fill_source_value(source_row, source_col);
+                    self.stage_fill_cell(row, col, value, &mut action);
+                }
             }
         }
         if !action.is_empty() {
@@ -357,12 +468,11 @@ impl GridView {
                 self.state.undo.remove(0);
             }
         }
-        let top = first.min(drag.start_row);
-        let bottom = last.max(drag.end_row);
-        self.state.selection = Some(CellSelection::single(
-            (top, drag.start_col),
-            (bottom, drag.end_col),
-        ));
+        let top = drag.start_row.min(drag.target_row);
+        let bottom = drag.end_row.max(drag.target_row);
+        let left = drag.start_col.min(drag.target_col);
+        let right = drag.end_col.max(drag.target_col);
+        self.state.selection = Some(CellSelection::single((top, left), (bottom, right)));
         self.cell_press = None;
         self.cell_dragged = false;
         self.selecting_cells = false;
@@ -492,5 +602,34 @@ mod tests {
         let series = FillSeries::build(&[None, text("x")]);
         assert_eq!(series.value_at(2), None);
         assert_eq!(series.value_at(3).as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn fill_drag_previews_vertical_horizontal_and_corner_ranges() {
+        let drag = FillDrag {
+            start_row: 1,
+            end_row: 1,
+            start_col: 1,
+            end_col: 1,
+            target_row: 3,
+            target_col: 3,
+        };
+        assert!(drag.previews(2, 1), "vertical arm");
+        assert!(drag.previews(1, 2), "horizontal arm");
+        assert!(drag.previews(2, 2), "corner rectangle");
+        assert!(!drag.previews(1, 1), "source cell");
+        assert!(!drag.previews(0, 0), "outside the extended range");
+
+        let right = FillDrag {
+            start_row: 0,
+            end_row: 0,
+            start_col: 0,
+            end_col: 0,
+            target_row: 0,
+            target_col: 4,
+        };
+        assert!(right.previews(0, 1));
+        assert!(right.previews(0, 4));
+        assert!(!right.previews(1, 1));
     }
 }

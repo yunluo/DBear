@@ -621,7 +621,7 @@ impl GridView {
                 self.record_select_cell((new_field, new_record), anchor, cx);
                 cx.stop_propagation();
             }
-            "delete" => {
+            "delete" if !keystroke.modifiers.alt => {
                 let cells = self
                     .effective_logical_selection()
                     .map(|selection| selection.cells())
@@ -1101,47 +1101,6 @@ impl GridView {
             None
         };
         self.open_grid_menu(event.position, logical, window, cx);
-        cx.notify();
-    }
-
-    /// Copy the record-view selection as displayed: one TSV line per selected field row, one
-    /// tab-separated column per selected record.
-    pub(super) fn record_copy_selection(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(view) = self.record_view.as_ref() else {
-            return;
-        };
-        let Some(selection) = view.selection.clone() else {
-            return;
-        };
-        let records = view.records.clone();
-        let (field_start, field_end) = selection.rows();
-        let (record_start, record_end) = selection.cols();
-        let mut block = Vec::new();
-        let mut lines = Vec::new();
-        for field in field_start..=field_end {
-            let mut values = Vec::new();
-            let mut text_cells = Vec::new();
-            for record in record_start..=record_end {
-                let value = if selection.contains(field, record) {
-                    records
-                        .get(record)
-                        .and_then(|&row| self.cell_edit_value(row, field))
-                } else {
-                    None
-                };
-                text_cells.push(value.clone().unwrap_or_default());
-                values.push(value);
-            }
-            block.push(values);
-            lines.push(text_cells.join("\t"));
-        }
-        let text = lines.join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        {
-            let mut clipboard = self.clipboard.borrow_mut();
-            clipboard.block = Some(block);
-            clipboard.text = Some(text);
-        }
         cx.notify();
     }
 
@@ -1986,8 +1945,68 @@ impl GridView {
                         this.add_insert_row(window, cx);
                     }
                 }))
+                .on_action(cx.listener(|this, _: &GridInsertRowBefore, window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.add_insert_row_before(window, cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &GridDuplicateRow, window, cx| {
                     this.duplicate_row(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GridDuplicateRowBefore, window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.duplicate_row_before(window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridDeleteRow, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.stage_delete_rows(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopyFromAbove, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.copy_row_values(true, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopyFromBelow, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.copy_row_values(false, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCut, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.cut_selection(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridRejectChanges, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.reject_changes(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridSetDefault, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.set_selection_default(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridResetCell, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.reset_selection_changes(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopySpecial, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.open_copy_special_dialog(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopySpecialLast, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.copy_special_with_last_settings(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridPasteSpecial, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.open_paste_special_dialog(cx);
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &GridEditValue, window, cx| {
                     this.open_value_editor(window, cx)

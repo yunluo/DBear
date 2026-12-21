@@ -22,11 +22,13 @@ use super::{
     CopyBackupFile, CopyQueryFile, DESIGNER_CONTEXT, DeleteTransferConfig, DesignerCopy,
     DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow, DesignerMoveDown,
     DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines, ExplainQuery, GRID_CONTEXT,
-    GridCalcPanel, GridColumnMenu, GridDuplicateRow, GridEditValue, GridFilterByValue, GridFind,
-    GridFirstCell, GridGroupingPanel, GridInsertRow, GridLastCell, GridNextCell, GridPageDown,
-    GridPageUp, GridPrevCell, GridRecordView, GridRefresh, GridRowEnd, GridRowStart,
-    GridSelectPageDown, GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab,
-    OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
+    GridCalcPanel, GridColumnMenu, GridCopyFromAbove, GridCopyFromBelow, GridCopySpecial,
+    GridCopySpecialLast, GridCut, GridDeleteRow, GridDuplicateRow, GridDuplicateRowBefore,
+    GridEditValue, GridFilterByValue, GridFind, GridFirstCell, GridGroupingPanel, GridInsertRow,
+    GridInsertRowBefore, GridLastCell, GridNextCell, GridPageDown, GridPageUp, GridPasteSpecial,
+    GridPrevCell, GridRecordView, GridRefresh, GridRejectChanges, GridRowEnd, GridRowStart,
+    GridSelectPageDown, GridSelectPageUp, GridSetDefault, MoveLinesDown, MoveLinesUp, NewQueryTab,
+    NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
     ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp,
     OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
     QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage,
@@ -385,14 +387,75 @@ pub(super) const COMMANDS: &[Command] = &[
     grid_command!(
         "grid.insert_row",
         "keymap.grid.insert_row",
-        &["insert"],
+        &["alt-insert"],
         GridInsertRow
+    ),
+    grid_command!(
+        "grid.insert_row_before",
+        "keymap.grid.insert_row_before",
+        &["shift-alt-insert"],
+        GridInsertRowBefore
     ),
     grid_command!(
         "grid.duplicate_row",
         "keymap.grid.duplicate_row",
-        &["secondary-d"],
+        &["secondary-alt-insert"],
         GridDuplicateRow
+    ),
+    grid_command!(
+        "grid.duplicate_row_before",
+        "keymap.grid.duplicate_row_before",
+        &["secondary-shift-alt-insert"],
+        GridDuplicateRowBefore
+    ),
+    grid_command!(
+        "grid.delete_row",
+        "keymap.grid.delete_row",
+        &["alt-delete"],
+        GridDeleteRow
+    ),
+    grid_command!(
+        "grid.copy_from_above",
+        "keymap.grid.copy_from_above",
+        &["secondary-d"],
+        GridCopyFromAbove
+    ),
+    grid_command!(
+        "grid.copy_from_below",
+        "keymap.grid.copy_from_below",
+        &["secondary-alt-d"],
+        GridCopyFromBelow
+    ),
+    grid_command!("grid.cut", "keymap.grid.cut", &["secondary-x"], GridCut),
+    grid_command!(
+        "grid.reject_changes",
+        "keymap.grid.reject_changes",
+        &["secondary-r"],
+        GridRejectChanges
+    ),
+    grid_command!(
+        "grid.set_default",
+        "keymap.grid.set_default",
+        &["secondary-backspace"],
+        GridSetDefault
+    ),
+    grid_command!(
+        "grid.copy_special",
+        "keymap.grid.copy_special",
+        &["secondary-shift-c"],
+        GridCopySpecial
+    ),
+    grid_command!(
+        "grid.copy_special_last",
+        "keymap.grid.copy_special_last",
+        &["secondary-shift-alt-c"],
+        GridCopySpecialLast
+    ),
+    grid_command!(
+        "grid.paste_special",
+        "keymap.grid.paste_special",
+        &["secondary-shift-v"],
+        GridPasteSpecial
     ),
     grid_command!(
         "grid.page_up",
@@ -971,6 +1034,36 @@ mod tests {
                 command.id
             );
         }
+    }
+
+    #[test]
+    fn spreadsheet_edit_shortcuts_match_dbeaver() {
+        let defaults = |id: &str| keys_for(command(id).expect(id), &BTreeMap::new());
+        assert_eq!(defaults("grid.copy_from_above"), keys(&["secondary-d"]));
+        assert_eq!(defaults("grid.copy_from_below"), keys(&["secondary-alt-d"]));
+        assert_eq!(
+            defaults("grid.duplicate_row"),
+            keys(&["secondary-alt-insert"])
+        );
+        assert_eq!(
+            defaults("grid.duplicate_row_before"),
+            keys(&["secondary-shift-alt-insert"])
+        );
+        assert_eq!(defaults("grid.insert_row"), keys(&["alt-insert"]));
+        assert_eq!(
+            defaults("grid.insert_row_before"),
+            keys(&["shift-alt-insert"])
+        );
+        assert_eq!(defaults("grid.delete_row"), keys(&["alt-delete"]));
+        assert_eq!(defaults("grid.cut"), keys(&["secondary-x"]));
+        assert_eq!(defaults("grid.reject_changes"), keys(&["secondary-r"]));
+        assert_eq!(defaults("grid.set_default"), keys(&["secondary-backspace"]));
+        assert_eq!(defaults("grid.copy_special"), keys(&["secondary-shift-c"]));
+        assert_eq!(
+            defaults("grid.copy_special_last"),
+            keys(&["secondary-shift-alt-c"])
+        );
+        assert_eq!(defaults("grid.paste_special"), keys(&["secondary-shift-v"]));
     }
 
     #[test]

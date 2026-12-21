@@ -907,12 +907,14 @@ impl GridView {
                 cx.stop_propagation();
             } else if self.cell_editor.is_none()
                 && self.date_picker.is_none()
+                && !keystroke.modifiers.shift
                 && keystroke.key.eq_ignore_ascii_case("c")
             {
                 self.copy_selection(cx);
                 cx.stop_propagation();
             } else if self.cell_editor.is_none()
                 && self.date_picker.is_none()
+                && !keystroke.modifiers.shift
                 && keystroke.key.eq_ignore_ascii_case("v")
             {
                 self.paste_clipboard(cx);
@@ -953,8 +955,10 @@ impl GridView {
             }
             return;
         }
-        if keystroke.key == "escape" && self.has_pending_edits() {
-            self.discard_edits(cx);
+        if keystroke.key == "escape" {
+            // DBeaver's Esc resets the selected cells' staged changes (`CMD_CELL_RESET`), leaving
+            // every other pending edit alone.
+            self.reset_selection_changes(cx);
             cx.stop_propagation();
             return;
         }
@@ -1004,7 +1008,7 @@ impl GridView {
                 self.grid_select_cell((new_row, new_col), anchor, cx);
                 cx.stop_propagation();
             }
-            "delete" => {
+            "delete" if !keystroke.modifiers.alt => {
                 self.set_selection_null(cx);
                 cx.stop_propagation();
             }
@@ -1417,8 +1421,8 @@ impl GridView {
             }))
             .on_cancel(Rc::new({
                 let weak = weak.clone();
-                move |_window, cx| {
-                    let _ = weak.update(cx, |grid, cx| grid.cell_editor_escape(cx));
+                move |window, cx| {
+                    let _ = weak.update(cx, |grid, cx| grid.cell_editor_escape(window, cx));
                 }
             }))
         });
@@ -1620,12 +1624,14 @@ impl GridView {
 
     /// Esc in a cell editor: close the ENUM list if it is open, otherwise leave editing without
     /// keeping the typed text.
-    pub(super) fn cell_editor_escape(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn cell_editor_escape(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.enum_menu.take().is_some() {
             cx.notify();
             return;
         }
         self.cancel_editor(cx);
+        // The editor owned the keyboard; hand it back so grid shortcuts keep working after Esc.
+        window.focus(&self.focus, cx);
     }
 
     pub(super) fn commit_editor(&mut self, cx: &mut Context<'_, Self>) {

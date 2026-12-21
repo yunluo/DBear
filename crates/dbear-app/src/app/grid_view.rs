@@ -2543,8 +2543,68 @@ impl Render for GridView {
                         this.add_insert_row(window, cx);
                     }
                 }))
+                .on_action(cx.listener(|this, _: &GridInsertRowBefore, window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.add_insert_row_before(window, cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &GridDuplicateRow, window, cx| {
                     this.duplicate_row(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GridDuplicateRowBefore, window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.duplicate_row_before(window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridDeleteRow, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.stage_delete_rows(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopyFromAbove, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.copy_row_values(true, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopyFromBelow, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.copy_row_values(false, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCut, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.cut_selection(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridRejectChanges, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.reject_changes(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridSetDefault, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.set_selection_default(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridResetCell, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.reset_selection_changes(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopySpecial, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.open_copy_special_dialog(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridCopySpecialLast, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.copy_special_with_last_settings(cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &GridPasteSpecial, _window, cx| {
+                    if this.cell_editor.is_none() && this.date_picker.is_none() {
+                        this.open_paste_special_dialog(cx);
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &GridEditValue, window, cx| {
                     this.open_value_editor(window, cx)

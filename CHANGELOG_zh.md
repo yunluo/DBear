@@ -10,6 +10,17 @@
 
 ### 新增
 
+- 数据网格：Excel 式网格编辑对齐 DBeaver 26.0.2。Ctrl+D 从上一行复制值到选中单元格（Ctrl+Alt+D 从
+  下一行），按 DBeaver 的连续选区分区规则；Ctrl+Alt+Insert / Ctrl+Shift+Alt+Insert 在选区后 / 前
+  复制选中行；Alt+Insert / Shift+Alt+Insert 在选区后 / 前添加空行；Alt+Delete 暂存删除选中行。
+  Ctrl+X 剪切（复制带引号单元格并把可写选中格暂存为 NULL），Esc 只重置选中单元格的暂存修改，
+  Ctrl+R 放弃全部更改，Ctrl+Backspace 按列类型填默认值（空字符串 / 0 / false / 当前时间）。
+- 数据网格：填充柄支持横向（及对角）拖拽，按行延续数字/日期序列或循环重复值。
+- 数据网格：高级复制（Ctrl+Shift+C）与高级粘贴（Ctrl+Shift+V）对话框——列/行分隔符、引号字符、
+  复制表头、复制行号、给含分隔符的单元格加引号 / 始终加引号、值显示格式选择与复制为 HTML 选项；
+  粘贴插入多行、插入新行、忽略引号、插入 NULL 及自定义 NULL 标记。设置持久化到 settings.json
+  （`grid_copy_settings` / `grid_paste_settings`，设置版本 29）；Ctrl+Shift+Alt+C 按最近设置再次
+  高级复制。Ctrl+C 现在会给含分隔符的单元格加引号，Ctrl+V 可解析带引号的多行单元格。
 - 数据网格：http(s) URL 单元格左侧显示链接图标，点击图标在系统浏览器打开。
 - 数据网格：Ctrl+F 网格内查找/替换浮层——按行优先增量查找并高亮全部匹配单元格，支持区分大小写/
   全词/正则/在选区内查找、上一个/下一个，替换与全部替换走可撤销暂存编辑（正则替换支持 `$1`

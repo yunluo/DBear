@@ -348,145 +348,210 @@ impl GridView {
         }
     }
 
-    /// Append a blank insert row (the "+" button), select its first cell and reveal it.
+    /// Add a blank row after the selection (DBeaver's Add row, Alt+Insert) and reveal it.
     pub(super) fn add_insert_row(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.state.editable
-            || self.state.loading
-            || self.busy.is_some()
-            || self.state.columns.is_empty()
-        {
-            return;
-        }
-        // Adding a record is a grid gesture: leave record view first so the new row appears and
-        // opens on the grid as usual.
-        if self.record_view.is_some() {
-            self.exit_record_view(cx);
-        }
-        // Repeatedly pressing "+" right after an untouched row should just refocus it.
-        let last = self.display_row_count().saturating_sub(1);
-        let blank = self.display_row_count() > 0
-            && matches!(
-                self.row_at(last),
-                Some(GridRow::Insert(index))
-                    if self.inserts[index].after.is_none()
-                        && self.inserts[index].values.is_empty()
-            );
-        if !blank {
-            self.inserts.push(PendingInsert::appended());
-            self.new_row_opened(cx);
-        }
-        if self.cell_editor.is_some() {
-            self.finish_cell_editor(cx);
-        }
-        let row = self.display_row_count() - 1;
-        self.state.selection = Some(CellSelection::new(row, 0));
-        self.list_scroll.scroll_to_item(row, ScrollStrategy::Bottom);
-        window.focus(&self.focus, cx);
-        // A repeat press on an untouched blank row would otherwise only refocus it; open its
-        // first cell instead so the action always has visible feedback.
-        if blank && self.state.visible_columns > 0 {
-            self.begin_edit((row, 0), None, window, cx);
-        }
-        cx.notify();
+        self.add_rows(false, false, window, cx);
     }
 
-    /// 复制行: insert a copy of the selected record right below it (the DBX clone-row behaviour),
-    /// leaving every auto-increment / generated column unset so the engine assigns it, then open
-    /// the in-place editor on the new row's first column.
+    /// Add a blank row before the selection (DBeaver's Add row (insert before), Shift+Alt+Insert).
+    pub(super) fn add_insert_row_before(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.add_rows(true, false, window, cx);
+    }
+
+    /// 复制行: copy the selected record(s) right after them (DBeaver's Duplicate row,
+    /// Ctrl+Alt+Insert), leaving auto-increment / generated columns unset so the engine assigns
+    /// them, then open the in-place editor on the new row's first column.
     pub(super) fn duplicate_row(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.add_rows(false, true, window, cx);
+    }
+
+    /// Duplicate the selected record(s) right before them (DBeaver's Duplicate row (insert
+    /// before), Ctrl+Shift+Alt+Insert).
+    pub(super) fn duplicate_row_before(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.add_rows(true, true, window, cx);
+    }
+
+    /// DBeaver's `ResultSetViewer.addNewRow`: add a blank or copied pending row per selected row,
+    /// placed in one block before or after each run of consecutive selected rows. `copy` leaves
+    /// auto-increment/generated columns unset.
+    fn add_rows(
+        &mut self,
+        before: bool,
+        copy: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.state.editable
             || self.state.loading
             || self.busy.is_some()
             || self.state.visible_columns == 0
-            || self.state.key_status.is_some()
-            || self.state.rows.is_empty()
+            || self.state.columns.is_empty()
         {
             return;
         }
-        // Duplicating inserts a pending row in the grid; leave record view first (which turns the
-        // focused record/field back into the grid selection) so the clone opens in its own row.
+        if copy && self.state.key_status.is_some() {
+            return;
+        }
+        // Adding a record is a grid gesture: leave record view first so the new row appears on the
+        // grid as usual.
         if self.record_view.is_some() {
             self.exit_record_view(cx);
         }
-        // Stage the live editor first (without flushing it to the database), so the copy sees the
+        // Stage the live editor first (without flushing it to the database), so a copy sees the
         // value the user just typed.
         if self.cell_editor.is_some() {
-            self.commit_editor(cx);
+            if copy {
+                self.commit_editor(cx);
+            } else {
+                self.finish_cell_editor(cx);
+            }
         }
-        let Some(source) = self.selected_row() else {
+        let selected = self.selected_display_rows();
+        let sources: Vec<GridRow> = selected
+            .iter()
+            .filter_map(|&row| self.row_at(row))
+            .collect();
+        if sources.is_empty() {
+            if copy {
+                return;
+            }
+            self.inserts.push(PendingInsert::appended());
+            self.new_row_opened(cx);
+            self.finish_new_rows(&[self.inserts.len() - 1], copy, window, cx);
             return;
-        };
-        let Some(origin) = self.row_at(source) else {
-            return;
-        };
-        let (values, after) = match origin {
-            GridRow::Data(data) => (
-                duplicate_values(
-                    &self.state.columns,
-                    &self.state.column_order,
-                    &self.state.rows,
-                    data,
-                    &self.state.edits,
-                ),
-                Some(data),
+        }
+        // Group the selected rows into runs of consecutive display rows; DBeaver calls these
+        // partitions and places one new row per selected row as a block before/after each run.
+        let mut partitions: Vec<Vec<GridRow>> = Vec::new();
+        let mut current: Vec<GridRow> = Vec::new();
+        let mut previous: Option<usize> = None;
+        for (&display_row, &origin) in selected.iter().zip(sources.iter()) {
+            if previous.is_some_and(|prev| display_row != prev + 1) && !current.is_empty() {
+                partitions.push(std::mem::take(&mut current));
+            }
+            current.push(origin);
+            previous = Some(display_row);
+        }
+        if !current.is_empty() {
+            partitions.push(current);
+        }
+        let mut created = Vec::new();
+        for partition in partitions {
+            let data_anchor = if before {
+                partition.iter().find_map(|origin| match origin {
+                    GridRow::Data(data) => Some(*data),
+                    GridRow::Insert(_) => None,
+                })
+            } else {
+                partition.iter().rev().find_map(|origin| match origin {
+                    GridRow::Data(data) => Some(*data),
+                    GridRow::Insert(_) => None,
+                })
+            };
+            let mut new_rows = Vec::with_capacity(partition.len());
+            for origin in partition {
+                let values = if copy {
+                    self.copy_origin_values(origin)
+                } else {
+                    BTreeMap::new()
+                };
+                let (after, row_before) = match (data_anchor, origin) {
+                    (Some(data), _) => (Some(data), before),
+                    (None, GridRow::Insert(index)) => self
+                        .inserts
+                        .get(index)
+                        .map_or((None, false), |insert| (insert.after, insert.before)),
+                    _ => (None, false),
+                };
+                new_rows.push((values, after, row_before));
+            }
+            for (values, after, row_before) in new_rows {
+                self.inserts.push(PendingInsert {
+                    values,
+                    after,
+                    before: row_before,
+                });
+                created.push(self.inserts.len() - 1);
+            }
+        }
+        self.new_row_opened(cx);
+        self.finish_new_rows(&created, copy, window, cx);
+    }
+
+    /// The column values a copied/duplicated row starts with, skipping auto-increment and
+    /// generated columns (and binary cells, whose edit text would not round-trip).
+    fn copy_origin_values(&self, origin: GridRow) -> BTreeMap<usize, Option<String>> {
+        match origin {
+            GridRow::Data(data) => duplicate_values(
+                &self.state.columns,
+                &self.state.column_order,
+                &self.state.rows,
+                data,
+                &self.state.edits,
             ),
             GridRow::Insert(index) => {
-                let source = &self.inserts[index];
-                let values = source
-                    .values
-                    .iter()
-                    .filter(|(col, _)| {
-                        self.state
-                            .columns
-                            .get(**col)
-                            .is_none_or(|column| !column.auto_increment && !column.generated)
+                self.inserts
+                    .get(index)
+                    .map(|source| {
+                        source
+                            .values
+                            .iter()
+                            .filter(|(col, _)| {
+                                self.state.columns.get(**col).is_none_or(|column| {
+                                    !column.auto_increment && !column.generated
+                                })
+                            })
+                            .map(|(col, value)| (*col, value.clone()))
+                            .collect()
                     })
-                    .map(|(col, value)| (*col, value.clone()))
-                    .collect();
-                (values, source.after)
+                    .unwrap_or_default()
             }
+        }
+    }
+
+    /// Select the rows a row action just created, reveal them and (for a single duplicated row)
+    /// open its first cell in place, matching the old 复制行 workflow.
+    fn finish_new_rows(
+        &mut self,
+        created: &[usize],
+        open_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut rows: Vec<usize> = created
+            .iter()
+            .filter_map(|&index| self.insert_display_row(index))
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let Some(&first) = rows.first() else {
+            return;
         };
-        self.inserts.push(PendingInsert { values, after });
-        let row = self
-            .insert_display_row(self.inserts.len() - 1)
-            .unwrap_or_else(|| self.display_row_count() - 1);
-        self.state.selection = Some(CellSelection::new(row, 0));
+        let last = *rows.last().unwrap_or(&first);
+        let columns = self.state.visible_columns;
+        if rows.len() == 1 {
+            self.state.selection = Some(CellSelection::new(first, 0));
+        } else {
+            self.state.selection = Some(CellSelection::single(
+                (first, 0),
+                (last, columns.saturating_sub(1)),
+            ));
+        }
         self.list_scroll
-            .scroll_to_item(row, ScrollStrategy::Nearest);
-        // The clone opens on its first column, so bring the pane back to it even if the user had
+            .scroll_to_item(first, ScrollStrategy::Nearest);
+        // The new row opens on its first column, so bring the pane back to it even if the user had
         // scrolled right.
         self.hscroll
             .set_offset(Point::new(px(0.0), self.hscroll.offset().y));
-        // The clone lands in edit mode on its first column, ready to type.
         window.focus(&self.focus, cx);
-        self.begin_edit((row, 0), None, window, cx);
+        if open_editor && rows.len() == 1 {
+            self.begin_edit((first, 0), None, window, cx);
+        }
         cx.notify();
-    }
-
-    /// The row the grid asks about: the selection's active cursor, or its first row. In record
-    /// view it is the focused record column.
-    fn selected_row(&self) -> Option<usize> {
-        if let Some(view) = self.record_view.as_ref() {
-            let record = view
-                .selection
-                .as_ref()
-                .map(|selection| selection.active_cursor().1)
-                .unwrap_or(0);
-            return view
-                .records
-                .get(record)
-                .copied()
-                .filter(|row| *row < self.display_row_count());
-        }
-        let selection = self.state.selection.as_ref()?;
-        let cursor = selection.active_cursor().0;
-        if cursor < self.display_row_count() {
-            return Some(cursor);
-        }
-        selection
-            .row_indices()
-            .into_iter()
-            .find(|row| *row < self.display_row_count())
     }
 
     /// Load the current page, resetting the scroll position (page navigation, sort, filter).
@@ -1600,8 +1665,46 @@ fn inline_inserts(inserts: &[PendingInsert]) -> usize {
 fn inserts_before(inserts: &[PendingInsert], data: usize) -> usize {
     inserts
         .iter()
-        .filter(|insert| insert.after.is_some_and(|after| after < data))
+        .filter(|insert| {
+            insert
+                .after
+                .is_some_and(|after| after < data || (after == data && insert.before))
+        })
         .count()
+}
+
+/// Pending rows anchored before the data row `data`.
+fn inserts_before_at(inserts: &[PendingInsert], data: usize) -> usize {
+    inserts
+        .iter()
+        .filter(|insert| insert.after == Some(data) && insert.before)
+        .count()
+}
+
+/// Pending rows anchored after the data row `data`.
+fn inserts_after_at(inserts: &[PendingInsert], data: usize) -> usize {
+    inserts
+        .iter()
+        .filter(|insert| insert.after == Some(data) && !insert.before)
+        .count()
+}
+
+/// The `rank`-th pending row anchored at/past data row `anchor` (`before` chooses the group).
+fn inline_insert_index(
+    inserts: &[PendingInsert],
+    anchor: usize,
+    before: bool,
+    mut rank: usize,
+) -> Option<usize> {
+    for (index, insert) in inserts.iter().enumerate() {
+        if insert.after == Some(anchor) && insert.before == before {
+            if rank == 0 {
+                return Some(index);
+            }
+            rank -= 1;
+        }
+    }
+    None
 }
 
 /// The exact row total a page proves on its own: a page that returned fewer rows than its size is
@@ -1654,32 +1757,37 @@ pub(super) fn row_origin(
         return None;
     }
     // The first display position of data row d is `d + inserts_before(d)`; it grows strictly, so a
-    // binary search finds the row holding `display`. The insert list is tiny, so counting inline
-    // rows per probe stays cheap even for a million-row page.
+    // binary search finds the last data row whose position is at or before `display` (no row when
+    // `display` lands in the rows inserted before row 0). The insert list is tiny, so counting
+    // inline rows per probe stays cheap even for a million-row page.
     let mut low = 0usize;
     let mut high = data_rows;
-    let mut found = 0usize;
     while low < high {
         let mid = (low + high) / 2;
         if mid + inserts_before(inserts, mid) <= display {
-            found = mid;
             low = mid + 1;
         } else {
             high = mid;
         }
     }
+    if low == 0 {
+        return inline_insert_index(inserts, 0, true, display).map(GridRow::Insert);
+    }
+    let found = low - 1;
     let start = found + inserts_before(inserts, found);
     if display == start {
         return Some(GridRow::Data(found));
     }
-    let mut remaining = display - start - 1;
-    for (index, insert) in inserts.iter().enumerate() {
-        if insert.after == Some(found) {
-            if remaining == 0 {
-                return Some(GridRow::Insert(index));
-            }
-            remaining -= 1;
-        }
+    let after_start = start + 1;
+    let after_count = inserts_after_at(inserts, found);
+    if display < after_start + after_count {
+        return inline_insert_index(inserts, found, false, display - after_start)
+            .map(GridRow::Insert);
+    }
+    let next = found + 1;
+    if next < data_rows && display < after_start + after_count + inserts_before_at(inserts, next) {
+        return inline_insert_index(inserts, next, true, display - after_start - after_count)
+            .map(GridRow::Insert);
     }
     None
 }
@@ -1748,10 +1856,14 @@ pub(super) fn display_of_insert(
             None
         }
         Some(data) if data < data_rows => {
-            let start = data + inserts_before(inserts, data) + 1;
+            let start = if insert.before {
+                data + inserts_before(inserts, data) - inserts_before_at(inserts, data)
+            } else {
+                data + inserts_before(inserts, data) + 1
+            };
             let mut rank = 0;
             for (other, candidate) in inserts.iter().enumerate() {
-                if candidate.after == Some(data) {
+                if candidate.after == Some(data) && candidate.before == insert.before {
                     if other == index {
                         return Some(start + rank);
                     }
@@ -1845,6 +1957,15 @@ mod tests {
         PendingInsert {
             values: BTreeMap::new(),
             after,
+            before: false,
+        }
+    }
+
+    fn insert_before(after: usize) -> PendingInsert {
+        PendingInsert {
+            values: BTreeMap::new(),
+            after: Some(after),
+            before: true,
         }
     }
 
@@ -1949,6 +2070,36 @@ mod tests {
         assert_eq!(row_origin(&inserts, 3, 5), Some(GridRow::Insert(2)));
         assert_eq!(display_of_insert(&inserts, 3, 1), Some(3));
         assert_eq!(display_of_insert(&inserts, 3, 2), Some(5));
+    }
+
+    #[test]
+    fn before_anchored_inserts_precede_their_data_row() {
+        // Insert 0 before data row 0, insert 1 before data row 1, insert 2 after data row 1:
+        // sequence is I0, D0, I1, D1, I2, D2.
+        let inserts = vec![insert_before(0), insert_before(1), insert(Some(1))];
+        let expected = [
+            Some(GridRow::Insert(0)),
+            Some(GridRow::Data(0)),
+            Some(GridRow::Insert(1)),
+            Some(GridRow::Data(1)),
+            Some(GridRow::Insert(2)),
+            Some(GridRow::Data(2)),
+        ];
+        for (display, expected) in expected.into_iter().enumerate() {
+            assert_eq!(
+                row_origin(&inserts, 3, display),
+                expected,
+                "display {display}"
+            );
+        }
+        assert_eq!(row_origin(&inserts, 3, 6), None);
+        assert_eq!(display_of_insert(&inserts, 3, 0), Some(0));
+        assert_eq!(display_of_insert(&inserts, 3, 1), Some(2));
+        assert_eq!(display_of_insert(&inserts, 3, 2), Some(4));
+        assert_eq!(
+            identity_display_row(GridRow::Data(1), None, &inserts, 3),
+            Some(3)
+        );
     }
 
     #[test]

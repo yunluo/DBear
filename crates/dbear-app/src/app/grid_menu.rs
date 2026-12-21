@@ -238,43 +238,12 @@ impl GridView {
         cx.notify();
     }
 
-    /// Copy the selected cells (their bounding rectangle) to the OS clipboard as TSV, and keep the
-    /// exact values (including NULLs) in the in-app clipboard for 粘贴.
+    /// Copy the selected cells (their bounding rectangle) to the OS clipboard as quoted TSV, and
+    /// keep the exact values (including NULLs) in the in-app clipboard for 粘贴 (DBeaver's
+    /// Ctrl+C copy settings: no header/row numbers, quote cells containing a delimiter).
     pub(super) fn copy_selection(&mut self, cx: &mut Context<'_, Self>) {
-        if self.record_view.is_some() {
-            self.record_copy_selection(cx);
-            return;
-        }
-        let Some(selection) = self.state.selection.clone() else {
-            return;
-        };
-        let (start_row, end_row) = selection.rows();
-        let (start_col, end_col) = selection.cols();
-        let mut block = Vec::new();
-        let mut lines = Vec::new();
-        for row in start_row..=end_row {
-            let mut values = Vec::new();
-            let mut text_cells = Vec::new();
-            for col in start_col..=end_col {
-                let value = if selection.contains(row, col) {
-                    self.cell_edit_value(row, col)
-                } else {
-                    None
-                };
-                text_cells.push(value.clone().unwrap_or_default());
-                values.push(value);
-            }
-            block.push(values);
-            lines.push(text_cells.join("\t"));
-        }
-        let text = lines.join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        {
-            let mut clipboard = self.clipboard.borrow_mut();
-            clipboard.block = Some(block);
-            clipboard.text = Some(text);
-        }
-        cx.notify();
+        let settings = super::grid_clipboard::plain_copy_settings();
+        self.copy_selection_with_settings(&settings, cx);
     }
 
     /// The JSON `insert` command for the selected rows of a document store: each row becomes one
@@ -906,25 +875,11 @@ pub(super) fn empty_paste_is_null(data_type: &str) -> bool {
     .any(|marker| kind.contains(marker))
 }
 
-/// Parse pasted text into rows of cells: newline-separated rows, tab-separated columns. A literal
-/// `NULL` cell becomes SQL `NULL`.
+/// Parse pasted text into rows of cells: newline-separated rows, tab-separated columns, with
+/// DBeaver's double-quote handling so cells containing tabs/newlines round-trip. A literal `NULL`
+/// cell becomes SQL `NULL`.
 fn parse_clipboard_text(text: &str) -> Vec<Vec<Option<String>>> {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .split('\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            line.split('\t')
-                .map(|cell| {
-                    if cell == "NULL" {
-                        None
-                    } else {
-                        Some(cell.to_string())
-                    }
-                })
-                .collect()
-        })
-        .collect()
+    super::grid_clipboard::parse_clipboard_cells(text)
 }
 
 #[cfg(test)]

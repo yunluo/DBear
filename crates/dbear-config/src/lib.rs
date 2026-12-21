@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 28;
+const SETTINGS_VERSION: u32 = 29;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -207,6 +207,73 @@ pub enum GridDoubleClickBehavior {
 
 fn default_grid_double_click_behavior() -> GridDoubleClickBehavior {
     GridDoubleClickBehavior::InlineEditor
+}
+
+/// How a copied cell value is rendered (DBeaver's `ValueFormatSelector`: Display / Editable /
+/// Database native).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridCopyFormat {
+    #[default]
+    Ui,
+    Edit,
+    Native,
+}
+
+/// The last-used settings of DBeaver's Advanced Copy dialog (网格 → 高级复制...), persisted in
+/// settings.json. Defaults mirror `AdvancedCopyConfigDialog` / `CopyConfigDialog`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridCopySettings {
+    pub column_delimiter: String,
+    pub row_delimiter: String,
+    pub quote_string: String,
+    pub copy_header: bool,
+    pub copy_row_numbers: bool,
+    pub quote_cells: bool,
+    pub force_quotes: bool,
+    pub copy_html: bool,
+    pub format: GridCopyFormat,
+}
+
+impl Default for GridCopySettings {
+    fn default() -> Self {
+        Self {
+            column_delimiter: "\t".to_string(),
+            row_delimiter: "\n".to_string(),
+            quote_string: "\"".to_string(),
+            copy_header: true,
+            copy_row_numbers: false,
+            quote_cells: true,
+            force_quotes: false,
+            copy_html: false,
+            format: GridCopyFormat::Ui,
+        }
+    }
+}
+
+/// The last-used settings of DBeaver's Advanced Paste Options dialog (网格 → 高级粘贴...),
+/// persisted in settings.json. Defaults mirror `ResultSetPasteSettings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridPasteSettings {
+    pub insert_multiple_rows: bool,
+    pub insert_new_rows: bool,
+    pub ignore_quotes: bool,
+    pub insert_nulls: bool,
+    pub null_value_mark: String,
+}
+
+impl Default for GridPasteSettings {
+    fn default() -> Self {
+        Self {
+            insert_multiple_rows: true,
+            insert_new_rows: false,
+            ignore_quotes: false,
+            insert_nulls: false,
+            null_value_mark: String::new(),
+        }
+    }
 }
 
 fn default_row_batch_size() -> u32 {
@@ -643,6 +710,12 @@ struct SettingsFile {
     /// typing (DBeaver's interactive filter setting, on by default).
     #[serde(default = "default_true")]
     grid_find_all_interactive: bool,
+    /// The last settings used by the grid's Advanced Copy dialog.
+    #[serde(default)]
+    grid_copy_settings: GridCopySettings,
+    /// The last settings used by the grid's Advanced Paste dialog.
+    #[serde(default)]
+    grid_paste_settings: GridPasteSettings,
     /// Hide the transfer table rows whose comparison found no difference (on by default).
     #[serde(default = "default_true")]
     sync_hide_same: bool,
@@ -884,6 +957,10 @@ pub struct AppSettings {
     /// Whether the result grid's Find All ("Show matching only") quick filter re-applies while
     /// typing.
     pub grid_find_all_interactive: bool,
+    /// The last settings used by the grid's Advanced Copy dialog.
+    pub grid_copy_settings: GridCopySettings,
+    /// The last settings used by the grid's Advanced Paste dialog.
+    pub grid_paste_settings: GridPasteSettings,
     /// Hide the transfer table rows whose comparison found no difference.
     pub sync_hide_same: bool,
     /// The keymap overrides edited on the Options window's 快捷键 page: command id -> gpui
@@ -962,6 +1039,8 @@ impl Default for AppSettings {
             grid_calc_column_width_by_values: false,
             grid_max_column_def_width: 30,
             grid_find_all_interactive: true,
+            grid_copy_settings: GridCopySettings::default(),
+            grid_paste_settings: GridPasteSettings::default(),
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
             preserve_object_search: true,
@@ -1451,6 +1530,8 @@ impl ConfigStore {
             grid_calc_column_width_by_values: file.grid_calc_column_width_by_values,
             grid_max_column_def_width: file.grid_max_column_def_width,
             grid_find_all_interactive: file.grid_find_all_interactive,
+            grid_copy_settings: file.grid_copy_settings,
+            grid_paste_settings: file.grid_paste_settings,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
                 file.shortcuts,
@@ -1522,6 +1603,8 @@ impl ConfigStore {
             grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
             grid_max_column_def_width: settings.grid_max_column_def_width,
             grid_find_all_interactive: settings.grid_find_all_interactive,
+            grid_copy_settings: settings.grid_copy_settings.clone(),
+            grid_paste_settings: settings.grid_paste_settings.clone(),
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
@@ -2004,6 +2087,46 @@ mod tests {
             serde_json::from_str(r#"{ "version": 28, "grid_find_all_interactive": false }"#)
                 .expect("parse v28");
         assert!(!chosen.grid_find_all_interactive);
+    }
+
+    #[test]
+    fn copy_and_paste_special_default_like_dbeaver_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 28 }"#).expect("parse v28");
+        assert_eq!(older.grid_copy_settings, GridCopySettings::default());
+        assert_eq!(older.grid_paste_settings, GridPasteSettings::default());
+        assert!(older.grid_copy_settings.copy_header);
+        assert!(older.grid_copy_settings.quote_cells);
+        assert!(!older.grid_copy_settings.force_quotes);
+        assert!(older.grid_paste_settings.insert_multiple_rows);
+        assert!(!older.grid_paste_settings.insert_nulls);
+
+        let saved = GridCopySettings {
+            column_delimiter: ";".to_string(),
+            row_delimiter: "|".to_string(),
+            quote_string: "'".to_string(),
+            copy_header: false,
+            copy_row_numbers: true,
+            quote_cells: false,
+            force_quotes: true,
+            copy_html: true,
+            format: GridCopyFormat::Edit,
+        };
+        let paste = GridPasteSettings {
+            insert_multiple_rows: false,
+            insert_new_rows: true,
+            ignore_quotes: true,
+            insert_nulls: true,
+            null_value_mark: "NULL".to_string(),
+        };
+        let written = serde_json::json!({
+            "version": SETTINGS_VERSION,
+            "grid_copy_settings": saved,
+            "grid_paste_settings": paste,
+        })
+        .to_string();
+        let parsed: SettingsFile = serde_json::from_str(&written).expect("parse settings");
+        assert_eq!(parsed.grid_copy_settings, saved);
+        assert_eq!(parsed.grid_paste_settings, paste);
     }
 
     #[test]

@@ -14,6 +14,23 @@ Russian ones.
 
 ### Added
 
+- Data grid: Excel-style grid editing aligned with DBeaver 26.0.2. Ctrl+D copies the row above
+  into the selected cells (Ctrl+Alt+D from the row below) using DBeaver's consecutive-row
+  partition rule; Ctrl+Alt+Insert / Ctrl+Shift+Alt+Insert duplicate the selected row(s) after /
+  before the selection; Alt+Insert / Shift+Alt+Insert add a blank row after / before; Alt+Delete
+  stages deleting the selected rows. Ctrl+X cuts (copies quoted cells and stages NULL into the
+  writable selected cells), Esc resets only the selected cells' staged changes, Ctrl+R rejects
+  all changes, and Ctrl+Backspace fills DBeaver's data-type default (empty string, zero, false,
+  current time).
+- Data grid: the fill handle now also drags horizontally (and diagonally), extending number and
+  date series or repeating values across columns.
+- Data grid: Advanced Copy (Ctrl+Shift+C) and Advanced Paste (Ctrl+Shift+V) dialogs — column/row
+  delimiters, quote character, copy header, copy row numbers, quote cells containing delimiters /
+  always quote, value format selector and copy-as-HTML option; paste multiple rows, insert new
+  rows, ignore quotes, insert NULLs with a custom NULL mark. Settings persist in settings.json
+  (`grid_copy_settings` / `grid_paste_settings`, settings version 29); Ctrl+Shift+Alt+C copies
+  again with the last settings. Ctrl+C now quotes cells containing delimiters and Ctrl+V parses
+  quoted multiline cells.
 - Data grid: HTTP(S) URL cells show a link icon at the leading edge; clicking the icon opens the
   URL in the system browser.
 - Data grid: in-grid Find/Replace overlay (Ctrl+F) — incremental row-major search with matching

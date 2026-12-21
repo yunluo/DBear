@@ -564,7 +564,7 @@ enum FilterField {
 }
 
 impl AppView {
-    fn find_grid(&self, grid_id: u64, cx: &App) -> Option<Entity<GridView>> {
+    pub(super) fn find_grid(&self, grid_id: u64, cx: &App) -> Option<Entity<GridView>> {
         self.grids
             .iter()
             .find(|grid| grid.read(cx).state.id == grid_id)
