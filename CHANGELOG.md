@@ -16,6 +16,16 @@ Russian ones.
 
 - Data grid: HTTP(S) URL cells show a link icon at the leading edge; clicking the icon opens the
   URL in the system browser.
+- Data grid: in-grid Find/Replace overlay (Ctrl+F) — incremental row-major search with matching
+  cells highlighted, match case / whole word / regular expression / search-in-selection options,
+  next/previous navigation, and replace / replace-all staged as undoable edits (regex replacements
+  support `$1` group references). Ctrl+R toggles the replace row; Esc/Ctrl+F/✕ closes and restores
+  the previous selection.
+- Grid options (Options → 表格), all off by default: show whitespace characters (spaces as `·`,
+  line breaks as `¶`, tabs as `»`), mark equal cell values when a single cell is selected,
+  colorize data types, show column positions (`name (n)`), and always show sort indicators.
+- Data grid: cells whose text is wider than the column (or multi-line) show the full value in a
+  hover tooltip; headers of filtered columns turn bold.
 
 ### Changed
 
