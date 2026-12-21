@@ -564,6 +564,21 @@ struct SettingsFile {
     /// Whether the grid header shows each column's comment under its name.
     #[serde(default)]
     grid_show_comments: bool,
+    /// Whether grid cells show whitespace as visible symbols (空格→·, 换行→¶, Tab→»).
+    #[serde(default)]
+    grid_show_whitespace: bool,
+    /// Whether selecting a single cell highlights every other cell holding the same value.
+    #[serde(default)]
+    grid_mark_value_occurrences: bool,
+    /// Whether grid cell text is coloured by the column's data type (数值/日期/字符串/布尔/二进制).
+    #[serde(default)]
+    grid_colorize_types: bool,
+    /// Whether column headers show the column's ordinal position after its name.
+    #[serde(default)]
+    grid_show_column_position: bool,
+    /// Whether sortable column headers always show their sort indicator.
+    #[serde(default)]
+    grid_show_attribute_ordering: bool,
     /// Hide the transfer table rows whose comparison found no difference (on by default).
     #[serde(default = "default_true")]
     sync_hide_same: bool,
@@ -770,6 +785,16 @@ pub struct AppSettings {
     pub grid_saved_filters: BTreeMap<String, GridSavedFilter>,
     /// Whether the grid header shows each column's comment under its name.
     pub grid_show_comments: bool,
+    /// Whether grid cells show whitespace as visible symbols (空格→·, 换行→¶, Tab→»).
+    pub grid_show_whitespace: bool,
+    /// Whether selecting a single cell highlights every other cell holding the same value.
+    pub grid_mark_value_occurrences: bool,
+    /// Whether grid cell text is coloured by the column's data type.
+    pub grid_colorize_types: bool,
+    /// Whether column headers show the column's ordinal position after its name.
+    pub grid_show_column_position: bool,
+    /// Whether sortable column headers always show their sort indicator.
+    pub grid_show_attribute_ordering: bool,
     /// Hide the transfer table rows whose comparison found no difference.
     pub sync_hide_same: bool,
     /// The keymap overrides edited on the Options window's 快捷键 page: command id -> gpui
@@ -831,6 +856,11 @@ impl Default for AppSettings {
             grid_virtual_structures: BTreeMap::new(),
             grid_saved_filters: BTreeMap::new(),
             grid_show_comments: false,
+            grid_show_whitespace: false,
+            grid_mark_value_occurrences: false,
+            grid_colorize_types: false,
+            grid_show_column_position: false,
+            grid_show_attribute_ordering: false,
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
             preserve_object_search: true,
@@ -1303,6 +1333,11 @@ impl ConfigStore {
             grid_virtual_structures: file.grid_virtual_structures,
             grid_saved_filters: file.grid_saved_filters,
             grid_show_comments: file.grid_show_comments,
+            grid_show_whitespace: file.grid_show_whitespace,
+            grid_mark_value_occurrences: file.grid_mark_value_occurrences,
+            grid_colorize_types: file.grid_colorize_types,
+            grid_show_column_position: file.grid_show_column_position,
+            grid_show_attribute_ordering: file.grid_show_attribute_ordering,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
                 file.shortcuts,
@@ -1357,6 +1392,11 @@ impl ConfigStore {
             grid_virtual_structures: settings.grid_virtual_structures.clone(),
             grid_saved_filters: settings.grid_saved_filters.clone(),
             grid_show_comments: settings.grid_show_comments,
+            grid_show_whitespace: settings.grid_show_whitespace,
+            grid_mark_value_occurrences: settings.grid_mark_value_occurrences,
+            grid_colorize_types: settings.grid_colorize_types,
+            grid_show_column_position: settings.grid_show_column_position,
+            grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,

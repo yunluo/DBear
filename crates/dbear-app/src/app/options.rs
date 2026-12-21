@@ -439,6 +439,11 @@ impl AppView {
         self.options_editor_word_wrap = self.editor_word_wrap;
         self.options_editor_ctrl_wheel_zoom = self.editor_ctrl_wheel_zoom;
         self.options_grid_show_comments = self.grid_show_comments;
+        self.options_grid_show_whitespace = self.grid_show_whitespace;
+        self.options_grid_mark_value_occurrences = self.grid_mark_value_occurrences;
+        self.options_grid_colorize_types = self.grid_colorize_types;
+        self.options_grid_show_column_position = self.grid_show_column_position;
+        self.options_grid_show_attribute_ordering = self.grid_show_attribute_ordering;
         self.options_shortcuts = self.shortcuts.clone();
         self.options_preserve_object_search = self.preserve_object_search;
         self.options_restore_session = self.restore_session;
@@ -1207,6 +1212,11 @@ impl AppView {
         self.editor_word_wrap = self.options_editor_word_wrap;
         self.editor_ctrl_wheel_zoom = self.options_editor_ctrl_wheel_zoom;
         self.grid_show_comments = self.options_grid_show_comments;
+        self.grid_show_whitespace = self.options_grid_show_whitespace;
+        self.grid_mark_value_occurrences = self.options_grid_mark_value_occurrences;
+        self.grid_colorize_types = self.options_grid_colorize_types;
+        self.grid_show_column_position = self.options_grid_show_column_position;
+        self.grid_show_attribute_ordering = self.options_grid_show_attribute_ordering;
         self.shortcuts = self.options_shortcuts.clone();
         self.preserve_object_search = self.options_preserve_object_search;
         self.restore_session = self.options_restore_session;
@@ -2645,6 +2655,108 @@ impl AppView {
                         this.options_grid_show_comments = !this.options_grid_show_comments;
                         cx.notify();
                     })),
+                )
+                .child(
+                    toggle_row(
+                        theme,
+                        "options-grid-show-whitespace",
+                        t!("options.grid.show_whitespace").to_string(),
+                        Some(t!("options.grid.show_whitespace_hint").to_string()),
+                        self.options_grid_show_whitespace,
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.grid.show_whitespace").to_string(), cx),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_show_whitespace = !this.options_grid_show_whitespace;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    toggle_row(
+                        theme,
+                        "options-grid-mark-occurrences",
+                        t!("options.grid.mark_value_occurrences").to_string(),
+                        Some(t!("options.grid.mark_value_occurrences_hint").to_string()),
+                        self.options_grid_mark_value_occurrences,
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(
+                            t!("options.grid.mark_value_occurrences").to_string(),
+                            cx,
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_mark_value_occurrences =
+                            !this.options_grid_mark_value_occurrences;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    toggle_row(
+                        theme,
+                        "options-grid-colorize-types",
+                        t!("options.grid.colorize_types").to_string(),
+                        Some(t!("options.grid.colorize_types_hint").to_string()),
+                        self.options_grid_colorize_types,
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.grid.colorize_types").to_string(), cx),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_colorize_types = !this.options_grid_colorize_types;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    toggle_row(
+                        theme,
+                        "options-grid-show-position",
+                        t!("options.grid.show_column_position").to_string(),
+                        Some(t!("options.grid.show_column_position_hint").to_string()),
+                        self.options_grid_show_column_position,
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(
+                            t!("options.grid.show_column_position").to_string(),
+                            cx,
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_show_column_position =
+                            !this.options_grid_show_column_position;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    toggle_row(
+                        theme,
+                        "options-grid-show-ordering",
+                        t!("options.grid.show_attribute_ordering").to_string(),
+                        Some(t!("options.grid.show_attribute_ordering_hint").to_string()),
+                        self.options_grid_show_attribute_ordering,
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(
+                            t!("options.grid.show_attribute_ordering").to_string(),
+                            cx,
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_show_attribute_ordering =
+                            !this.options_grid_show_attribute_ordering;
+                        cx.notify();
+                    })),
                 ),
         )
     }
@@ -3148,6 +3260,11 @@ impl AppView {
             || self.options_editor_word_wrap != self.editor_word_wrap
             || self.options_editor_ctrl_wheel_zoom != self.editor_ctrl_wheel_zoom
             || self.options_grid_show_comments != self.grid_show_comments
+            || self.options_grid_show_whitespace != self.grid_show_whitespace
+            || self.options_grid_mark_value_occurrences != self.grid_mark_value_occurrences
+            || self.options_grid_colorize_types != self.grid_colorize_types
+            || self.options_grid_show_column_position != self.grid_show_column_position
+            || self.options_grid_show_attribute_ordering != self.grid_show_attribute_ordering
             || self.options_shortcuts != self.shortcuts
             || self.options_preserve_object_search != self.preserve_object_search
             || self.options_restore_session != self.restore_session
@@ -3217,6 +3334,11 @@ impl AppView {
                     this.options_ui_ctrl_wheel_zoom = true;
                     this.options_compact_layout = false;
                     this.options_grid_show_comments = false;
+                    this.options_grid_show_whitespace = false;
+                    this.options_grid_mark_value_occurrences = false;
+                    this.options_grid_colorize_types = false;
+                    this.options_grid_show_column_position = false;
+                    this.options_grid_show_attribute_ordering = false;
                     this.options_shortcuts.clear();
                     this.options_preserve_object_search = true;
                     this.options_restore_session = true;

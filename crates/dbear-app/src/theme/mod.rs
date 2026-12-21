@@ -105,6 +105,12 @@ pub struct Theme {
     pub grid_selection_text: u32,
     /// 查找/替换会话与同值高亮命中的单元格底色（DBeaver `backgroundMatched`）。
     pub grid_match_bg: u32,
+    /// 数据类型着色（DBeaver `colorizeDataTypes`）：数值、日期时间、字符串、布尔、二进制文字色。
+    pub grid_type_numeric: u32,
+    pub grid_type_datetime: u32,
+    pub grid_type_string: u32,
+    pub grid_type_boolean: u32,
+    pub grid_type_binary: u32,
 
     // 对象图标（按对象种类给，与主题无关，只分深浅两套）
     pub icon_connection: u32,

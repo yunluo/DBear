@@ -3345,6 +3345,16 @@ pub struct AppView {
     /// Whether the grid header shows each column's comment under its name. Set from the 数据 page
     /// of the Options window; off by default.
     grid_show_comments: bool,
+    /// Whether grid cells show whitespace as visible symbols (空格→·, 换行→¶, Tab→»).
+    grid_show_whitespace: bool,
+    /// Whether selecting one cell highlights every other cell with the same value.
+    grid_mark_value_occurrences: bool,
+    /// Whether grid cell text is coloured by the column's data type.
+    grid_colorize_types: bool,
+    /// Whether column headers show the column's ordinal position after its name.
+    grid_show_column_position: bool,
+    /// Whether sortable column headers always show their sort indicator.
+    grid_show_attribute_ordering: bool,
     /// The manual-commit default (DBeaver's 手动提交) per connection index: the transaction-mode
     /// toggle on the main toolbar flips it, and a new query tab on that connection opens in it.
     tx_manual_default: std::collections::HashMap<usize, bool>,
@@ -3519,6 +3529,16 @@ pub struct AppView {
     options_editor_ctrl_wheel_zoom: bool,
     /// The staged 数据 page toggle (grid field comments), applied on OK.
     options_grid_show_comments: bool,
+    /// The staged 数据 page toggle (visible whitespace characters), applied on OK.
+    options_grid_show_whitespace: bool,
+    /// The staged 数据 page toggle (highlight equal cell values), applied on OK.
+    options_grid_mark_value_occurrences: bool,
+    /// The staged 数据 page toggle (colour cells by data type), applied on OK.
+    options_grid_colorize_types: bool,
+    /// The staged 数据 page toggle (show column position in headers), applied on OK.
+    options_grid_show_column_position: bool,
+    /// The staged 数据 page toggle (always show sort indicators), applied on OK.
+    options_grid_show_attribute_ordering: bool,
     /// The staged 常规 page toggle (keep the object search across tab switches), applied on OK.
     options_preserve_object_search: bool,
     /// The staged 常规 page toggle (restore the session at the next start), applied on OK.
@@ -4491,6 +4511,11 @@ impl AppView {
             page_size: DEFAULT_PAGE_SIZE,
             limit_records: true,
             grid_show_comments: settings.grid_show_comments,
+            grid_show_whitespace: settings.grid_show_whitespace,
+            grid_mark_value_occurrences: settings.grid_mark_value_occurrences,
+            grid_colorize_types: settings.grid_colorize_types,
+            grid_show_column_position: settings.grid_show_column_position,
+            grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
             tx_manual_default: std::collections::HashMap::new(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
@@ -4652,6 +4677,11 @@ impl AppView {
             options_editor_word_wrap: settings.editor_word_wrap,
             options_editor_ctrl_wheel_zoom: settings.editor_ctrl_wheel_zoom,
             options_grid_show_comments: settings.grid_show_comments,
+            options_grid_show_whitespace: settings.grid_show_whitespace,
+            options_grid_mark_value_occurrences: settings.grid_mark_value_occurrences,
+            options_grid_colorize_types: settings.grid_colorize_types,
+            options_grid_show_column_position: settings.grid_show_column_position,
+            options_grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
@@ -5459,6 +5489,11 @@ impl AppView {
             grid_virtual_structures: self.grid_virtual_structures.clone(),
             grid_saved_filters: self.grid_saved_filters.clone(),
             grid_show_comments: self.grid_show_comments,
+            grid_show_whitespace: self.grid_show_whitespace,
+            grid_mark_value_occurrences: self.grid_mark_value_occurrences,
+            grid_colorize_types: self.grid_colorize_types,
+            grid_show_column_position: self.grid_show_column_position,
+            grid_show_attribute_ordering: self.grid_show_attribute_ordering,
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
             preserve_object_search: self.preserve_object_search,
@@ -5503,6 +5538,33 @@ impl AppView {
     /// Whether the grid header shows each column's comment under its name.
     pub(super) fn show_column_comments(&self) -> bool {
         self.grid_show_comments
+    }
+
+    /// Whether grid cells paint whitespace as visible symbols (DBeaver's 显示空白字符).
+    pub(super) fn show_grid_whitespace(&self) -> bool {
+        self.grid_show_whitespace
+    }
+
+    /// Whether selecting one cell marks every other cell with the same value (DBeaver's
+    /// 标记单元格值出现位置).
+    pub(super) fn mark_cell_value_occurrences(&self) -> bool {
+        self.grid_mark_value_occurrences
+    }
+
+    /// Whether grid cell text follows its column's data type colour (DBeaver's 数据类型着色).
+    pub(super) fn colorize_grid_types(&self) -> bool {
+        self.grid_colorize_types
+    }
+
+    /// Whether column headers append the column's ordinal position (DBeaver's 显示列位置).
+    pub(super) fn show_grid_column_position(&self) -> bool {
+        self.grid_show_column_position
+    }
+
+    /// Whether every sortable column header always shows its sort indicator (DBeaver's
+    /// 显示属性排序).
+    pub(super) fn show_grid_attribute_ordering(&self) -> bool {
+        self.grid_show_attribute_ordering
     }
 
     /// The persisted field layout for one table grid, if the user has configured one.
@@ -7329,21 +7391,15 @@ pub(super) enum GridColumnAlign {
     Center,
 }
 
-/// The alignment of one grid column, from the engine's data type name. The base name (before
-/// any parenthesis or qualifier) decides: `character varying(50)` is a text column, `timestamp
-/// with time zone` is temporal.
-pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
+/// Whether the engine's data type name is a numeric type (DBeaver's NUMERIC data kind). Shared by
+/// the grid alignment and the data-type colouring.
+pub(super) fn is_numeric_data_type(data_type: &str) -> bool {
     let base = data_type
         .split(['(', ' ', '\t'])
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    // SQL Server exposes booleans as `bit` (DBeaver's data kind for it is BOOLEAN, so it renders
-    // the same centered checkbox as `boolean`/`bool`).
-    if base == "boolean" || base == "bool" || base == "bit" {
-        return GridColumnAlign::Center;
-    }
-    let numeric = matches!(
+    matches!(
         base.as_str(),
         "integer"
             | "int"
@@ -7379,8 +7435,24 @@ pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
             | "money"
             | "number"
             | "year"
-    );
-    if numeric
+    )
+}
+
+/// The alignment of one grid column, from the engine's data type name. The base name (before
+/// any parenthesis or qualifier) decides: `character varying(50)` is a text column, `timestamp
+/// with time zone` is temporal.
+pub(super) fn grid_column_alignment(data_type: &str) -> GridColumnAlign {
+    let base = data_type
+        .split(['(', ' ', '\t'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // SQL Server exposes booleans as `bit` (DBeaver's data kind for it is BOOLEAN, so it renders
+    // the same centered checkbox as `boolean`/`bool`).
+    if base == "boolean" || base == "bool" || base == "bit" {
+        return GridColumnAlign::Center;
+    }
+    if is_numeric_data_type(data_type)
         || is_temporal_type(data_type)
         || base.starts_with("time")
         || base.starts_with("date")

@@ -196,6 +196,11 @@ impl Palette {
             grid_selection_bg: accent_fill,
             grid_selection_text: on_color(accent_fill),
             grid_match_bg: mix(tokens.warning, card, if dark { 32 } else { 28 }),
+            grid_type_numeric: tokens.accent,
+            grid_type_datetime: tokens.success,
+            grid_type_string: tokens.text,
+            grid_type_boolean: tokens.text_muted,
+            grid_type_binary: tokens.warning,
 
             icon_connection: pick(ICON_CONNECTION, dark),
             icon_database: pick(ICON_DATABASE, dark),

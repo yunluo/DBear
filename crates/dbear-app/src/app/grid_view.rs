@@ -350,6 +350,87 @@ impl GridView {
         GRID_HEADER_HEIGHT + extra_lines as f32 * GRID_HEADER_LINE_HEIGHT
     }
 
+    /// Whether grid cells render whitespace as visible symbols (Options → 表格 → 显示空白字符).
+    pub(super) fn show_whitespace_pref(&self, cx: &Context<'_, Self>) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).show_grid_whitespace())
+    }
+
+    /// Whether a single selected cell highlights every other cell with the same value.
+    pub(super) fn mark_occurrences_pref(&self, cx: &Context<'_, Self>) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).mark_cell_value_occurrences())
+    }
+
+    /// Whether cell text is coloured by the column's data type.
+    pub(super) fn colorize_types_pref(&self, cx: &Context<'_, Self>) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).colorize_grid_types())
+    }
+
+    /// Whether column headers append the column's ordinal position.
+    pub(super) fn show_column_position_pref(&self, cx: &Context<'_, Self>) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).show_grid_column_position())
+    }
+
+    /// Whether sortable headers always show their sort indicator.
+    pub(super) fn show_attribute_ordering_pref(&self, cx: &Context<'_, Self>) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).show_grid_attribute_ordering())
+    }
+
+    /// The effective displayed value of one cell `(is_null, single-lined text)` for the
+    /// same-value highlight (staged edits and pending inserts participate, like the cells' own
+    /// values in the render pre-pass).
+    fn cell_mark_value(&self, row: usize, col: usize) -> Option<(bool, String)> {
+        let data_rows = self.state.rows.len();
+        match row_origin(&self.inserts, data_rows, row)? {
+            GridRow::Data(data) => {
+                let edited = self.state.edits.get(&(data, col));
+                let source = self.state.source_col(col);
+                let cell = self
+                    .state
+                    .rows
+                    .get(data)
+                    .and_then(|values| values.get(source));
+                let (is_null, text) = match edited {
+                    Some(Some(value)) => (false, value.clone()),
+                    Some(None) => (true, String::new()),
+                    None => match cell {
+                        Some(CellValue::Null) | None => (true, String::new()),
+                        Some(cell) => (false, cell.as_display()),
+                    },
+                };
+                let text = if text.contains(['\r', '\n', '\t']) {
+                    single_line(&text)
+                } else {
+                    text
+                };
+                Some((is_null, text))
+            }
+            GridRow::Insert(index) => {
+                let insert = self.inserts.get(index)?;
+                match insert.values.get(&col) {
+                    Some(Some(value)) => {
+                        let text = if value.contains(['\r', '\n', '\t']) {
+                            single_line(value)
+                        } else {
+                            value.clone()
+                        };
+                        Some((false, text))
+                    }
+                    Some(None) | None => Some((true, String::new())),
+                }
+            }
+        }
+    }
+
     /// Whether a fetch or a write is running, so the body shows the loading card.
     pub(super) fn is_busy(&self) -> bool {
         self.state.loading || self.busy.is_some()
@@ -393,6 +474,8 @@ impl Render for GridView {
             self.header_height(cx)
         };
         let show_comments = !key_page && self.show_column_comments(cx);
+        let show_ordering = !key_page && self.show_attribute_ordering_pref(cx);
+        let show_position = !key_page && self.show_column_position_pref(cx);
         // The hidden fields are kept at the tail of `columns`/`column_widths`, so only the leading
         // `visible_columns` entries are drawn. The table's virtual (expression) columns follow
         // them at a default width each.
@@ -498,6 +581,34 @@ impl Render for GridView {
             .map(|cached| (Arc::clone(&cached.vcolumns), Arc::clone(&cached.exprs)))
             .unwrap_or_default();
         let vcol_count = vcolumns.len();
+        // DBeaver's 显示列位置 widens the auto-fitted columns so the appended "(n)" never cuts
+        // the field name; the user's manual widths are left alone.
+        if show_position
+            && !self.state.manual_column_widths
+            && self.state.column_widths.len() == self.state.columns.len()
+        {
+            let needed: Vec<f32> = self
+                .state
+                .columns
+                .iter()
+                .take(visible_count)
+                .enumerate()
+                .map(|(index, column)| {
+                    let position = self.state.column_order.get(index).copied().unwrap_or(index) + 1;
+                    let label = format!("{} ({position})", column.name);
+                    crate::session::header_chrome_width(column)
+                        + 4.0
+                        + crate::session::display_width(&label) as f32 * 7.5
+                })
+                .collect();
+            for (index, need) in needed.into_iter().enumerate() {
+                if let Some(width) = self.state.column_widths.get_mut(index)
+                    && *width < need
+                {
+                    *width = need;
+                }
+            }
+        }
         // Only the visible slice is materialized: the whole widths vector used to be cloned every
         // frame and then sliced again (每帧全列宽克隆).
         let widths: Arc<Vec<f32>> = Arc::new({
@@ -595,8 +706,9 @@ impl Render for GridView {
             let revealed = hovered || selected_column || focus_column;
             let sort_column = column.name.clone();
             // A key page has no sort: field/member order is the server's own, so no sort badge.
-            let show_badge =
-                !key_page && self.state.sql.is_none() && (revealed || sort_descending.is_some());
+            let show_badge = !key_page
+                && self.state.sql.is_none()
+                && (show_ordering || revealed || sort_descending.is_some());
             let (sort_icon, sort_color, sort_opacity) = match sort_descending {
                 Some(true) => (IconName::SortDescending, theme.primary, 1.0),
                 Some(false) => (IconName::SortAscending, theme.primary, 1.0),
@@ -735,11 +847,15 @@ impl Render for GridView {
                         .child(self.key_column_label(&column.name))
                         .into_any_element()
                 } else {
+                    let header_position = show_position
+                        .then(|| self.state.column_order.get(index).copied().unwrap_or(index) + 1);
                     header_cell_text(
                         ui::grid_element_id(b"ghtx", self.state.id, index as u32, 0),
                         column,
                         width,
                         show_comments,
+                        self.column_has_filter(&column.name),
+                        header_position,
                         align,
                         theme,
                     )
@@ -978,6 +1094,46 @@ impl Render for GridView {
         } else {
             None
         };
+        // Display options (Options → 表格): whitespace symbols, same-value highlighting and
+        // data-type colouring. All three are off by default.
+        let show_whitespace = !key_page && self.show_whitespace_pref(cx);
+        let mark_occurrences = !key_page && self.mark_occurrences_pref(cx);
+        let type_colors: Option<Arc<Vec<Option<u32>>>> =
+            (self.colorize_types_pref(cx) && !key_page).then(|| {
+                let mut colors: Vec<Option<u32>> = self
+                    .state
+                    .columns
+                    .iter()
+                    .take(visible_count)
+                    .map(|column| Some(grid_data_type_color(&column.data_type, theme)))
+                    .collect();
+                colors.resize(widths.len(), None);
+                Arc::new(colors)
+            });
+        let mark_source: Option<(usize, usize, bool, GridColumnAlign, String)> = if mark_occurrences
+        {
+            self.state
+                .selection
+                .as_ref()
+                .filter(|selection| selection.is_single_cell())
+                .and_then(|selection| {
+                    let (row, col) = selection.active_cursor();
+                    if col < visible_count {
+                        let source_kind = self
+                            .state
+                            .columns
+                            .get(col)
+                            .map(|column| grid_column_alignment(&column.data_type))
+                            .unwrap_or(GridColumnAlign::Left);
+                        self.cell_mark_value(row, col)
+                            .map(|(is_null, text)| (row, col, is_null, source_kind, text))
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
         // Used to route the Tab/Shift+Tab cell actions from inside the (weak-context) list
         // closure back into `GridView`.
         let action_weak = self.self_weak.clone();
@@ -1078,6 +1234,9 @@ impl Render for GridView {
                         // test any column before the cell loop renders them (staged edits, previews
                         // and pending inserts participate, so the colors follow the live values).
                         let mut display_texts: Vec<String> = Vec::with_capacity(column_count);
+                        // Raw (not single-lined) text for the whitespace decoration and the
+                        // multi-line tooltip; only kept for the cells that need it.
+                        let mut raw_texts: Vec<Option<String>> = Vec::with_capacity(column_count);
                         let mut null_flags: Vec<bool> = Vec::with_capacity(column_count);
                         for index in 0..column_count {
                             if index >= visible_count {
@@ -1144,7 +1303,10 @@ impl Render for GridView {
                                 } else {
                                     value.as_display()
                                 };
-                                display_texts.push(if rendered.contains(['\r', '\n', '\t']) {
+                                let multiline = rendered.contains(['\r', '\n', '\t']);
+                                raw_texts
+                                    .push((show_whitespace || multiline).then(|| rendered.clone()));
+                                display_texts.push(if multiline {
                                     single_line(&rendered)
                                 } else {
                                     rendered
@@ -1202,7 +1364,9 @@ impl Render for GridView {
                                     }
                                 }
                             };
-                            let display = if display.contains(['\r', '\n', '\t']) {
+                            let multiline = display.contains(['\r', '\n', '\t']);
+                            raw_texts.push((show_whitespace || multiline).then(|| display.clone()));
+                            let display = if multiline {
                                 single_line(&display)
                             } else {
                                 display
@@ -1368,10 +1532,50 @@ impl Render for GridView {
                                 cell_rule.background.or(rule_colors.row.background);
                             let rule_foreground =
                                 cell_rule.foreground.or(rule_colors.row.foreground);
+                            let is_null = if insert.is_some() {
+                                !matches!(staged, Some(Some(_)))
+                            } else {
+                                let cell = data_row.and_then(|data| {
+                                    source_cell(&rows, &column_order, data, index)
+                                });
+                                match (edited, &previewed) {
+                                    (Some(Some(_)), _) | (_, Some(_)) => false,
+                                    (Some(None), _) => true,
+                                    (None, None) => matches!(cell, Some(CellValue::Null)),
+                                }
+                            };
+                            // Only a pending insert's untouched column still shows what the server
+                            // would store, muted until typed.
+                            let align = column_aligns
+                                .get(index)
+                                .copied()
+                                .unwrap_or(GridColumnAlign::Left);
                             // The displayed text was resolved in the row's pre-pass (rules need
                             // every column before rendering); needed before the background so the
-                            // find session (and same-value marking) can test it.
+                            // find session and same-value marking can test it.
                             let display = display_texts.get(index).cloned().unwrap_or_default();
+                            let raw_source = raw_texts
+                                .get(index)
+                                .and_then(|value| value.as_ref())
+                                .map(String::as_str);
+                            // DBeaver's mark-cell-value-occurrences: when a single cell is selected
+                            // every other cell holding the same value gets backgroundMatched. The
+                            // coarse value kind (alignment class: numeric/boolean/string) must match
+                            // too, so numeric 1 and boolean 1 are not mistaken for equal objects.
+                            let mark_match = mark_source.as_ref().is_some_and(
+                                |(
+                                    source_row,
+                                    source_col,
+                                    source_null,
+                                    source_kind,
+                                    source_text,
+                                )| {
+                                    !(*source_row == row_index && *source_col == index)
+                                        && *source_null == is_null
+                                        && *source_kind == align
+                                        && source_text == &display
+                                },
+                            );
                             let find_match = find_active
                                 && find_in_scope
                                 && find_regex.as_ref().is_some_and(|regex| {
@@ -1379,7 +1583,8 @@ impl Render for GridView {
                                 });
                             let find_scope_bg =
                                 find_active && find_scoped.is_some() && find_in_scope;
-                            let find_tinted = find_match || find_scope_bg;
+                            let highlight_match = find_match || mark_match;
+                            let find_tinted = highlight_match || find_scope_bg;
                             // The cell's own background before selection/hover decoration, in
                             // DBeaver's getCellBackground order: edits/new rows, colour rules, or
                             // the row's alternating / pending state background.
@@ -1417,9 +1622,10 @@ impl Render for GridView {
                             } else if selected {
                                 selected_cell_color(normal_background)
                             } else if find_tinted {
-                                // DBeaver's find session: matching cells get backgroundMatched,
-                                // the in-selection scope rows the selection background.
-                                if find_match {
+                                // DBeaver's find session / same-value marking: matching cells get
+                                // backgroundMatched, the in-selection scope rows the selection
+                                // background.
+                                if highlight_match {
                                     theme.grid_match_bg
                                 } else {
                                     theme.grid_selection_bg
@@ -1437,25 +1643,7 @@ impl Render for GridView {
                             } else {
                                 normal_background
                             };
-                            let is_null = if insert.is_some() {
-                                !matches!(staged, Some(Some(_)))
-                            } else {
-                                let cell = data_row.and_then(|data| {
-                                    source_cell(&rows, &column_order, data, index)
-                                });
-                                match (edited, &previewed) {
-                                    (Some(Some(_)), _) | (_, Some(_)) => false,
-                                    (Some(None), _) => true,
-                                    (None, None) => matches!(cell, Some(CellValue::Null)),
-                                }
-                            };
 
-                            // Only a pending insert's untouched column still shows what the server
-                            // would store, muted until typed.
-                            let align = column_aligns
-                                .get(index)
-                                .copied()
-                                .unwrap_or(GridColumnAlign::Left);
                             // DBeaver frames the focused cell and the cell under the pointer with a
                             // 2px (grid focused) / 1px contrast rectangle and tints the hovered
                             // cell 12% toward that contrast colour (GridCellRenderer.paint).
@@ -1497,7 +1685,63 @@ impl Render for GridView {
                                 && !pressing_here
                                 && !is_null
                                 && is_hyperlink_text(&display);
+                            // Whitespace decoration (DBeaver's STATE_DECORATED): left-aligned text
+                            // cells only, replacing spaces and control characters with visible
+                            // symbols drawn in the blended disabled foreground.
+                            let decorated = (show_whitespace
+                                && matches!(align, GridColumnAlign::Left)
+                                && !bool_glyph
+                                && !hyperlink
+                                && !editing_here
+                                && !pressing_here
+                                && !is_null
+                                && !display.is_empty())
+                            .then(|| {
+                                let text = raw_source.unwrap_or(display.as_str());
+                                decorate_whitespace(text)
+                            });
+                            // DBeaver's LightGrid tooltip: a cell whose text is wider than the
+                            // column (or holds line breaks) offers its full value (capped to 250
+                            // chars + "..." like LightGrid.getCellToolTip).
+                            let tooltip_text = if !editing_here
+                                && !pressing_here
+                                && !bool_glyph
+                                && !is_null
+                                && !display.is_empty()
+                            {
+                                let text = raw_source.unwrap_or(display.as_str());
+                                let fk_extra = if fk_column_indices.contains_key(&index)
+                                    && data_row.is_some()
+                                    && insert.is_none()
+                                    && !row_deleted
+                                {
+                                    15.0
+                                } else {
+                                    0.0
+                                };
+                                let link_extra = if hyperlink { 16.0 } else { 0.0 };
+                                let available = (width - 12.0 - fk_extra - link_extra).max(1.0);
+                                let too_wide =
+                                    ui::approx_text_width(text.lines().next().unwrap_or(""))
+                                        > available;
+                                let multiline = text.contains(['\n', '\r']);
+                                (too_wide || multiline).then(|| {
+                                    let mut tip: String = text.chars().take(250).collect();
+                                    if text.chars().count() > 250 {
+                                        tip.push_str("...");
+                                    }
+                                    tip
+                                })
+                            } else {
+                                None
+                            };
                             let mut cell_element = div()
+                                .id(ui::grid_element_id(
+                                    b"gcel",
+                                    grid_id,
+                                    row_index as u32,
+                                    index as u32,
+                                ))
                                 .relative()
                                 .flex()
                                 .items_center()
@@ -1596,22 +1840,32 @@ impl Render for GridView {
                                     },
                                 );
                             }
-                            if editing_here || pressing_here {
+                            let fg_color = if editing_here || pressing_here {
                                 // The in-place editor reads as a normal field, not as a null cell.
-                                cell_element = cell_element.text_color(rgb(theme.text));
+                                theme.text
                             } else if selected {
-                                cell_element =
-                                    cell_element.text_color(rgb(theme.grid_selection_text));
+                                theme.grid_selection_text
                             } else if find_tinted {
                                 // DBeaver picks the contrast colour over the matched / scope bg.
-                                cell_element =
-                                    cell_element.text_color(rgb(contrast_color(cell_background)));
-                            } else if is_null {
-                                cell_element = cell_element
-                                    .text_color(rgb(theme.text_null))
-                                    .font_weight(FontWeight::THIN);
+                                contrast_color(cell_background)
                             } else if !row_deleted && let Some(color) = rule_foreground {
-                                cell_element = cell_element.text_color(rgb(color));
+                                color
+                            } else if is_null {
+                                theme.text_null
+                            } else if let Some(color) = type_colors
+                                .as_ref()
+                                .and_then(|colors| colors.get(index).copied().flatten())
+                            {
+                                color
+                            } else {
+                                theme.text
+                            };
+                            cell_element = cell_element.text_color(rgb(fg_color));
+                            let dim_null = is_null
+                                && !(editing_here || pressing_here || selected || find_tinted)
+                                && (row_deleted || rule_foreground.is_none());
+                            if dim_null {
+                                cell_element = cell_element.font_weight(FontWeight::THIN);
                             }
                             if editing_here {
                                 let next_weak = action_weak.clone();
@@ -1730,6 +1984,27 @@ impl Render for GridView {
                                         cell_element = cell_element
                                             .justify_end()
                                             .child(div().flex_none().child(display));
+                                    } else if let Some((decorated, ranges)) = decorated {
+                                        let special_color =
+                                            ui::blend_color(fg_color, cell_background, 50);
+                                        let highlights = ranges.into_iter().map(|(start, end)| {
+                                            (
+                                                start..end,
+                                                HighlightStyle {
+                                                    color: Some(rgb(special_color).into()),
+                                                    ..Default::default()
+                                                },
+                                            )
+                                        });
+                                        let styled = StyledText::new(SharedString::from(decorated))
+                                            .with_highlights(highlights);
+                                        cell_element = cell_element.child(
+                                            div()
+                                                .w_full()
+                                                .min_w(px(0.0))
+                                                .overflow_hidden()
+                                                .child(styled),
+                                        );
                                     } else {
                                         // Constrain the value to the cell's padded content box:
                                         // gpui's overflow clip is the border box, so an
@@ -1844,6 +2119,9 @@ impl Render for GridView {
                                 };
                                 cell_element =
                                     cell_element.child(frame.border_color(rgb(line_color)));
+                            }
+                            if let Some(tooltip) = tooltip_text {
+                                cell_element = cell_element.tooltip(ui::text_tooltip(tooltip));
                             }
                             if frozen_split > 0 && index >= frozen_split {
                                 scrolling_row_cells.push(cell_element.into_any_element());
@@ -2428,6 +2706,121 @@ fn is_hyperlink_text(text: &str) -> bool {
             .any(|character| character.is_whitespace() || character.is_control())
 }
 
+/// DBeaver's `GridCellRenderer.SPECIAL_CHARACTERS_MAP`, in its match order: whitespace and
+/// control characters become visible symbols in the whitespace-decoration mode.
+const SPECIAL_CHARACTERS: &[(&str, &str)] = &[
+    (" ", "·"),
+    ("\r\n", "¶"),
+    ("\r", "¶"),
+    ("\n", "¶"),
+    ("\t", "»"),
+    ("\u{3000}", "°"),
+    ("\u{200b}", "█"),
+    ("\0", "NUL"),
+    ("\u{1}", "SOH"),
+    ("\u{2}", "STX"),
+    ("\u{3}", "ETX"),
+    ("\u{4}", "EOT"),
+    ("\u{5}", "ENQ"),
+    ("\u{6}", "ACK"),
+    ("\u{7}", "BEL"),
+    ("\u{8}", "BS"),
+    ("\u{b}", "VT"),
+    ("\u{c}", "FF"),
+    ("\u{e}", "SO"),
+    ("\u{f}", "SI"),
+    ("\u{10}", "DLE"),
+    ("\u{11}", "DC1"),
+    ("\u{12}", "DC2"),
+    ("\u{13}", "DC3"),
+    ("\u{14}", "DC4"),
+    ("\u{15}", "NAK"),
+    ("\u{16}", "SYN"),
+    ("\u{17}", "ETB"),
+    ("\u{18}", "CAN"),
+    ("\u{19}", "EM"),
+    ("\u{1a}", "SUB"),
+    ("\u{1b}", "ESC"),
+    ("\u{1c}", "FS"),
+    ("\u{1d}", "GS"),
+    ("\u{1e}", "RS"),
+    ("\u{1f}", "US"),
+    ("\u{7f}", "DEL"),
+];
+
+/// Map a cell's text to its whitespace-decorated form (DBeaver's `drawCellTextDecorated`) and
+/// return the decorated string plus the byte ranges of the replacement symbols (which are drawn
+/// in the blended disabled foreground). The walked prefix is capped well beyond any column width
+/// so a huge value cannot cost a full scan.
+fn decorate_whitespace(text: &str) -> (String, Vec<(usize, usize)>) {
+    let text = if text.len() > 4000 {
+        let mut end = 4000;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        &text[..end]
+    } else {
+        text
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index < text.len() {
+        let rest = &text[index..];
+        let mut matched = None;
+        for &(expected, replacement) in SPECIAL_CHARACTERS {
+            if rest.starts_with(expected) {
+                matched = Some((expected.len(), replacement));
+                break;
+            }
+        }
+        if let Some((len, replacement)) = matched {
+            let start = out.len();
+            out.push_str(replacement);
+            ranges.push((start, out.len()));
+            index += len;
+        } else {
+            let character = rest.chars().next().unwrap();
+            out.push(character);
+            index += character.len_utf8();
+        }
+    }
+    (out, ranges)
+}
+
+/// The data-type colouring colour for a column (DBeaver's `colorizeDataTypes` foregrounds).
+fn grid_data_type_color(data_type: &str, theme: Theme) -> u32 {
+    let base = data_type
+        .split(['(', ' ', '\t'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if base == "boolean" || base == "bool" || base == "bit" {
+        theme.grid_type_boolean
+    } else if is_temporal_type(data_type) || base.starts_with("time") || base.starts_with("date") {
+        theme.grid_type_datetime
+    } else if is_numeric_data_type(data_type) {
+        theme.grid_type_numeric
+    } else if matches!(
+        base.as_str(),
+        "binary"
+            | "varbinary"
+            | "blob"
+            | "tinyblob"
+            | "mediumblob"
+            | "longblob"
+            | "bytea"
+            | "raw"
+            | "longraw"
+            | "image"
+            | "bfile"
+    ) {
+        theme.grid_type_binary
+    } else {
+        theme.grid_type_string
+    }
+}
+
 /// One grid header cell's text: the field name, with the field's comment under it when the 数据
 /// option is on (the data type itself stays in the header's type icon and the tooltip). Every line
 /// is clipped to the column, and hovering always offers the full details — name, type and comment —
@@ -2437,10 +2830,23 @@ fn header_cell_text(
     column: &dbear_core::ColumnInfo,
     width: f32,
     show_comments: bool,
+    filtered: bool,
+    position: Option<usize>,
     align: GridColumnAlign,
     theme: Theme,
 ) -> AnyElement {
-    let name = column.name.clone();
+    // DBeaver's 显示列位置 appends the column's ordinal position ("name (3)") to the header
+    // label; the tooltip still quotes the bare field name.
+    let name = match position {
+        Some(position) => format!("{} ({position})", column.name),
+        None => column.name.clone(),
+    };
+    // DBeaver's getFont bolds the header of a column that carries a filter condition.
+    let weight = if filtered {
+        FontWeight::BOLD
+    } else {
+        FontWeight::SEMIBOLD
+    };
     // The comment line is only painted when the 数据 option is on. The header's type icon, sort
     // badge and filter funnel sit beside the name, so subtract the same chrome the width fitting
     // reserves.
@@ -2455,7 +2861,7 @@ fn header_cell_text(
     let tooltip = (name_cut || comment_cut || has_details).then(|| {
         let mut tooltip =
             String::with_capacity(name.len() + column.data_type.len() + column.comment.len() + 2);
-        tooltip.push_str(&name);
+        tooltip.push_str(&column.name);
         if !column.data_type.is_empty() {
             tooltip.push('\n');
             tooltip.push_str(&column.data_type);
@@ -2489,12 +2895,7 @@ fn header_cell_text(
             })
             .w_full()
             .min_w(px(0.0))
-            .child(
-                div()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
-            );
+            .child(div().truncate().font_weight(weight).child(name));
         if comment_shown {
             lines = lines.child(
                 div()
@@ -2508,7 +2909,7 @@ fn header_cell_text(
     } else {
         // A right-aligned header hugs the right edge; an over-long name clips at its left so the
         // visible tail keeps matching the clipped numeric values below it.
-        let name_line = || div().font_weight(FontWeight::SEMIBOLD).child(name.clone());
+        let name_line = || div().font_weight(weight).child(name.clone());
         match align {
             GridColumnAlign::Right => div()
                 .w_full()
@@ -2530,7 +2931,7 @@ fn header_cell_text(
                 .w_full()
                 .min_w(px(0.0))
                 .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(weight)
                 .child(name)
                 .into_any_element(),
         }
@@ -2541,6 +2942,36 @@ fn header_cell_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whitespace_decoration_maps_visible_symbols() {
+        let (text, ranges) = decorate_whitespace("a b\tc\n");
+        assert_eq!(text, "a·b»c¶");
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(&text[ranges[0].0..ranges[0].1], "·");
+        let (text, ranges) = decorate_whitespace("plain");
+        assert_eq!(text, "plain");
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn data_type_colors_follow_column_kinds() {
+        let theme = Theme::light();
+        assert_eq!(
+            grid_data_type_color("integer", theme),
+            theme.grid_type_numeric
+        );
+        assert_eq!(
+            grid_data_type_color("timestamp with time zone", theme),
+            theme.grid_type_datetime
+        );
+        assert_eq!(grid_data_type_color("bytea", theme), theme.grid_type_binary);
+        assert_eq!(
+            grid_data_type_color("boolean", theme),
+            theme.grid_type_boolean
+        );
+        assert_eq!(grid_data_type_color("text", theme), theme.grid_type_string);
+    }
 
     #[test]
     fn hyperlink_text_matches_dbeaver_url_rule() {
