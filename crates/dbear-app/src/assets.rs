@@ -409,6 +409,28 @@ impl AssetSource for Assets {
             "icons/row_edit.svg" => Some(include_bytes!("../assets/icons/row_edit.svg")),
             "icons/configuration.svg" => Some(include_bytes!("../assets/icons/configuration.svg")),
             "icons/compile.svg" => Some(include_bytes!("../assets/icons/compile.svg")),
+            "icons/sql_exec.svg" => Some(include_bytes!("../assets/icons/sql_exec.svg")),
+            "icons/sql_exec_new.svg" => Some(include_bytes!("../assets/icons/sql_exec_new.svg")),
+            "icons/sql_script_exec.svg" => {
+                Some(include_bytes!("../assets/icons/sql_script_exec.svg"))
+            }
+            "icons/sql_script_exec_new.svg" => {
+                Some(include_bytes!("../assets/icons/sql_script_exec_new.svg"))
+            }
+            "icons/sql_plan.svg" => Some(include_bytes!("../assets/icons/sql_plan.svg")),
+            "icons/sql_cancel.svg" => Some(include_bytes!("../assets/icons/sql_cancel.svg")),
+            "icons/page_data_grid.svg" => {
+                Some(include_bytes!("../assets/icons/page_data_grid.svg"))
+            }
+            "icons/page_explain_plan.svg" => {
+                Some(include_bytes!("../assets/icons/page_explain_plan.svg"))
+            }
+            "icons/page_output.svg" => Some(include_bytes!("../assets/icons/page_output.svg")),
+            "icons/page_error.svg" => Some(include_bytes!("../assets/icons/page_error.svg")),
+            "icons/variable.svg" => Some(include_bytes!("../assets/icons/variable.svg")),
+            "icons/toggle_outline.svg" => {
+                Some(include_bytes!("../assets/icons/toggle_outline.svg"))
+            }
             "icons/gear.svg" => Some(include_bytes!("../assets/icons/gear.svg")),
             "icons/settings.svg" => Some(include_bytes!("../assets/icons/settings.svg")),
             "icons/code.svg" => Some(include_bytes!("../assets/icons/code.svg")),

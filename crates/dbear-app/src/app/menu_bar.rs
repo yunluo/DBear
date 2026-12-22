@@ -713,9 +713,20 @@ impl AppView {
                 }),
             ));
             format.push(self.app_item(
+                t!("keymap.query.toggle_block_comment").to_string(),
+                None,
+                self.command_shortcut_label("query.toggle_block_comment", os),
+                true,
+                cx.listener(move |this, _event, window, cx| {
+                    this.edit_query_lines(index, window, cx, |text, selection| {
+                        Some(line_edit::toggle_block_comment(text, selection))
+                    });
+                }),
+            ));
+            format.push(self.app_item(
                 t!("menu.format_sql").to_string(),
                 Some("icons/format_sql.svg"),
-                None,
+                self.command_shortcut_label("query.format", os),
                 true,
                 cx.listener(|this, _event, window, cx| this.format_query(window, cx)),
             ));
@@ -956,6 +967,53 @@ impl AppView {
             window,
             cx,
         ));
+        // DBeaver's SQLEditorContributor adds the SQL editor navigation commands to the
+        // Navigate menu: previous/next query and the matching-bracket pair.
+        if let Some(query_index) = self.active_query
+            && self
+                .queries
+                .get(query_index)
+                .is_some_and(|tab| tab.routine.is_none() && tab.view.is_none())
+        {
+            items.push(Self::app_separator());
+            items.push(self.app_item(
+                t!("menu.navigate.query_next").to_string(),
+                Some("icons/arrow-down.svg"),
+                self.command_shortcut_label("query.query_next", os),
+                true,
+                cx.listener(move |this, _event, window, cx| {
+                    this.jump_query_statement(query_index, true, window, cx);
+                }),
+            ));
+            items.push(self.app_item(
+                t!("menu.navigate.query_prev").to_string(),
+                Some("icons/arrow-up.svg"),
+                self.command_shortcut_label("query.query_prev", os),
+                true,
+                cx.listener(move |this, _event, window, cx| {
+                    this.jump_query_statement(query_index, false, window, cx);
+                }),
+            ));
+            items.push(Self::app_separator());
+            items.push(self.app_item(
+                t!("menu.navigate.goto_matching_bracket").to_string(),
+                Some("icons/locate.svg"),
+                self.command_shortcut_label("query.goto_matching_bracket", os),
+                true,
+                cx.listener(move |this, _event, window, cx| {
+                    this.jump_matching_bracket(query_index, false, window, cx);
+                }),
+            ));
+            items.push(self.app_item(
+                t!("menu.navigate.select_to_matching_bracket").to_string(),
+                Some("icons/locate.svg"),
+                self.command_shortcut_label("query.select_to_matching_bracket", os),
+                true,
+                cx.listener(move |this, _event, window, cx| {
+                    this.jump_matching_bracket(query_index, true, window, cx);
+                }),
+            ));
+        }
         items
     }
 
@@ -1040,7 +1098,7 @@ impl AppView {
             items.push(Self::app_separator());
             items.push(self.app_item(
                 t!("query.run_statement").to_string(),
-                Some("icons/run.svg"),
+                Some("icons/sql_exec.svg"),
                 self.command_shortcut_label("query.run_selected", os),
                 run_enabled,
                 cx.listener(|this, _event, _window, cx| {
@@ -1048,23 +1106,60 @@ impl AppView {
                 }),
             ));
             items.push(self.app_item(
+                t!("query.run_statement_new_tab").to_string(),
+                Some("icons/sql_exec_new.svg"),
+                self.command_shortcut_label("query.run_new_tab", os),
+                run_enabled,
+                cx.listener(|this, _event, _window, cx| {
+                    this.run_query_new_tab(RunScope::SelectionOrStatement, cx)
+                }),
+            ));
+            items.push(self.app_item(
                 t!("query.run_script").to_string(),
-                Some("icons/code.svg"),
+                Some("icons/sql_script_exec.svg"),
                 self.command_shortcut_label("query.run_script", os),
                 run_enabled,
                 cx.listener(|this, _event, _window, cx| this.run_query(RunScope::All, cx)),
             ));
             items.push(self.app_item(
+                t!("query.run_script_new_tab").to_string(),
+                Some("icons/sql_script_exec_new.svg"),
+                self.command_shortcut_label("query.run_script_new_tab", os),
+                run_enabled,
+                cx.listener(|this, _event, _window, cx| this.run_script_new_tab(cx)),
+            ));
+            items.push(self.app_item(
+                t!("query.run_script_from_position").to_string(),
+                Some("icons/sql_script_exec.svg"),
+                self.command_shortcut_label("query.run_script_from_position", os),
+                run_enabled,
+                cx.listener(|this, _event, _window, cx| this.run_script_from_position(cx)),
+            ));
+            items.push(self.app_item(
                 t!("menu.sql_editor.cancel_query").to_string(),
-                Some("icons/stop.svg"),
+                Some("icons/sql_cancel.svg"),
                 None,
                 running,
                 cx.listener(|this, _event, _window, cx| this.stop_query(cx)),
             ));
+            items.push(self.app_item(
+                t!("query.run_count").to_string(),
+                Some("icons/compile.svg"),
+                self.command_shortcut_label("query.run_count", os),
+                run_enabled,
+                cx.listener(|this, _event, _window, cx| this.run_query_count(cx)),
+            ));
+            items.push(self.app_item(
+                t!("query.run_expression").to_string(),
+                Some("icons/sql_exec.svg"),
+                self.command_shortcut_label("query.run_expression", os),
+                run_enabled,
+                cx.listener(|this, _event, _window, cx| this.run_query_expression(cx)),
+            ));
             items.push(Self::app_separator());
             items.push(self.app_item(
                 t!("query.explain").to_string(),
-                Some("icons/explain.svg"),
+                Some("icons/sql_plan.svg"),
                 self.command_shortcut_label("query.explain", os),
                 run_enabled,
                 cx.listener(|this, _event, _window, cx| this.explain_query(cx)),
@@ -1095,17 +1190,82 @@ impl AppView {
             items.push(self.app_submenu(
                 t!("menu.sql_editor.layout").to_string(),
                 Some("icons/maximize.svg"),
-                vec![self.app_item(
-                    t!("menu.sql_editor.maximize_result").to_string(),
-                    Some("icons/maximize.svg"),
-                    None,
-                    true,
-                    cx.listener(|this, _event, _window, cx| {
-                        if let Some(index) = this.active_query {
-                            this.toggle_query_result_maximize(index, cx);
-                        }
-                    }),
-                )],
+                vec![
+                    self.app_item(
+                        t!("query.context.toggle_result_panel").to_string(),
+                        Some("icons/panel-right.svg"),
+                        self.command_shortcut_label("query.toggle_result_panel", os),
+                        true,
+                        cx.listener(|this, _event, _window, cx| {
+                            if let Some(index) = this.active_query {
+                                this.toggle_query_result_panel(index, cx);
+                            }
+                        }),
+                    ),
+                    self.app_item(
+                        t!("menu.sql_editor.maximize_result").to_string(),
+                        Some("icons/maximize.svg"),
+                        self.command_shortcut_label("query.maximize_result_panel", os),
+                        true,
+                        cx.listener(|this, _event, _window, cx| {
+                            if let Some(index) = this.active_query {
+                                this.toggle_query_result_maximize(index, cx);
+                            }
+                        }),
+                    ),
+                ],
+                window,
+                cx,
+            ));
+            items.push(self.app_submenu(
+                t!("query.context.panels").to_string(),
+                Some("icons/page_output.svg"),
+                vec![
+                    self.app_item(
+                        t!("query.panel.output").to_string(),
+                        Some("icons/page_output.svg"),
+                        self.command_shortcut_label("query.show_output", os),
+                        true,
+                        cx.listener(|this, _event, _window, cx| {
+                            if let Some(index) = this.active_query {
+                                this.toggle_sql_extra_panel(index, SqlExtraPanel::Output, cx);
+                            }
+                        }),
+                    ),
+                    self.app_item(
+                        t!("query.panel.execution_log").to_string(),
+                        Some("icons/page_error.svg"),
+                        self.command_shortcut_label("query.show_execution_log", os),
+                        true,
+                        cx.listener(|this, _event, _window, cx| {
+                            if let Some(index) = this.active_query {
+                                this.toggle_sql_extra_panel(index, SqlExtraPanel::ExecutionLog, cx);
+                            }
+                        }),
+                    ),
+                    self.app_item(
+                        t!("query.panel.variables").to_string(),
+                        Some("icons/variable.svg"),
+                        self.command_shortcut_label("query.show_variables", os),
+                        true,
+                        cx.listener(|this, _event, _window, cx| {
+                            if let Some(index) = this.active_query {
+                                this.toggle_sql_extra_panel(index, SqlExtraPanel::Variables, cx);
+                            }
+                        }),
+                    ),
+                    self.app_item(
+                        t!("query.panel.outline").to_string(),
+                        Some("icons/toggle_outline.svg"),
+                        self.command_shortcut_label("query.show_outline", os),
+                        true,
+                        cx.listener(|this, _event, _window, cx| {
+                            if let Some(index) = this.active_query {
+                                this.toggle_sql_extra_panel(index, SqlExtraPanel::Outline, cx);
+                            }
+                        }),
+                    ),
+                ],
                 window,
                 cx,
             ));

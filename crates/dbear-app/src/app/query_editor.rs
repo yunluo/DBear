@@ -293,6 +293,11 @@ impl AppView {
                 this.activate_query(index, cx);
                 this.explain_query(cx);
             }))
+            .on_action(cx.listener(move |this, _: &FormatQuery, window, cx| {
+                // DBeaver's content.format (Ctrl+Shift+F): beautify the query script.
+                this.activate_query(index, cx);
+                this.format_query(window, cx);
+            }))
             .on_action(cx.listener(move |this, _: &AcceptCompletion, window, cx| {
                 // Tab confirms the completion popup exactly like Enter. The kit has no Tab
                 // handling of its own, so when no popup is open the keystroke is left to
@@ -934,48 +939,9 @@ impl AppView {
             self.driver_dialect(connection) == dbear_core::DriverDialect::Mysql
         })
     }
-
-    /// The toolbar's run timer: live while the query runs, then how long the last run took.
-    pub(super) fn query_timer(&mut self, index: usize, cx: &mut Context<'_, Self>) -> AnyElement {
-        let theme = self.theme;
-        let Some(tab) = self.queries.get(index) else {
-            return div().into_any_element();
-        };
-        let (elapsed, running) = match (tab.run_started, tab.last_elapsed) {
-            (Some(started), _) if tab.running => (Some(started.elapsed()), true),
-            (_, last) => (last, false),
-        };
-        if running && !self.query_timer_scheduled {
-            // Tick 4×/s while the query runs. Each tick notifies the whole AppView (the timer is
-            // drawn in the toolbar), so a long query used to force a full re-render ten times a
-            // second; 250 ms is still smooth for a timer readout (长查询期间 100ms 全量重渲染).
-            self.query_timer_scheduled = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(250))
-                    .await;
-                let _ = this.update(cx, |view, cx| {
-                    view.query_timer_scheduled = false;
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        div()
-            .flex_none()
-            .px_2()
-            .text_size(px(11.5))
-            .text_color(rgb(if running {
-                theme.text
-            } else {
-                theme.text_muted
-            }))
-            .children(elapsed.map(format_elapsed))
-            .into_any_element()
-    }
 }
 
-/// A run time as the query toolbar and the 信息 tab show it: milliseconds under a minute
+/// A run time as the grid footer and the 统计 tab show it: milliseconds under a minute
 /// (`835 ms`, `12450 ms`), then minutes and seconds (`2 min 05 s`).
 pub(super) fn format_elapsed(elapsed: std::time::Duration) -> String {
     let millis = elapsed.as_millis();

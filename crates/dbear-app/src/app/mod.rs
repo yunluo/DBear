@@ -45,9 +45,10 @@ use crate::runtime::Runtime;
 use crate::session::{
     BatchQuery, BatchResult, BatchTarget, BatchTargetState, Category, CategoryExpansion, CellRange,
     CellSelection, ConnectionNode, ConnectionStatus, DatabaseNode, EditAction, GridFieldLayout,
-    GridState, Loadable, QueryHistoryEntry, QueryResultPlan, QueryResultSummary, QueryTab,
-    RoutineTab, RoutineTabState, RunEntry, RunScope, SortRule, TableTreeDetails, ViewExplainTab,
-    ViewTab, ViewTabState, compute_column_widths_with, page_column_widths_with,
+    GridState, Loadable, QueryHistoryEntry, QueryResultPlan, QueryResultSummary, QueryRunOptions,
+    QueryTab, QueryTransform, RoutineTab, RoutineTabState, RunEntry, RunScope, SortRule,
+    SqlExtraPanel, TableTreeDetails, ViewExplainTab, ViewTab, ViewTabState,
+    compute_column_widths_with, page_column_widths_with,
 };
 use crate::sql::{self, SqlToken};
 use crate::theme::{ConnectionColor, Theme, UserTheme};
@@ -152,7 +153,31 @@ gpui::actions!(
         DuplicateLines,
         SwapLineUp,
         MoveLinesUp,
-        MoveLinesDown
+        MoveLinesDown,
+        /// DBeaver's 在新标签页中执行 SQL / 执行脚本的新标签页变体。
+        RunInNewTab,
+        RunScriptNewTab,
+        /// DBeaver's 从该位置执行 SQL 脚本。
+        RunScriptFromPosition,
+        /// DBeaver's 选择行数 / 计算 SQL 表达式的值.
+        RunCount,
+        RunExpression,
+        /// DBeaver's 格式化 SQL (`content.format`, Ctrl+Shift+F).
+        FormatQuery,
+        /// DBeaver's SQL 编辑器 key commands.
+        ToggleBlockComment,
+        QueryNext,
+        QueryPrev,
+        GotoMatchingBracket,
+        SelectToMatchingBracket,
+        ToggleResultPanel,
+        MaximizeResultPanel,
+        ToggleWordWrap,
+        ShowOutput,
+        ShowExecutionLog,
+        ShowVariables,
+        ShowOutline,
+        CloseResultTab
     ]
 );
 
@@ -2112,8 +2137,8 @@ struct ParamBindDialog {
     /// The query tab's stable id, checked on submit so a tab list changed while the dialog was
     /// open (closed tab, shifted index) never resumes another tab's run.
     tab_id: u64,
-    /// 解释执行计划 mode: wrap the bound statement in the engine's `EXPLAIN`.
-    plan: bool,
+    /// How the run differs from the plain execute action (plan / new tab / transformer).
+    options: QueryRunOptions,
     /// Run on every connection of the tab's tree group, one result page per connection.
     group: bool,
     /// The script as typed, before substitution.
@@ -2664,7 +2689,7 @@ enum PendingSafetyRun {
         /// The query tab's stable id, resolved on confirm so a tab list changed while the
         /// prompt was open never resumes another tab's run.
         tab_id: u64,
-        plan: bool,
+        options: QueryRunOptions,
         original: String,
     },
     /// Group query: resume with the script and any bound parameter values.
@@ -3189,8 +3214,6 @@ pub struct AppView {
     query_rename_focus_pending: bool,
     /// Focus target for the query file list, so F2 / Ctrl+C / Ctrl+V reach it.
     query_list_focus: FocusHandle,
-    /// A repaint is scheduled for the running query's timer.
-    query_timer_scheduled: bool,
     /// The settings changed and the debounced background save will pick them up.
     settings_dirty: bool,
     /// The debounced settings save is already waiting; further changes just mark `settings_dirty`.
@@ -3320,6 +3343,20 @@ pub struct AppView {
             u64,
             String,
             Vec<(std::ops::Range<usize>, query_editor::InfoSpan)>,
+        ),
+    >,
+    /// Cached 变量 panel rows per query tab (`sql_revision`, MySQL lexer, rows). Cleared when the
+    /// tab's remembered parameter values change (Bind parameters submit).
+    query_variables_cache:
+        std::collections::HashMap<u64, (u64, bool, Vec<query_panels::SqlVariableRow>)>,
+    /// Cached 大纲 panel entries per query tab (`sql_revision`, MySQL lexer, dialect, entries).
+    query_outline_cache: std::collections::HashMap<
+        u64,
+        (
+            u64,
+            bool,
+            dbear_core::DriverDialect,
+            Vec<query_panels::OutlineEntry>,
         ),
     >,
     /// Debounce generation for the per-keystroke completion-catalog warm (`on_query_editor_changed`
@@ -4113,6 +4150,7 @@ mod props_bar;
 mod props_edit;
 mod query;
 mod query_editor;
+mod query_panels;
 mod query_view;
 pub(crate) mod redis_lex;
 mod resources;
@@ -4578,7 +4616,6 @@ impl AppView {
             query_rename_blur: None,
             query_rename_focus_pending: false,
             query_list_focus: cx.focus_handle(),
-            query_timer_scheduled: false,
             settings_dirty: false,
             settings_save_scheduled: false,
             query_sort: QuerySort::default(),
@@ -4673,6 +4710,8 @@ impl AppView {
             grid_focus_pending: false,
             query_editors: Vec::new(),
             query_info_cache: std::collections::HashMap::new(),
+            query_variables_cache: std::collections::HashMap::new(),
+            query_outline_cache: std::collections::HashMap::new(),
             query_warm_generation: 0,
             preview_editors: std::collections::HashMap::new(),
             preview_decorations: std::collections::HashMap::new(),

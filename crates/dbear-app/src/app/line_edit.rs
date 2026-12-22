@@ -112,6 +112,41 @@ pub(super) fn toggle_comment(text: &str, selection: Range<usize>, hash_comments:
     }
 }
 
+/// Toggle a block comment (`/* … */`) around the selection, mirroring DBeaver's
+/// `ToggleMultiLineCommentHandler`: a selection already wrapped in `/* … */` (ignoring leading /
+/// trailing whitespace) is unwrapped, otherwise it is wrapped. An empty selection inserts `/**/`
+/// with the caret between the markers.
+pub(super) fn toggle_block_comment(text: &str, selection: Range<usize>) -> LineEdit {
+    if selection.is_empty() {
+        return LineEdit {
+            range: selection.clone(),
+            text: "/**/".to_string(),
+            selection: selection.start + 2..selection.start + 2,
+        };
+    }
+    let selected = &text[selection.clone()];
+    let trimmed = selected.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("/*")
+        .and_then(|rest| rest.strip_suffix("*/"))
+    {
+        let inner = inner.trim();
+        let start = selection.start + (selected.len() - selected.trim_start().len());
+        return LineEdit {
+            range: selection,
+            text: inner.to_string(),
+            selection: start..start + inner.len(),
+        };
+    }
+    let wrapped = format!("/*{selected}*/");
+    let end = selection.start + wrapped.len();
+    LineEdit {
+        range: selection.clone(),
+        text: wrapped,
+        selection: selection.start..end,
+    }
+}
+
 /// Duplicate the selection after itself (selecting the copy), or with nothing selected duplicate
 /// the caret's line below it, keeping the caret's column on the copy.
 pub(super) fn duplicate(text: &str, selection: Range<usize>) -> LineEdit {
@@ -237,6 +272,20 @@ mod tests {
         assert_eq!(commented, "SELECT a, /* b */ FROM t");
         let edit = toggle_comment(&commented, 10..17, false);
         assert_eq!(apply(&commented, &edit), text);
+    }
+
+    #[test]
+    fn toggle_block_comment_wraps_and_unwraps_the_selection() {
+        let text = "SELECT 1;\nSELECT 2;";
+        let edit = toggle_block_comment(text, 0..text.len());
+        let wrapped = apply(text, &edit);
+        assert_eq!(wrapped, "/*SELECT 1;\nSELECT 2;*/");
+        let edit = toggle_block_comment(&wrapped, 0..wrapped.len());
+        assert_eq!(apply(&wrapped, &edit), text);
+        // An empty selection inserts the marker pair and puts the caret inside it.
+        let edit = toggle_block_comment(text, 3..3);
+        assert_eq!(apply(text, &edit), "SEL/**/ECT 1;\nSELECT 2;");
+        assert_eq!(edit.selection, 5..5);
     }
 
     #[test]

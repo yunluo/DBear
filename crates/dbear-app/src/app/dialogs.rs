@@ -596,7 +596,7 @@ impl AppView {
         match prompt.pending {
             PendingSafetyRun::Query {
                 tab_id,
-                plan,
+                options,
                 original,
             } => {
                 // Resolve by stable id: a closed or shifted tab list must never resume the SQL
@@ -604,7 +604,7 @@ impl AppView {
                 let Some(index) = self.queries.iter().position(|tab| tab.id == tab_id) else {
                     return;
                 };
-                self.execute_query_source_now(index, plan, original, cx);
+                self.execute_query_source_now(index, options, original, cx);
             }
             PendingSafetyRun::GroupQuery {
                 tab_id,

@@ -841,6 +841,105 @@ pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> Str
     sql[start..].to_string()
 }
 
+/// The byte ranges of the top-level statements in `sql` (untrimmed, delimiters excluded),
+/// using the same quotation, comment and Oracle PL/SQL block rules as [`current_statement`].
+/// Empty or comment-only entries are left for the caller to trim/filter.
+pub fn statement_spans(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Range<usize>> {
+    let oracle_plsql = dialect == DriverDialect::Oracle;
+    let bytes = sql.as_bytes();
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    let mut state = ScanState::Normal;
+    let mut depth: i32 = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match state {
+            ScanState::Normal => match byte {
+                b'\'' => state = ScanState::Single,
+                b'"' => state = ScanState::Double,
+                b'`' => state = ScanState::Backtick,
+                b'#' => state = ScanState::LineComment,
+                b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                    state = ScanState::LineComment;
+                    index += 1;
+                }
+                b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                    state = ScanState::BlockComment;
+                    index += 1;
+                }
+                b'q' | b'Q' if bytes.get(index + 1) == Some(&b'\'') => {
+                    if let Some(end) = q_quote_end(bytes, index) {
+                        index = end.saturating_sub(1);
+                    }
+                }
+                b'$' => {
+                    if let Some(end) = dollar_quote_end(bytes, index) {
+                        index = end.saturating_sub(1);
+                    }
+                }
+                b';' => {
+                    if depth <= 0 {
+                        spans.push(start..index);
+                        start = index + 1;
+                    }
+                }
+                byte if oracle_plsql
+                    && (byte.is_ascii_alphabetic() || byte == b'_')
+                    && (index == 0 || !is_sql_word_char(bytes[index - 1])) =>
+                {
+                    let mut end = index;
+                    while end < bytes.len() && is_sql_word_char(bytes[end]) {
+                        end += 1;
+                    }
+                    match sql[index..end].to_ascii_uppercase().as_str() {
+                        "BEGIN" | "CASE" | "LOOP" | "IF" => depth += 1,
+                        "END" => depth = (depth - 1).max(0),
+                        _ => {}
+                    }
+                    index = end.saturating_sub(1);
+                }
+                _ => {}
+            },
+            ScanState::Single => {
+                if byte == b'\\' {
+                    index += 1;
+                } else if byte == b'\'' {
+                    state = ScanState::Normal;
+                }
+            }
+            ScanState::Double => {
+                if byte == b'\\' {
+                    index += 1;
+                } else if byte == b'"' {
+                    state = ScanState::Normal;
+                }
+            }
+            ScanState::Backtick => {
+                if byte == b'`' {
+                    state = ScanState::Normal;
+                }
+            }
+            ScanState::LineComment => {
+                if byte == b'\n' {
+                    state = ScanState::Normal;
+                }
+            }
+            ScanState::BlockComment => {
+                if byte == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                    state = ScanState::Normal;
+                    index += 1;
+                }
+            }
+        }
+        index += 1;
+    }
+    if start < sql.len() {
+        spans.push(start..sql.len());
+    }
+    spans
+}
+
 #[derive(Clone, Copy)]
 enum ScanState {
     Normal,

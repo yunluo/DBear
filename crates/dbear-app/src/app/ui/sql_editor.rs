@@ -313,6 +313,24 @@ impl SqlEditor {
         (range.start, range.end)
     }
 
+    /// Move the caret or selection to `range` and focus the editor (query navigation, matching
+    /// brackets and outline jumps). The range must lie on char boundaries of the current text.
+    pub(crate) fn set_selection(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.state.clone() else {
+            return;
+        };
+        state.update(cx, |state, cx| {
+            state.set_selected_range(range, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     /// Apply a line edit (comment toggle, duplicate, move, swap) computed from the current text and
     /// selection, as one undoable replacement, then restore the edit's selection. `edit` returning
     /// `None` (e.g. moving the first line up) leaves the document alone.
@@ -746,25 +764,98 @@ fn highlight_palette(cx: &App) -> [Option<gpui::HighlightStyle>; 5] {
     ["keyword", "function", "string", "number", "comment"].map(|name| syntax_style(cx, name))
 }
 
-/// The SQL editor's right-click menu: the app's 运行已选择的 first, then the standard edit items.
-/// 运行 and 重做 are deliberately left out — the full run is the toolbar's/`Ctrl+Enter`'s job and
-/// redo is available from the keyboard (its menu entry only cluttered the short menu).
+/// The SQL editor's right-click menu, mirroring DBeaver's `SQLEditor.EditorContext` popup:
+/// 执行 / 文件 / 布局 / 面板 submenus plus the standard edit items and the formatting commands.
 ///
 /// `Editor::context_menu` replaces the built-in menu, so the standard items are rebuilt here from
 /// the same input actions the built-in menu uses.
 fn sql_editor_context_menu(menu: NativeMenu) -> NativeMenu {
-    menu.menu(
-        t!("query.run_selected").to_string(),
-        Box::new(crate::app::RunSelectedQuery),
-    )
-    .separator()
-    .menu(t!("query.undo").to_string(), Box::new(Undo))
-    .separator()
-    .menu(t!("query.cut").to_string(), Box::new(Cut))
-    .menu(t!("query.copy").to_string(), Box::new(Copy))
-    .menu(t!("query.paste").to_string(), Box::new(Paste))
-    .separator()
-    .menu(t!("query.select_all").to_string(), Box::new(SelectAll))
+    let execute = NativeMenu::new()
+        .menu(
+            t!("query.run_statement").to_string(),
+            Box::new(crate::app::RunSelectedQuery),
+        )
+        .menu(
+            t!("query.run_statement_new_tab").to_string(),
+            Box::new(crate::app::RunInNewTab),
+        )
+        .menu(
+            t!("query.run_script").to_string(),
+            Box::new(crate::app::RunScript),
+        )
+        .menu(
+            t!("query.run_script_new_tab").to_string(),
+            Box::new(crate::app::RunScriptNewTab),
+        )
+        .menu(
+            t!("query.run_script_from_position").to_string(),
+            Box::new(crate::app::RunScriptFromPosition),
+        )
+        .separator()
+        .menu(
+            t!("query.run_count").to_string(),
+            Box::new(crate::app::RunCount),
+        )
+        .menu(
+            t!("query.run_expression").to_string(),
+            Box::new(crate::app::RunExpression),
+        )
+        .separator()
+        .menu(
+            t!("query.explain").to_string(),
+            Box::new(crate::app::ExplainQuery),
+        );
+    let file = NativeMenu::new().menu(
+        t!("menu.sql_editor.save_file").to_string(),
+        Box::new(crate::app::SaveQuery),
+    );
+    let layout = NativeMenu::new()
+        .menu(
+            t!("query.context.toggle_result_panel").to_string(),
+            Box::new(crate::app::ToggleResultPanel),
+        )
+        .menu(
+            t!("menu.sql_editor.maximize_result").to_string(),
+            Box::new(crate::app::MaximizeResultPanel),
+        );
+    let panels = NativeMenu::new()
+        .menu(
+            t!("query.panel.output").to_string(),
+            Box::new(crate::app::ShowOutput),
+        )
+        .menu(
+            t!("query.panel.execution_log").to_string(),
+            Box::new(crate::app::ShowExecutionLog),
+        )
+        .menu(
+            t!("query.panel.variables").to_string(),
+            Box::new(crate::app::ShowVariables),
+        )
+        .menu(
+            t!("query.panel.outline").to_string(),
+            Box::new(crate::app::ShowOutline),
+        );
+    menu.submenu(t!("query.context.execute").to_string(), execute)
+        .submenu(t!("query.context.file").to_string(), file)
+        .separator()
+        .menu(t!("query.undo").to_string(), Box::new(Undo))
+        .separator()
+        .menu(t!("query.cut").to_string(), Box::new(Cut))
+        .menu(t!("query.copy").to_string(), Box::new(Copy))
+        .menu(t!("query.paste").to_string(), Box::new(Paste))
+        .separator()
+        .menu(t!("query.select_all").to_string(), Box::new(SelectAll))
+        .separator()
+        .menu(
+            t!("query.format").to_string(),
+            Box::new(crate::app::FormatQuery),
+        )
+        .menu(
+            t!("keymap.query.toggle_block_comment").to_string(),
+            Box::new(crate::app::ToggleBlockComment),
+        )
+        .submenu(t!("query.context.layout").to_string(), layout)
+        .submenu(t!("query.context.panels").to_string(), panels)
 }
 
 /// The ASCII identifier-ish run around `cursor` (letters, digits and `_`), as a byte range, or

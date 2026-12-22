@@ -31,109 +31,23 @@ impl AppView {
             .queries
             .get(query_index)
             .is_some_and(|query| query.batch.is_some());
-        // 导出结果 is only useful when the last run produced at least one result set.
-        let has_result_sets = self
-            .queries
-            .get(query_index)
-            .is_some_and(|query| query.has_result_grid());
-
-        let key_value = !is_batch
-            && self
-                .queries
-                .get(query_index)
-                .and_then(|query| query.connection_index)
-                .is_some_and(|index| self.driver_supports(index, DriverCapability::KeyValue));
-        let documents = !is_batch
-            && self
-                .queries
-                .get(query_index)
-                .and_then(|query| query.connection_index)
-                .is_some_and(|index| self.driver_supports(index, DriverCapability::Documents));
-
-        let mut toolbar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_0p5()
-            .px_1()
-            .py_0p5()
-            .flex_none()
-            .bg(rgb(theme.toolbar_bg))
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(self.query_tool_button(
-                "query-save",
-                "icons/save.svg",
-                t!("query.save").to_string(),
-                theme.text,
-                theme.text,
-                true,
-                cx.listener(|this, _event, window, cx| this.begin_save_query(window, cx)),
-            ));
-        // Redis commands and MongoDB JSON commands are not SQL: there is nothing for 美化SQL to
-        // format.
-        if !key_value && !documents {
-            toolbar = toolbar
-                .child(toolbar_separator(theme))
-                .child(self.query_tool_button(
-                    "query-format",
-                    "icons/format_sql.svg",
-                    t!("query.format").to_string(),
-                    theme.text,
-                    theme.text,
-                    true,
-                    cx.listener(|this, _event, window, cx| this.format_query(window, cx)),
-                ));
-        }
-        toolbar = toolbar
-            .child(toolbar_separator(theme))
-            .child(self.query_tool_button(
-                "query-export",
-                "icons/export.svg",
-                t!("query.export_results").to_string(),
-                theme.text,
-                theme.icon_views,
-                has_result_sets,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.open_query_export_choice(query_index, cx)
-                }),
-            ));
-
-        // Copy the few scalars needed from the tab, so the `queries` borrow ends before the editor
-        // (which needs `&mut self`) and the result-panel renderers run.
         let (
-            has_connection,
             running,
-            has_selection,
             grid_id,
             has_error,
             has_results,
             active_result,
-            supports_schemas,
-            tx_supported,
-            tx_manual,
-            tx_open,
-            tx_busy,
+            result_maximized,
+            result_hidden,
         ) = {
             let Some(query) = self.queries.get(query_index) else {
                 return div().into_any_element();
             };
-            let is_group = query.batch.is_some();
-            // 手动提交事务的状态(开关可用性/模式/事务进行中/提交回滚忙碌)。
-            let (tx_supported, tx_manual, tx_open, tx_busy) = self.tx_state(query_index);
             (
-                // A group query may connect its members on Run, so it is runnable without an
-                // already-open connection (an empty group still reports itself in 信息).
-                is_group
-                    || query
-                        .connection_index
-                        .and_then(|index| self.connection_arc(index))
-                        .is_some(),
                 query.running,
-                query.caret != query.anchor,
                 query.grid_id,
                 query.result_error.is_some(),
-                if is_group {
+                if is_batch {
                     query.running
                         || query.last_elapsed.is_some()
                         || query.result_error.is_some()
@@ -147,213 +61,48 @@ impl AppView {
                     !query.results.is_empty()
                 },
                 query.active_result,
-                !is_group
-                    && query.connection_index.is_some_and(|index| {
-                        self.driver_supports(index, DriverCapability::Schemas)
-                    }),
-                tx_supported,
-                tx_manual,
-                tx_open,
-                tx_busy,
+                query.result_maximized,
+                query.result_hidden,
             )
         };
-        let run_enabled = has_connection && !running;
-        // DBeaver's toolbar: ▶ 执行语句 runs the selection when there is one, else the statement
-        // at the caret (Ctrl+Enter); 执行脚本 runs the whole editor (Alt+X).
-        let run_label = if has_selection {
-            t!("query.run_selected").to_string()
-        } else {
-            t!("query.run_statement").to_string()
-        };
-        // The shortcut each button fires is shown on hover — the configured one, since the
-        // Options window's 快捷键 page can change (or clear) it.
-        let run_tooltip =
-            match self.command_shortcut_label("query.run_selected", cx.platform_info().os) {
-                Some(shortcut) => format!("{} ({shortcut})", run_label),
-                None => run_label.clone(),
-            };
-        let script_label = t!("query.run_script").to_string();
-        let script_tooltip =
-            match self.command_shortcut_label("query.run_script", cx.platform_info().os) {
-                Some(shortcut) => format!("{} ({shortcut})", script_label),
-                None => script_label.clone(),
-            };
-        let explain_label = t!("query.explain").to_string();
-        let explain_tooltip =
-            match self.command_shortcut_label("query.explain", cx.platform_info().os) {
-                Some(shortcut) => format!("{} ({shortcut})", explain_label),
-                None => explain_label.clone(),
-            };
 
-        let controls = if is_batch {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .py_0p5()
-                .flex_none()
-                .bg(rgb(theme.toolbar_bg))
-                .border_b_1()
-                .border_color(rgb(theme.border))
-                .child(self.group_query_target_element(query_index))
-        } else {
-            let controls = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .py_0p5()
-                .flex_none()
-                .bg(rgb(theme.toolbar_bg))
-                .border_b_1()
-                .border_color(rgb(theme.border))
-                .child(self.query_connection_combo_element())
-                .child(self.query_database_combo_element());
-            if supports_schemas {
-                controls.child(self.query_schema_combo_element())
-            } else {
-                controls
-            }
-        };
-        let controls = controls
-            .child(div().w(px(10.0)).flex_none())
+        // DBeaver's SQL editor panel (`SQLEditor.createPartControl`): the vertical action
+        // toolbar on the left, the editor in the middle and the optional side-panel folder on
+        // the right; the results area sits below the whole editor panel.
+        let editor = self.render_query_editor(query_index, cx);
+        let sidebar = self.render_query_side_toolbar(query_index, cx);
+        // DBeaver's `sqlExtraPanelSash` takes about a third of the editor width; clamp it so the
+        // editor keeps room on narrow windows and the panel does not grow unboundedly.
+        let extra_width = (f32::from(window.viewport_size().width) * 0.25).clamp(300.0, 460.0);
+        let extra_panels = self.render_query_extra_panels(query_index, extra_width, cx);
+        let editor_area = div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(sidebar)
             .child(
-                self.query_tool_button(
-                    "query-run",
-                    "icons/run.svg",
-                    run_label,
-                    theme.text,
-                    theme.icon_connection,
-                    run_enabled,
-                    // The wrapped editor owns the real selection, so `run_query` re-reads it live
-                    // and runs the selection when there is one, otherwise the statement at the
-                    // caret — DBeaver's 执行 SQL 语句.
-                    cx.listener(move |this, _event, _window, cx| {
-                        this.run_query(RunScope::SelectionOrStatement, cx)
-                    }),
-                )
-                .tooltip(ui::text_tooltip(run_tooltip)),
-            )
-            .child(
-                self.query_tool_button(
-                    "query-run-script",
-                    "icons/code.svg",
-                    script_label,
-                    theme.text,
-                    theme.icon_connection,
-                    run_enabled,
-                    cx.listener(move |this, _event, _window, cx| this.run_query(RunScope::All, cx)),
-                )
-                .tooltip(ui::text_tooltip(script_tooltip)),
-            )
-            .child(
-                self.query_tool_button(
-                    "query-explain",
-                    "icons/explain.svg",
-                    explain_label,
-                    theme.text,
-                    theme.icon_connection,
-                    run_enabled,
-                    cx.listener(move |this, _event, _window, cx| this.explain_query(cx)),
-                )
-                .tooltip(ui::text_tooltip(explain_tooltip)),
-            )
-            .child(self.query_tool_button(
-                "query-stop",
-                "icons/stop.svg",
-                t!("query.stop").to_string(),
-                if running {
-                    theme.text
-                } else {
-                    theme.text_muted
-                },
-                // Red only while a query runs; grey (and dimmed) otherwise.
-                if running {
-                    theme.danger
-                } else {
-                    theme.text_muted
-                },
-                running,
-                cx.listener(|this, _event, _window, cx| this.stop_query(cx)),
-            ));
-        // 事务模式(DBeaver 的 自动/手动提交):开关 + 事务进行中的 提交/回滚 与指示点。
-        let controls = if tx_supported {
-            let mut controls = controls.child(toolbar_separator(theme)).child(
-                self.query_tool_button(
-                    "query-tx-mode",
-                    "icons/transaction.svg",
-                    if tx_manual {
-                        t!("tx.mode_manual").to_string()
-                    } else {
-                        t!("tx.mode_auto").to_string()
-                    },
-                    if tx_open { theme.warning } else { theme.text },
-                    if tx_open {
-                        theme.warning
-                    } else {
-                        theme.text_muted
-                    },
-                    // 事务进行中不允许切模式(先提交或回滚)。
-                    !tx_open,
-                    cx.listener(|this, _event, _window, cx| this.tx_toggle_mode(cx)),
-                )
-                .tooltip(ui::text_tooltip(if tx_manual {
-                    t!("tx.mode_manual_hint").to_string()
-                } else {
-                    t!("tx.mode_auto_hint").to_string()
-                })),
-            );
-            if tx_open {
-                controls = controls
-                    .child(self.query_tool_button(
-                        "query-tx-commit",
-                        "icons/check.svg",
-                        t!("tx.commit").to_string(),
-                        theme.text,
-                        theme.text,
-                        !running && !tx_busy,
-                        cx.listener(|this, _event, _window, cx| this.tx_commit(cx)),
-                    ))
-                    .child(self.query_tool_button(
-                        "query-tx-rollback",
-                        "icons/undo.svg",
-                        t!("tx.rollback").to_string(),
-                        theme.text,
-                        theme.danger,
-                        !running && !tx_busy,
-                        cx.listener(|this, _event, _window, cx| this.tx_rollback(cx)),
-                    ))
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .overflow_hidden()
                     .child(
                         div()
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .text_size(px(12.0))
-                            .text_color(rgb(theme.warning))
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(rgb(theme.warning)),
-                            )
-                            .child(t!("tx.open").to_string()),
-                    );
-            }
-            controls
-        } else {
-            controls
-        };
-        let controls = controls.child(self.query_timer(query_index, cx));
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .overflow_hidden()
+                            .child(editor),
+                    )
+                    .children(extra_panels),
+            );
 
-        let editor = self.render_query_editor(query_index, cx);
         let result_grid = grid_id.and_then(|id| {
             self.grids
                 .iter()
@@ -361,16 +110,10 @@ impl AppView {
                 .cloned()
         });
         let has_result_panel = running || has_error || has_results || result_grid.is_some();
-        let body: AnyElement = if !has_result_panel {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(editor)
-                .into_any_element()
+        let body: AnyElement = if !has_result_panel || result_hidden {
+            editor_area.into_any_element()
         } else {
-            // `active_result` is 0 for the 信息 tab, 1..=n for the n-th result set (or the n-th
+            // `active_result` is 0 for the 统计 tab, 1..=n for the n-th result set (or the n-th
             // connection page of a group query).
             let result_body: AnyElement = if is_batch {
                 // A group run keeps every connection's state in its own page and updates it live;
@@ -390,8 +133,6 @@ impl AppView {
             } else {
                 div().into_any_element()
             };
-            // The result panel keeps a user-draggable pixel height (Navicat's bottom pane); the
-            // editor takes everything above it and never spills over the splitter.
             let mut panel = div()
                 .flex()
                 .flex_col()
@@ -411,10 +152,6 @@ impl AppView {
                     .overflow_hidden()
                     .child(result_body),
             );
-            let result_maximized = self
-                .queries
-                .get(query_index)
-                .is_some_and(|query| query.result_maximized);
             if result_maximized {
                 // Maximized results: the grid owns the whole editor/result area. The editor is
                 // still built above so its text and scroll state survive the toggle.
@@ -432,14 +169,7 @@ impl AppView {
                 // the editor takes the rest.
                 let editor_panel = resizable_panel()
                     .size_range(px(QUERY_EDITOR_MIN_HEIGHT)..Pixels::MAX)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .size_full()
-                            .overflow_hidden()
-                            .child(editor),
-                    );
+                    .child(editor_area);
                 let result_panel = resizable_panel()
                     .size(px(self.query_result_height))
                     .size_range(px(QUERY_RESULT_MIN_HEIGHT)..px(QUERY_RESULT_MAX_HEIGHT))
@@ -474,15 +204,89 @@ impl AppView {
             .flex()
             .flex_col()
             .size_full()
-            .child(toolbar)
-            .child(controls)
+            .min_h(px(0.0))
+            .key_context(QUERY_EDITOR_CONTEXT)
+            .on_action(cx.listener(move |this, _: &RunInNewTab, _window, cx| {
+                this.activate_query(query_index, cx);
+                this.run_query_new_tab(RunScope::SelectionOrStatement, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &RunScriptNewTab, _window, cx| {
+                this.activate_query(query_index, cx);
+                this.run_script_new_tab(cx);
+            }))
+            .on_action(
+                cx.listener(move |this, _: &RunScriptFromPosition, _window, cx| {
+                    this.activate_query(query_index, cx);
+                    this.run_script_from_position(cx);
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &RunCount, _window, cx| {
+                this.activate_query(query_index, cx);
+                this.run_query_count(cx);
+            }))
+            .on_action(cx.listener(move |this, _: &RunExpression, _window, cx| {
+                this.activate_query(query_index, cx);
+                this.run_query_expression(cx);
+            }))
+            .on_action(cx.listener(move |this, _: &QueryNext, window, cx| {
+                this.jump_query_statement(query_index, true, window, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &QueryPrev, window, cx| {
+                this.jump_query_statement(query_index, false, window, cx);
+            }))
+            .on_action(
+                cx.listener(move |this, _: &GotoMatchingBracket, window, cx| {
+                    this.jump_matching_bracket(query_index, false, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(move |this, _: &SelectToMatchingBracket, window, cx| {
+                    this.jump_matching_bracket(query_index, true, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(move |this, _: &ToggleResultPanel, _window, cx| {
+                    this.toggle_query_result_panel(query_index, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(move |this, _: &MaximizeResultPanel, _window, cx| {
+                    this.toggle_query_result_maximize(query_index, cx);
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &ToggleWordWrap, window, cx| {
+                this.toggle_editor_word_wrap(window, cx);
+            }))
+            .on_action(
+                cx.listener(move |this, _: &ToggleBlockComment, window, cx| {
+                    this.edit_query_lines(query_index, window, cx, |text, selection| {
+                        Some(line_edit::toggle_block_comment(text, selection))
+                    });
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &ShowOutput, _window, cx| {
+                this.toggle_sql_extra_panel(query_index, SqlExtraPanel::Output, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &ShowExecutionLog, _window, cx| {
+                this.toggle_sql_extra_panel(query_index, SqlExtraPanel::ExecutionLog, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &ShowVariables, _window, cx| {
+                this.toggle_sql_extra_panel(query_index, SqlExtraPanel::Variables, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &ShowOutline, _window, cx| {
+                this.toggle_sql_extra_panel(query_index, SqlExtraPanel::Outline, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &CloseResultTab, _window, cx| {
+                this.close_active_query_result_tab(query_index, cx);
+            }))
             .child(body)
             .into_any_element()
     }
 
-    /// The bottom result tabs: a fixed 信息 tab then one 结果 tag per result set. The 结果 tags scroll
-    /// horizontally and, only when they do not all fit, ◀ / ▶ buttons page them — the same
-    /// pattern as the main tab bar above the pane.
+    /// The bottom result tabs (DBeaver's `SQLEditor.resultTabs`): the 统计 tab when DBeaver would
+    /// show it, then one 结果 / 执行计划 tag per result set. The tags scroll horizontally and, only
+    /// when they do not all fit, ◀ / ▶ buttons page them — the same pattern as the main tab bar
+    /// above the pane.
     fn render_query_result_tabs(
         &self,
         query_index: usize,
@@ -494,13 +298,18 @@ impl AppView {
         let theme = self.theme;
         let scroll = query.result_tabs.scroll.clone();
         let show_arrows = query.result_tabs.overflow.get();
-        let info_tab = self.query_result_tab(
-            "query-result-info",
-            t!("query.info_tab").to_string(),
-            0,
-            query.active_result == 0,
-            cx,
-        );
+        let stats_tab = query_shows_stats_tab(query).then(|| {
+            self.query_result_tab(
+                query_index,
+                SharedString::from("query-result-info"),
+                t!("query.info_tab").to_string(),
+                0,
+                query.active_result == 0,
+                "icons/page_data_grid.svg",
+                false,
+                cx,
+            )
+        });
 
         let mut strip = div()
             .id("query-result-tab-strip")
@@ -532,16 +341,25 @@ impl AppView {
                 }
                 result_number += 1;
                 // An `EXPLAIN` run reports its plan in a 执行计划 tab (DBeaver's naming).
-                let title = if result.plan {
-                    t!("query.plan_tab", n = result_number).to_string()
+                let (title, icon) = if result.plan {
+                    (
+                        t!("query.plan_tab", n = result_number).to_string(),
+                        "icons/page_explain_plan.svg",
+                    )
                 } else {
-                    t!("query.result_tab", n = result_number).to_string()
+                    (
+                        t!("query.result_tab", n = result_number).to_string(),
+                        "icons/page_data_grid.svg",
+                    )
                 };
                 strip = strip.child(self.query_result_tab(
+                    query_index,
                     SharedString::from(format!("query-result-{index}")),
                     title,
                     result_number,
                     query.active_result == result_number,
+                    icon,
+                    true,
                     cx,
                 ));
             }
@@ -575,7 +393,7 @@ impl AppView {
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(info_tab);
+            .children(stats_tab);
         if show_arrows {
             bar = bar.child(self.query_result_scroll_button(query_index, true, cx));
         }
@@ -641,6 +459,9 @@ impl AppView {
     ) {
         if let Some(query) = self.queries.get_mut(query_index) {
             query.result_maximized = !query.result_maximized;
+            if query.result_maximized {
+                query.result_hidden = false;
+            }
             cx.notify();
         }
     }
@@ -713,22 +534,28 @@ impl AppView {
     }
 
     /// One bottom result tag. `tab` is the value [`AppView::select_query_result`] selects.
+    #[allow(clippy::too_many_arguments)]
     fn query_result_tab(
         &self,
-        id: impl Into<SharedString>,
+        query_index: usize,
+        id: SharedString,
         label: String,
         tab: usize,
         active: bool,
+        icon: &'static str,
+        closable: bool,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        div()
-            .id(id.into())
+        let close_id = SharedString::from(format!("{id}-close"));
+        let mut element = div()
+            .id(id)
             .flex()
             .items_center()
             .justify_center()
+            .gap_1()
             .h(px(20.0))
-            .px_3()
+            .px_2()
             .rounded(px(4.0))
             .text_size(px(11.5))
             .cursor_pointer()
@@ -750,67 +577,33 @@ impl AppView {
             .on_click(cx.listener(move |this, _event, _window, cx| {
                 this.select_query_result(tab, cx);
             }))
-            .child(label)
-            .into_any_element()
-    }
-
-    /// The group chip shown where a single connection's picker would be. It names the group and
-    /// its target count; the actual member list is resolved again on every Run.
-    fn group_query_target_element(&self, query_index: usize) -> AnyElement {
-        let theme = self.theme;
-        let Some(batch) = self
-            .queries
-            .get(query_index)
-            .and_then(|query| query.batch.as_ref())
-        else {
-            return div().into_any_element();
-        };
-        let group = groups::find_group(&self.tree_layout, batch.group_id);
-        let name = group
-            .map(|group| group.name.clone())
-            .unwrap_or_else(|| batch.group_name.clone());
-        // Resolve the group now (Run does the same): the chip reports the current membership, not
-        // the membership of the last run.
-        let live_targets = self.resolve_group_targets(batch.group_id);
-        let count = live_targets.len();
-        let label = t!("query.batch.target_summary", name = name, count = count).to_string();
-        let names = live_targets
-            .iter()
-            .map(|target| target.name.clone())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let tooltip = if names.is_empty() {
-            t!("query.batch.no_targets").to_string()
-        } else {
-            names
-        };
-        div()
-            .id(SharedString::from(format!(
-                "query-group-target-{query_index}"
-            )))
-            .flex()
-            .items_center()
-            .gap_1()
-            .h(px(20.0))
-            .px_2()
-            .max_w(px(320.0))
-            .rounded(px(4.0))
-            .bg(rgb(theme.button_bg))
-            .border_1()
-            .border_color(rgb(theme.border))
-            .text_size(px(12.0))
-            .text_color(rgb(theme.text))
-            .child(
-                svg()
-                    .path("icons/folder.svg")
+            .child(svg().path(icon).w(px(12.0)).h(px(12.0)).flex_none())
+            .child(label);
+        if closable {
+            element = element.child(
+                div()
+                    .id(close_id)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .w(px(13.0))
                     .h(px(13.0))
-                    .flex_none()
-                    .text_color(rgb(theme.icon_queries)),
-            )
-            .child(div().min_w(px(0.0)).truncate().child(label))
-            .tooltip(ui::text_tooltip(tooltip))
-            .into_any_element()
+                    .rounded(px(3.0))
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        cx.stop_propagation();
+                        this.close_query_result_tab(query_index, tab, cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/cross.svg")
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .text_color(rgb(theme.text_muted)),
+                    ),
+            );
+        }
+        element.into_any_element()
     }
 
     /// One group-query result tag: the connection's name, a status dot (red for a failure or a
@@ -1272,27 +1065,6 @@ impl AppView {
             .child(label)
     }
 
-    fn query_connection_combo_element(&self) -> AnyElement {
-        match self.query_connection_combo.as_ref() {
-            Some(combo) => combo.clone().into_any_element(),
-            None => div().into_any_element(),
-        }
-    }
-
-    fn query_database_combo_element(&self) -> AnyElement {
-        match self.query_database_combo.as_ref() {
-            Some(combo) => combo.clone().into_any_element(),
-            None => div().into_any_element(),
-        }
-    }
-
-    fn query_schema_combo_element(&self) -> AnyElement {
-        match self.query_schema_combo.as_ref() {
-            Some(combo) => combo.clone().into_any_element(),
-            None => div().into_any_element(),
-        }
-    }
-
     /// The saved-query list shown under the Queries main tab. Like the Backup tab, it is scoped to
     /// the selected (opened) database and behaves like a folder of `.sql` files: double-click opens,
     /// right-click (or F2 / Ctrl+C / Ctrl+V) manages the file. The list offers the shared
@@ -1729,6 +1501,19 @@ impl AppView {
             .filter(|edit| edit.index == index)
             .map(|edit| edit.input.clone())
     }
+}
+
+/// Whether the DBeaver-style 统计 tab should show for this run. DBeaver's default
+/// `SHOW_STATISTICS_ON_EXECUTION` is `FOR_MULTIPLE_QUERIES`: a single successful SELECT with a
+/// result grid shows only its result tab; multiple statements, DML without a result set, a
+/// failure or skipped statements also show the statistics tab. Group queries always have the
+/// 信息/计划 page.
+fn query_shows_stats_tab(query: &QueryTab) -> bool {
+    query.batch.is_some()
+        || query.result_error.is_some()
+        || query.skipped_statements > 0
+        || query.results.len() != 1
+        || query.result_grids.iter().all(Option::is_none)
 }
 
 /// The tag chip shown beside a saved query's name.

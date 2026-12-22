@@ -999,17 +999,109 @@ impl AppView {
     /// connection, so each statement reports its own result set, error and time, and session state
     /// (`USE`, `SET`, a transaction) carries from one to the next.
     pub(super) fn run_query(&mut self, scope: RunScope, cx: &mut Context<'_, Self>) {
-        self.run_query_inner(scope, false, cx);
+        self.run_query_inner(scope, QueryRunOptions::default(), cx);
+    }
+
+    /// DBeaver's 在新标签页中执行 SQL (Ctrl+\): keep the existing result tabs and append this
+    /// run's result set(s) as new tabs.
+    pub(super) fn run_query_new_tab(&mut self, scope: RunScope, cx: &mut Context<'_, Self>) {
+        self.run_query_inner(
+            scope,
+            QueryRunOptions {
+                new_tab: true,
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+
+    /// DBeaver's 在单独的标签页中执行语句 (Ctrl+Alt+Shift+X): run the whole script and append its
+    /// result sets as new result tabs.
+    pub(super) fn run_script_new_tab(&mut self, cx: &mut Context<'_, Self>) {
+        self.run_query_inner(
+            RunScope::All,
+            QueryRunOptions {
+                new_tab: true,
+                ..Default::default()
+            },
+            cx,
+        );
     }
 
     /// DBeaver's 解释执行计划 (Ctrl+Shift+E): the statement at the caret (or the selection) is
     /// wrapped in `EXPLAIN` and run like any other query; its result set lands in a tab titled
     /// 执行计划 instead of 结果.
     pub(super) fn explain_query(&mut self, cx: &mut Context<'_, Self>) {
-        self.run_query_inner(RunScope::SelectionOrStatement, true, cx);
+        self.run_query_inner(
+            RunScope::SelectionOrStatement,
+            QueryRunOptions {
+                plan: true,
+                ..Default::default()
+            },
+            cx,
+        );
     }
 
-    fn run_query_inner(&mut self, scope: RunScope, plan: bool, cx: &mut Context<'_, Self>) {
+    /// DBeaver's 选择行数: run the cursor statement (or selection) transformed to `SELECT COUNT(*)`.
+    pub(super) fn run_query_count(&mut self, cx: &mut Context<'_, Self>) {
+        self.run_query_inner(
+            RunScope::SelectionOrStatement,
+            QueryRunOptions {
+                transform: QueryTransform::Count,
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+
+    /// DBeaver's 计算 SQL 表达式的值: run the cursor statement (or selection) as
+    /// `SELECT <expression>`.
+    pub(super) fn run_query_expression(&mut self, cx: &mut Context<'_, Self>) {
+        self.run_query_inner(
+            RunScope::SelectionOrStatement,
+            QueryRunOptions {
+                transform: QueryTransform::Expression,
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+
+    /// DBeaver's 从该位置执行 SQL 脚本 (Alt+P): run the statement at the caret and every
+    /// statement after it to the end of the editor.
+    pub(super) fn run_script_from_position(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.active_query else {
+            return;
+        };
+        if self
+            .queries
+            .get(index)
+            .is_some_and(|tab| tab.batch.is_some())
+        {
+            self.run_group_query(index, RunScope::All, cx);
+            return;
+        }
+        if self.queries.get(index).is_some_and(|tab| tab.running) {
+            return;
+        }
+        let (mysql, dialect) = self
+            .query_lex_scope(index)
+            .unwrap_or_else(|| (self.query_uses_hash_comments(index), Default::default()));
+        let (text, caret) = self.query_text_and_caret(index, cx);
+        let ranges = query_panels::statement_ranges(&text, mysql, dialect);
+        let Some(range) = query_panels::statement_range_at(&ranges, caret) else {
+            return;
+        };
+        let source = text[range.start..].to_string();
+        self.run_query_text(index, source, QueryRunOptions::default(), cx);
+    }
+
+    fn run_query_inner(
+        &mut self,
+        scope: RunScope,
+        options: QueryRunOptions,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(index) = self.active_query else {
             return;
         };
@@ -1064,16 +1156,39 @@ impl AppView {
         if original.is_empty() {
             return;
         }
+        self.run_query_text(index, original, options, cx);
+    }
+
+    /// The shared tail of a single-connection run: apply DBeaver's SQL transformer (if any), ask
+    /// for Bind-parameters values when the SQL uses `:name` / `${name}`, then pre-flight and run.
+    fn run_query_text(
+        &mut self,
+        index: usize,
+        original: String,
+        options: QueryRunOptions,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let dialect = self
+            .queries
+            .get(index)
+            .and_then(|tab| tab.connection_index)
+            .map(|index| self.driver_dialect(index))
+            .unwrap_or_default();
+        let original = match options.transform {
+            QueryTransform::None => original,
+            QueryTransform::Count => query_panels::count_query_sql(&original, dialect),
+            QueryTransform::Expression => query_panels::expression_query_sql(&original, dialect),
+        };
         // DBeaver's Bind parameters: a SQL script with `:name` / `${name}` tokens asks for
         // their values before anything runs; the bound text then goes down the usual path.
         // Redis commands and document JSON are not SQL and are never scanned for parameters.
         if self.query_supports_parameters(index)
-            && !sql_lex::parameters(&original, mysql).is_empty()
+            && !sql_lex::parameters(&original, self.query_uses_hash_comments(index)).is_empty()
         {
-            self.ask_param_values(index, plan, original, false, cx);
+            self.ask_param_values(index, options, original, false, cx);
             return;
         }
-        self.execute_query_source(index, plan, original, cx);
+        self.execute_query_source(index, options, original, cx);
     }
 
     /// Pre-flight the run against the tab connection's SQL safety policy. A match opens the
@@ -1081,7 +1196,7 @@ impl AppView {
     fn execute_query_source(
         &mut self,
         index: usize,
-        plan: bool,
+        options: QueryRunOptions,
         original: String,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1089,13 +1204,13 @@ impl AppView {
             tab.connection_index
                 .map(|connection_index| (tab.id, connection_index))
         }) else {
-            self.execute_query_source_now(index, plan, original, cx);
+            self.execute_query_source_now(index, options, original, cx);
             return;
         };
         if self.connection_arc(connection_index).is_none() {
             // Let the normal path report the not-connected error instead of prompting for SQL
             // that cannot run anyway.
-            self.execute_query_source_now(index, plan, original, cx);
+            self.execute_query_source_now(index, options, original, cx);
             return;
         }
         let dialect = self.driver_dialect(connection_index);
@@ -1109,7 +1224,7 @@ impl AppView {
                     findings,
                     PendingSafetyRun::Query {
                         tab_id,
-                        plan,
+                        options,
                         original,
                     },
                     cx,
@@ -1117,19 +1232,20 @@ impl AppView {
                 return;
             }
         }
-        self.execute_query_source_now(index, plan, original, cx);
+        self.execute_query_source_now(index, options, original, cx);
     }
 
     /// The second half of a query run: the bound script in, statements out one at a time.
     /// Split off from [`Self::run_query_inner`] so the Bind-parameters dialog can resume a
-    /// run once its values are known. Also the 解释执行计划 path (`plan`).
+    /// run once its values are known. Also the 解释执行计划 path (`options.plan`).
     pub(super) fn execute_query_source_now(
         &mut self,
         index: usize,
-        plan: bool,
+        options: QueryRunOptions,
         original: String,
         cx: &mut Context<'_, Self>,
     ) {
+        let plan = options.plan;
         let dialect = self
             .queries
             .get(index)
@@ -1229,9 +1345,12 @@ impl AppView {
             tab.last_sql = executable.clone();
             tab.last_elapsed = None;
             tab.run_started = Some(std::time::Instant::now());
+            tab.last_run_at = Some(std::time::SystemTime::now());
             tab.run_cancel = Some(cancel.clone());
             tab.skipped_statements = skipped;
         }
+        // DBeaver's processQueries reveals the results area when a run starts.
+        self.reveal_query_results(index);
         let generation = self
             .queries
             .get(index)
@@ -1529,7 +1648,7 @@ impl AppView {
                     connection_name,
                     executable,
                     elapsed,
-                    plan,
+                    options,
                     Ok(entries),
                     cx,
                 );
@@ -1544,7 +1663,7 @@ impl AppView {
     fn ask_param_values(
         &mut self,
         index: usize,
-        plan: bool,
+        options: QueryRunOptions,
         script: String,
         group: bool,
         cx: &mut Context<'_, Self>,
@@ -1590,7 +1709,7 @@ impl AppView {
         self.param_bind_dialog = Some(ParamBindDialog {
             index,
             tab_id,
-            plan,
+            options,
             group,
             sql: script,
             names,
@@ -1631,6 +1750,7 @@ impl AppView {
             for (name, value) in &values {
                 tab.param_values.insert(name.clone(), value.clone());
             }
+            self.query_variables_cache.remove(&tab.id);
         }
         cx.notify();
         if dialog.group {
@@ -1646,7 +1766,7 @@ impl AppView {
                 .map(|connection_index| self.driver_dialect(connection_index))
                 .unwrap_or_default();
             let bound = sql_lex::bind_parameters(&dialog.sql, mysql, &values, dialect);
-            self.execute_query_source(dialog.index, dialog.plan, bound, cx);
+            self.execute_query_source(dialog.index, dialog.options, bound, cx);
         }
     }
 
@@ -1803,7 +1923,7 @@ impl AppView {
         if let Some(dialects) = dialects
             && !parameter_rows(&original, &dialects).is_empty()
         {
-            self.ask_param_values(index, false, original, true, cx);
+            self.ask_param_values(index, QueryRunOptions::default(), original, true, cx);
             return;
         }
         self.run_group_query_source(index, original, None, cx);
@@ -1940,6 +2060,7 @@ impl AppView {
             tab.last_sql = original.clone();
             tab.last_elapsed = None;
             tab.run_started = Some(std::time::Instant::now());
+            tab.last_run_at = Some(std::time::SystemTime::now());
             tab.run_cancel = Some(cancel.clone());
             tab.skipped_statements = 0;
             tab.grid_id = None;
@@ -1950,6 +2071,7 @@ impl AppView {
                 batch.targets = targets;
             }
         }
+        self.reveal_query_results(index);
         let generation = self
             .queries
             .get(index)
@@ -2656,7 +2778,8 @@ impl AppView {
     }
 
     /// Install the result sets of a query run: one grid per result set, plus the per-entry state
-    /// that drives the bottom result tabs and the 信息 panel.
+    /// that drives the bottom result tabs and the 统计 panel. `options.new_tab` (DBeaver's 在新
+    /// 标签页中执行 SQL) keeps the previous run's result tabs and appends the new ones.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_query_results(
         &mut self,
@@ -2665,7 +2788,7 @@ impl AppView {
         connection_name: String,
         sql: String,
         elapsed: std::time::Duration,
-        is_plan: bool,
+        options: QueryRunOptions,
         result: Result<Vec<RunEntry>, Error>,
         cx: &mut Context<'_, Self>,
     ) {
@@ -2673,6 +2796,8 @@ impl AppView {
         if self.queries.get(index).map(|tab| tab.run_generation) != Some(generation) {
             return;
         }
+        let is_plan = options.plan;
+        let new_tab = options.new_tab;
         let dialect = self
             .queries
             .get(index)
@@ -2680,20 +2805,35 @@ impl AppView {
             .map(|connection_index| self.driver_dialect(connection_index))
             .unwrap_or_default();
         let active_id = self.active_grid_id(cx);
-
-        // Drop the previous run's grids for this tab.
-        let old_ids: Vec<u64> = self
+        let (old_grid_tabs, old_tab_grid_id) = self
             .queries
             .get(index)
-            .map(|tab| tab.result_grids.iter().flatten().copied().collect())
-            .unwrap_or_default();
-        for id in old_ids {
-            if let Some(position) = self
-                .grids
-                .iter()
-                .position(|grid| grid.read(cx).state.id == id)
-            {
-                self.grids.remove(position);
+            .map(|tab| {
+                let count = tab
+                    .results
+                    .iter()
+                    .zip(&tab.result_grids)
+                    .filter(|(_, grid)| grid.is_some())
+                    .count();
+                (count, tab.grid_id)
+            })
+            .unwrap_or((0, None));
+
+        // Drop the previous run's grids for this tab (an append run keeps them).
+        if !new_tab {
+            let old_ids: Vec<u64> = self
+                .queries
+                .get(index)
+                .map(|tab| tab.result_grids.iter().flatten().copied().collect())
+                .unwrap_or_default();
+            for id in old_ids {
+                if let Some(position) = self
+                    .grids
+                    .iter()
+                    .position(|grid| grid.read(cx).state.id == id)
+                {
+                    self.grids.remove(position);
+                }
             }
         }
 
@@ -2863,23 +3003,49 @@ impl AppView {
                     }
                     results.push(summary);
                 }
-                // The 信息 tab is 0; the first result set (if any) is selected by default, unless a
-                // statement failed: then 信息 shows which, as in Navicat.
+                // The 统计 tab is 0 when DBeaver would show it (no result grid, a failed
+                // statement, or several statements / rows affected); otherwise the first result
+                // set is selected. A new-tab run selects its first new result set and keeps the
+                // previous tabs untouched.
                 let has_grid = result_grids.iter().any(|grid| grid.is_some());
                 let failed = results.iter().any(|summary| summary.error.is_some())
                     || self
                         .queries
                         .get(index)
                         .is_some_and(|tab| tab.skipped_statements > 0);
-                let active_result = if has_grid && !failed { 1 } else { 0 };
-                let active_grid_id = result_grids.iter().find_map(|grid| *grid);
+                let active_result = if new_tab {
+                    match result_grids.iter().position(Option::is_some) {
+                        Some(position) if !failed => {
+                            let before = result_grids[..position]
+                                .iter()
+                                .filter(|grid| grid.is_some())
+                                .count();
+                            old_grid_tabs + before + 1
+                        }
+                        _ => 0,
+                    }
+                } else if has_grid && !failed {
+                    1
+                } else {
+                    0
+                };
+                let active_grid_id = result_grids.iter().find_map(|grid| *grid).or(if new_tab {
+                    old_tab_grid_id
+                } else {
+                    None
+                });
                 if let Some(tab) = self.queries.get_mut(index) {
                     tab.running = false;
                     tab.run_started = None;
                     tab.run_cancel = None;
                     tab.result_error = None;
-                    tab.results = results;
-                    tab.result_grids = result_grids;
+                    if new_tab {
+                        tab.results.extend(results);
+                        tab.result_grids.extend(result_grids);
+                    } else {
+                        tab.results = results;
+                        tab.result_grids = result_grids;
+                    }
                     tab.active_result = active_result;
                     // A new run starts the result tab strip from its first tag again.
                     tab.result_tabs.scroll.set_offset(Point::default());
@@ -2905,15 +3071,20 @@ impl AppView {
                 if let Some(tab) = self.queries.get_mut(index) {
                     tab.running = false;
                     tab.run_started = None;
-                    tab.results.clear();
-                    tab.result_grids.clear();
+                    tab.run_cancel = None;
+                    if !new_tab {
+                        tab.results.clear();
+                        tab.result_grids.clear();
+                        tab.grid_id = None;
+                    }
                     tab.active_result = 0;
-                    tab.grid_id = None;
                     tab.result_error = Some(error.to_string());
                     tab.last_sql = sql;
                     tab.last_elapsed = Some(elapsed);
                 }
-                self.active_grid = active_id.and_then(|id| {
+                let keep = if new_tab { old_tab_grid_id } else { None };
+                let grid_id = keep.or(active_id);
+                self.active_grid = grid_id.and_then(|id| {
                     self.grids
                         .iter()
                         .position(|grid| grid.read(cx).state.id == id)

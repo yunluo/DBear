@@ -585,14 +585,78 @@ impl ViewTabState {
     }
 }
 
-/// The query result panel's tab strip (信息 plus one 结果 tag per result set): its horizontal
-/// scroll, and whether the last layout found more tabs than fit. When they do not fit, the strip
-/// shows ◀ / ▶ paging buttons (see `AppView::render_query_result_tabs`), like the main tab bar.
+/// The query result panel's tab strip (统计 when applicable plus one 结果 tag per result set): its
+/// horizontal scroll, and whether the last layout found more tabs than fit. When they do not fit,
+/// the strip shows ◀ / ▶ paging buttons (see `AppView::render_query_result_tabs`), like the main
+/// tab bar.
 #[derive(Default)]
 pub struct QueryResultTabs {
     pub scroll: ScrollHandle,
     /// Written by the strip's measurement canvas after each layout and read on the next render.
     pub overflow: Rc<Cell<bool>>,
+}
+
+/// DBeaver SQL editor side panels (`SQLEditor.showOutputPanel` / `showExecutionLogPanel` /
+/// `showVariablesPanel` / outline view). They open as tabs beside the editor, toggled from the
+/// bottom of the editor's vertical toolbar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SqlExtraPanel {
+    /// 输出: database server output log (`SQLEditorOutputViewer`).
+    Output,
+    /// 执行日志: SQL execution log (`SQLLogPanel` / `QueryLogViewer`).
+    ExecutionLog,
+    /// 变量: active SQL variables (`SQLVariablesPanel`).
+    Variables,
+    /// 大纲: script outline (`SQLEditorOutlinePage`).
+    Outline,
+}
+
+impl SqlExtraPanel {
+    /// Every panel in DBeaver's toolbar order (Output, Execution Log, Variables, Outline).
+    pub const ALL: [SqlExtraPanel; 4] = [
+        SqlExtraPanel::Output,
+        SqlExtraPanel::ExecutionLog,
+        SqlExtraPanel::Variables,
+        SqlExtraPanel::Outline,
+    ];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            SqlExtraPanel::Output => "query.panel.output",
+            SqlExtraPanel::ExecutionLog => "query.panel.execution_log",
+            SqlExtraPanel::Variables => "query.panel.variables",
+            SqlExtraPanel::Outline => "query.panel.outline",
+        }
+    }
+
+    pub fn tooltip_key(self) -> &'static str {
+        match self {
+            SqlExtraPanel::Output => "query.panel.output_tip",
+            SqlExtraPanel::ExecutionLog => "query.panel.execution_log_tip",
+            SqlExtraPanel::Variables => "query.panel.variables_tip",
+            SqlExtraPanel::Outline => "query.panel.outline_tip",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            SqlExtraPanel::Output => "icons/page_output.svg",
+            SqlExtraPanel::ExecutionLog => "icons/page_error.svg",
+            SqlExtraPanel::Variables => "icons/variable.svg",
+            SqlExtraPanel::Outline => "icons/toggle_outline.svg",
+        }
+    }
+
+    /// The toolbar command that toggles this panel (DBeaver `show.output` / `show.log` /
+    /// `show.variables` / `show.outline`).
+    pub fn command_id(self) -> &'static str {
+        match self {
+            SqlExtraPanel::Output => "query.show_output",
+            SqlExtraPanel::ExecutionLog => "query.show_execution_log",
+            SqlExtraPanel::Variables => "query.show_variables",
+            SqlExtraPanel::Outline => "query.show_outline",
+        }
+    }
 }
 
 /// One connection of a group query run. Every target owns a result page in the bottom panel, so a
@@ -775,8 +839,17 @@ pub struct QueryTab {
     /// Whether the result panel fills the editor/result area (the editor is hidden until
     /// restored). Keeps the grid at full height while inspecting a wide result set.
     pub result_maximized: bool,
+    /// DBeaver's toggle result panel: when true the results area is hidden and the editor owns
+    /// the whole page (`SQLEditor.toggleResultPanel`).
+    pub result_hidden: bool,
     /// The result tab strip's scroll state (it pages with ◀ / ▶ when the tabs do not fit).
     pub result_tabs: QueryResultTabs,
+    /// DBeaver SQL editor side panels currently open beside the editor, in tab order.
+    pub extra_panels: Vec<SqlExtraPanel>,
+    /// Which of [`QueryTab::extra_panels`] is selected (`None` while no panel is open).
+    pub active_extra_panel: Option<SqlExtraPanel>,
+    /// When the last query run started, for the Execution Log's Time column.
+    pub last_run_at: Option<std::time::SystemTime>,
     /// The last run's error, if it failed.
     pub result_error: Option<String>,
     /// The script that was run, shown on the 信息 tab.
@@ -834,7 +907,11 @@ impl QueryTab {
             result_grids: Vec::new(),
             active_result: 0,
             result_maximized: false,
+            result_hidden: false,
             result_tabs: QueryResultTabs::default(),
+            extra_panels: Vec::new(),
+            active_extra_panel: None,
+            last_run_at: None,
             result_error: None,
             last_sql: String::new(),
             last_elapsed: None,
@@ -937,6 +1014,31 @@ pub enum RunScope {
     SelectionOrAll,
     /// The selection when there is one, else the statement at the caret (Run Selected).
     SelectionOrStatement,
+}
+
+/// The SQL statement transformers DBeaver runs through `processSQL` for the 执行 menu commands
+/// (`SQLQueryTransformerCount` / `SQLQueryTransformerExpression`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum QueryTransform {
+    /// No transformation: the SQL runs as written.
+    #[default]
+    None,
+    /// 选择行数: `SELECT COUNT(*)` over the statement.
+    Count,
+    /// 计算 SQL 表达式的值: `SELECT <expression>` (plus `FROM DUAL` on Oracle).
+    Expression,
+}
+
+/// How a query-editor run differs from the plain 执行 SQL 语句 action (DBeaver's `processSQL`
+/// flags and transformer).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct QueryRunOptions {
+    /// 在新标签页中执行 SQL: keep the current result tabs and append the new result set(s).
+    pub new_tab: bool,
+    /// 解释执行计划: wrap the statement in the engine's `EXPLAIN`.
+    pub plan: bool,
+    /// The 执行 menu's SQL transformer.
+    pub transform: QueryTransform,
 }
 
 /// One undo step: the touched cells and their previous pending edit value

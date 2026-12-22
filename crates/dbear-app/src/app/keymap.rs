@@ -19,27 +19,30 @@ use gpui_kit::component::input::ShowCompletions;
 
 use super::{
     AssistTemplates, BACKUP_LIST_CONTEXT, BackupFocusSearch, CloseActiveTab, CloseAllTabs,
-    CloseOtherTabs, CopyBackupFile, CopyQueryFile, DESIGNER_CONTEXT, DesignerCopy,
+    CloseOtherTabs, CloseResultTab, CopyBackupFile, CopyQueryFile, DESIGNER_CONTEXT, DesignerCopy,
     DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow, DesignerMoveDown,
-    DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines, ExplainQuery, GRID_CONTEXT,
-    GridCalcPanel, GridColumnMenu, GridCopyFromAbove, GridCopyFromBelow, GridCopySpecial,
-    GridCopySpecialLast, GridCut, GridDeleteRow, GridDuplicateRow, GridDuplicateRowBefore,
-    GridEditValue, GridFetchAll, GridFetchPage, GridFilterByValue, GridFind, GridFirstCell,
-    GridGroupingPanel, GridInsertRow, GridInsertRowBefore, GridLastCell, GridNavigateLink,
-    GridNextCell, GridPageDown, GridPageUp, GridPasteSpecial, GridPrevCell, GridRecordView,
-    GridRefresh, GridRejectChanges, GridRowEnd, GridRowFirst, GridRowLast, GridRowNext,
-    GridRowPrevious, GridRowStart, GridSelectPageDown, GridSelectPageUp, GridSetDefault,
-    MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd,
-    ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp,
-    ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenDatabaseMenu, OpenEditMenu,
-    OpenFileMenu, OpenHelpMenu, OpenMetadataSearch, OpenNavigateMenu, OpenSearchMenu,
-    OpenSqlEditorMenu, OpenWindowMenu, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
-    QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage,
-    RenameBackupFile, RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign,
-    SaveProps, SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
-    SwapLineUp, TREE_CONTEXT, ToggleComment, TreeCollapse, TreeDown, TreeEnd, TreeExpand,
-    TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename, TreeSelectAll,
-    TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
+    DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines, ExplainQuery, FormatQuery,
+    GRID_CONTEXT, GotoMatchingBracket, GridCalcPanel, GridColumnMenu, GridCopyFromAbove,
+    GridCopyFromBelow, GridCopySpecial, GridCopySpecialLast, GridCut, GridDeleteRow,
+    GridDuplicateRow, GridDuplicateRowBefore, GridEditValue, GridFetchAll, GridFetchPage,
+    GridFilterByValue, GridFind, GridFirstCell, GridGroupingPanel, GridInsertRow,
+    GridInsertRowBefore, GridLastCell, GridNavigateLink, GridNextCell, GridPageDown, GridPageUp,
+    GridPasteSpecial, GridPrevCell, GridRecordView, GridRefresh, GridRejectChanges, GridRowEnd,
+    GridRowFirst, GridRowLast, GridRowNext, GridRowPrevious, GridRowStart, GridSelectPageDown,
+    GridSelectPageUp, GridSetDefault, MaximizeResultPanel, MoveLinesDown, MoveLinesUp, NewQueryTab,
+    NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
+    ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp,
+    OpenDatabaseMenu, OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenMetadataSearch,
+    OpenNavigateMenu, OpenSearchMenu, OpenSqlEditorMenu, OpenWindowMenu, PAGE_CONTEXT,
+    PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT,
+    QueryFocusSearch, QueryNext, QueryPrev, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
+    RenameQueryFile, RunCount, RunExpression, RunInNewTab, RunQuery, RunScript,
+    RunScriptFromPosition, RunScriptNewTab, RunSelectedQuery, SaveDesign, SaveProps, SaveQuery,
+    SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectToMatchingBracket,
+    ShowExecutionLog, ShowOutline, ShowOutput, ShowVariables, SwapLineUp, TREE_CONTEXT,
+    ToggleBlockComment, ToggleComment, ToggleResultPanel, ToggleWordWrap, TreeCollapse, TreeDown,
+    TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename,
+    TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -675,22 +678,24 @@ pub(super) const COMMANDS: &[Command] = &[
         &["secondary-d"],
         DuplicateLines
     ),
+    // Navicat's line commands keep no default keys: DBeaver's editor bindings use Ctrl+T
+    // (toggle result panel) and Alt+Up/Down (previous/next query).
     editor_command!(
         "query.swap_line_up",
         "keymap.query.swap_line_up",
-        &["secondary-t"],
+        &[],
         SwapLineUp
     ),
     editor_command!(
         "query.move_lines_up",
         "keymap.query.move_lines_up",
-        &["alt-up"],
+        &[],
         MoveLinesUp
     ),
     editor_command!(
         "query.move_lines_down",
         "keymap.query.move_lines_down",
-        &["alt-down"],
+        &[],
         MoveLinesDown
     ),
     Command {
@@ -731,6 +736,116 @@ pub(super) const COMMANDS: &[Command] = &[
         mac_defaults: None,
         bind: bind!(ExplainQuery),
     },
+    // DBeaver SQL editor bindings (org.jkiss.dbeaver.ui.editors.sql/plugin.xml bindings).
+    editor_command!(
+        "query.run_new_tab",
+        "query.run_statement_new_tab",
+        &["secondary-\\"],
+        RunInNewTab
+    ),
+    editor_command!(
+        "query.run_script_new_tab",
+        "query.run_script_new_tab",
+        &["secondary-alt-shift-x"],
+        RunScriptNewTab
+    ),
+    editor_command!(
+        "query.run_script_from_position",
+        "query.run_script_from_position",
+        &["alt-p"],
+        RunScriptFromPosition
+    ),
+    editor_command!("query.run_count", "query.run_count", &[], RunCount),
+    editor_command!(
+        "query.run_expression",
+        "query.run_expression",
+        &["secondary-alt-'"],
+        RunExpression
+    ),
+    editor_command!(
+        "query.format",
+        "keymap.query.format",
+        &["secondary-shift-f"],
+        FormatQuery
+    ),
+    editor_command!(
+        "query.query_next",
+        "keymap.query.query_next",
+        &["alt-down"],
+        QueryNext
+    ),
+    editor_command!(
+        "query.query_prev",
+        "keymap.query.query_prev",
+        &["alt-up"],
+        QueryPrev
+    ),
+    editor_command!(
+        "query.goto_matching_bracket",
+        "keymap.query.goto_matching_bracket",
+        &["secondary-shift-["],
+        GotoMatchingBracket
+    ),
+    editor_command!(
+        "query.select_to_matching_bracket",
+        "keymap.query.select_to_matching_bracket",
+        &["secondary-shift-]"],
+        SelectToMatchingBracket
+    ),
+    editor_command!(
+        "query.toggle_result_panel",
+        "keymap.query.toggle_result_panel",
+        &["secondary-t"],
+        ToggleResultPanel
+    ),
+    editor_command!(
+        "query.maximize_result_panel",
+        "keymap.query.maximize_result_panel",
+        &["secondary-shift-t"],
+        MaximizeResultPanel
+    ),
+    editor_command!(
+        "query.toggle_word_wrap",
+        "keymap.query.toggle_word_wrap",
+        &["secondary-alt-shift-w"],
+        ToggleWordWrap
+    ),
+    editor_command!(
+        "query.toggle_block_comment",
+        "keymap.query.toggle_block_comment",
+        &["secondary-shift-/"],
+        ToggleBlockComment
+    ),
+    editor_command!(
+        "query.show_output",
+        "query.panel.show_output",
+        &["secondary-shift-o"],
+        ShowOutput
+    ),
+    editor_command!(
+        "query.show_execution_log",
+        "query.panel.show_execution_log",
+        &[],
+        ShowExecutionLog
+    ),
+    editor_command!(
+        "query.show_variables",
+        "query.panel.show_variables",
+        &[],
+        ShowVariables
+    ),
+    editor_command!(
+        "query.show_outline",
+        "query.panel.show_outline",
+        &[],
+        ShowOutline
+    ),
+    editor_command!(
+        "query.close_result_tab",
+        "keymap.query.close_result_tab",
+        &["secondary-shift-\\"],
+        CloseResultTab
+    ),
     Command {
         id: "query.save",
         label_key: "keymap.query.save",
