@@ -53,10 +53,6 @@ const TAB_MAX_WIDTH: f32 = 260.0;
 /// the icon, a few title characters and the close button.
 const TAB_MIN_WIDTH: f32 = 120.0;
 
-/// How close to the strip's edge a dragged tab auto-scrolls the strip, and by how much per move.
-const TAB_DRAG_EDGE: f32 = 28.0;
-const TAB_DRAG_SCROLL_STEP: f32 = 14.0;
-
 /// The background fill of a tab (`0xRRGGBBAA`). Every tab of a connection with an environment
 /// colour is tinted with it (a stronger shade on the active tab), so the whole tab strip reads as
 /// that environment (参考 Navicat); the bar itself stays neutral so tabs never blend into it.
@@ -3062,14 +3058,11 @@ impl TabBar {
         Self {
             app,
             scroll: ScrollHandle::new(),
-            overflow: Rc::new(Cell::new(false)),
-            scroll_x: Rc::new(Cell::new(0.0)),
-            last_active_tab: None,
+            overflow_extent: Rc::new(Cell::new(0.0)),
             tab_list_open: false,
             tab_list_menu: None,
             tab_list_sub: None,
             tab_list_anchor: Rc::new(RefCell::new(None)),
-            chevron_shown: false,
         }
     }
 
@@ -3077,37 +3070,6 @@ impl TabBar {
     /// was drawn. The strip's tracked scroll handle records one per child, scroll offset included.
     fn tab_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
         self.scroll.bounds_for_item(index)
-    }
-
-    fn scroll_tabs(&mut self, delta: f32, cx: &mut Context<'_, Self>) -> bool {
-        let max = f32::from(self.scroll.max_offset().x);
-        if max <= 0.0 {
-            return false;
-        }
-        let current = -f32::from(self.scroll.offset().x);
-        let next = (current + delta).clamp(0.0, max);
-        if (next - current).abs() < 0.5 {
-            return false;
-        }
-        let y = self.scroll.offset().y;
-        self.scroll.set_offset(Point::new(px(-next), y));
-        cx.notify();
-        true
-    }
-
-    /// Pan the strip while a dragged tab sits near either edge, so it can be carried past the
-    /// tabs currently in view.
-    fn drag_autoscroll(&mut self, position: Point<Pixels>, cx: &mut Context<'_, Self>) {
-        let bounds = self.scroll.bounds();
-        let x = f32::from(position.x);
-        let delta = if x < f32::from(bounds.left()) + TAB_DRAG_EDGE {
-            -TAB_DRAG_SCROLL_STEP
-        } else if x > f32::from(bounds.right()) - TAB_DRAG_EDGE {
-            TAB_DRAG_SCROLL_STEP
-        } else {
-            return;
-        };
-        self.scroll_tabs(delta, cx);
     }
 
     /// The rows of the overflow tab list: every open tab in strip order with the same mark and
@@ -3754,7 +3716,6 @@ impl Render for TabBar {
             grid_tabs,
             query_tabs,
             design_tabs,
-            active_target,
             compact_layout,
         ) = {
             let Some(app) = self.app.upgrade() else {
@@ -3950,16 +3911,15 @@ impl Render for TabBar {
                 grid_tabs,
                 query_tabs,
                 design_tabs,
-                app.current_tab(cx),
                 app.compact_layout,
             )
         };
 
         // The tabs keep their natural width (auto, capped at `TAB_MAX_WIDTH`, floored at
-        // `TAB_MIN_WIDTH`) and never shrink: once their total width passes the strip's, the strip
-        // scrolls instead of compressing them (DBeaver-style). The overflow chevron's count is
-        // computed from the previous frame's overflow measurement and tab bounds.
-        let needs_scroll = self.overflow.get();
+        // `TAB_MIN_WIDTH`) and never shrink. The strip is pinned to the left: tabs that no longer
+        // fit are hidden on the right only, never scrolled off the left. The overflow chevron's
+        // count is computed from the previous frame's overflow measurement and tab bounds.
+        let needs_scroll = self.overflow_extent.get() > 0.0;
 
         // Draw the tabs in their display order (the same order Ctrl+Tab walks): the opening order,
         // then whatever the user dragged them into.
@@ -4116,17 +4076,6 @@ impl Render for TabBar {
             })
             .collect();
         let hidden_count = visible.iter().filter(|visible| !**visible).count();
-        // The chevron takes 30px from the strip's trailing edge; when it appears or disappears,
-        // reveal the active tab again so it stays fully visible beside it.
-        let chevron_shown = hidden_count > 0;
-        if self.chevron_shown != chevron_shown {
-            self.chevron_shown = chevron_shown;
-            if let Some(target) = active_target
-                && let Some(position) = order.iter().position(|tab| *tab == target)
-            {
-                self.scroll.scroll_to_item(position);
-            }
-        }
         if hidden_count == 0 && self.tab_list_open {
             self.tab_list_open = false;
             self.tab_list_menu = None;
@@ -4151,13 +4100,12 @@ impl Render for TabBar {
             self.tab_list_menu = Some(view);
             self.tab_list_sub = Some(subscription);
         }
-        // The tabs are the strip's own children: that makes `scroll_to_item` reveal the active
-        // tab, and the strip's tracked scroll handle records their rectangles.
+        // The tabs are the strip's own children, and the strip's tracked handle records their
+        // rectangles for the overflow count and drag previews.
         //
-        // A trailing filler is the drag's end target (dropping past the last tab appends) and the
-        // strip scrolls while a dragged tab nears either edge, so a tab can be carried past the
-        // visible ones. The filler keeps a minimum width once the tabs overflow, exactly as Zed's
-        // tab-bar drop target does.
+        // A trailing filler is the drag's end target (dropping past the last tab appends). The
+        // filler keeps a minimum width once the tabs overflow, exactly as Zed's tab-bar drop
+        // target does.
         let end_drop = self.app.clone();
         let strip_end = div()
             .id("tab-strip-end")
@@ -4187,33 +4135,24 @@ impl Render for TabBar {
             .h_full()
             .flex_1()
             .min_w(px(0.0))
-            .overflow_x_scroll()
+            .overflow_hidden()
             .track_scroll(&self.scroll)
-            .on_drag_move::<DraggedTab>(cx.listener(
-                |this, event: &DragMoveEvent<DraggedTab>, _window, cx| {
-                    this.drag_autoscroll(event.event.position, cx);
-                },
-            ))
             .children(tabs.into_iter().map(|(_, tab)| tab))
             .child(strip_end);
 
-        // Whether the tabs overflow is known only after layout, and scrolling the strip changes
-        // which tabs are hidden, so a paint-only canvas over the wrapper (which the strip fills)
-        // compares the strip's scroll range and offset with the last frame's state and asks for
-        // one more frame when either changed. The overflow chevron's count is drawn from that
-        // previous measurement.
-        let overflow = self.overflow.clone();
-        let scroll_x = self.scroll_x.clone();
+        // Whether the tabs overflow is known only after layout, so a paint-only canvas over the
+        // wrapper (which the strip fills) compares the strip's overflow extent with the last
+        // frame's state and asks for one more frame when it changed. The overflow chevron's
+        // count is drawn from that previous measurement.
+        let overflow = self.overflow_extent.clone();
         let scroll = self.scroll.clone();
         let weak = cx.entity().downgrade();
         let measure = canvas(
             |_bounds, _window: &mut Window, _cx: &mut App| {},
             move |_bounds, _state, window: &mut Window, cx: &mut App| {
-                let overflows = scroll.max_offset().x > px(0.0);
-                let offset_x = f32::from(scroll.offset().x);
-                if overflow.get() != overflows || scroll_x.get() != offset_x {
-                    overflow.set(overflows);
-                    scroll_x.set(offset_x);
+                let extent = f32::from(scroll.max_offset().x);
+                if overflow.get() != extent {
+                    overflow.set(extent);
                     window.request_animation_frame();
                     let _ = weak.update(cx, |_, cx| cx.notify());
                 }
@@ -4222,21 +4161,10 @@ impl Render for TabBar {
         .absolute()
         .inset_0();
 
-        // Reveal the active tab when it changes or a new tab opens at the far end (the strip may
-        // be scrolled away from it after the user paged it).
-        if self.last_active_tab != active_target {
-            self.last_active_tab = active_target;
-            if let Some(target) = active_target
-                && let Some(position) = order.iter().position(|tab| *tab == target)
-            {
-                self.scroll.scroll_to_item(position);
-            }
-        }
-
         // The bar itself stays neutral; the environment colour lives on the active tab, so tabs
         // never blend into the bar. The overflow chevron (DBeaver's CTabFolder chevron) is the
-        // strip's only trailing control once tabs stop fitting; the strip itself scrolls by wheel
-        // and while dragging a tab near an edge.
+        // strip's only trailing control once tabs stop fitting; the strip itself never scrolls,
+        // so the left-hand tabs always stay visible and overflow is clipped on the right.
         let mut bar = div()
             .flex()
             .flex_row()
@@ -4246,9 +4174,6 @@ impl Render for TabBar {
             .w_full()
             .flex_none()
             .bg(rgb(theme.toolbar_bg));
-        // `ScrollableMask` maps a plain mouse wheel's vertical lines onto the strip's horizontal
-        // scroll, as gpui gives an `overflow_x_scroll` container only a horizontal delta. The
-        // wrapper keeps the mask over the viewport rather than sliding with the content.
         bar = bar.child(
             div()
                 .relative()
@@ -4258,7 +4183,6 @@ impl Render for TabBar {
                 .min_w(px(0.0))
                 .h_full()
                 .child(strip)
-                .child(gpui_kit::base::ScrollableMask::vertical_wheel(&self.scroll))
                 .child(measure),
         );
         if hidden_count > 0 {
