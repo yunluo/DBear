@@ -1,5 +1,36 @@
 use super::*;
 
+/// The table's first page as the driver returned it (before virtual-column sorting/filtering and
+/// the field layout are applied), kept in memory so returning to 首页 — the 首页 button, 上一页
+/// from page 2, the page box or session restore — reuses the fetched page instead of querying the
+/// server again. An explicit refresh, a post-write reload, a structure change, or a change of
+/// table/query shape (page size, sort, filter) drops the snapshot.
+pub(super) struct FirstPageCache {
+    database: String,
+    table: String,
+    page_size: u64,
+    order_by: Vec<dbear_core::SortColumn>,
+    filter: Vec<FilterNode>,
+    page: dbear_core::TablePage,
+}
+
+impl FirstPageCache {
+    fn matches(
+        &self,
+        database: &str,
+        table: &str,
+        page_size: u64,
+        order_by: &[dbear_core::SortColumn],
+        filter: &[FilterNode],
+    ) -> bool {
+        self.database == database
+            && self.table == table
+            && self.page_size == page_size
+            && self.order_by == order_by
+            && self.filter == filter
+    }
+}
+
 /// The pager's page box: a digits-only [`TextInput`], so caret, mouse selection, clipboard and
 /// IME all come from the shared field. Enter jumps to the typed page and Escape restores the
 /// current one; the text stays in [`GridView::page_input`], which the navigation buttons rewrite.
@@ -585,7 +616,7 @@ impl GridView {
         // A page the user asked for is not the reload of a save: drop a new row that save was
         // going to open once it landed.
         self.open_row_after_save = None;
-        self.load_page_inner(true, cx);
+        self.load_page_inner(true, true, cx);
     }
 
     /// Reload the current page without moving the view after a successful write, so the user
@@ -598,7 +629,7 @@ impl GridView {
         let rows: &mut Vec<Vec<CellValue>> = Arc::make_mut(&mut self.state.rows);
         fold_written_edits(rows, &self.state.column_order, &self.state.edits);
         self.invalidate_row_count();
-        self.load_page_inner(false, cx);
+        self.load_page_inner(false, false, cx);
     }
 
     /// Forget the row total: a filter change, a refresh or a write means the count on screen may
@@ -609,7 +640,7 @@ impl GridView {
         self.count_loading = false;
     }
 
-    fn load_page_inner(&mut self, reset_scroll: bool, cx: &mut Context<'_, Self>) {
+    fn load_page_inner(&mut self, reset_scroll: bool, use_cache: bool, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some() {
             self.reload_query(reset_scroll, cx);
             return;
@@ -643,6 +674,25 @@ impl GridView {
         let order_by = self.state.sort_columns();
         let filter = self.state.filter_conditions();
 
+        // The first page keeps a snapshot of the driver response, so returning to 首页 (or the
+        // session restoring page 1) reuses it instead of running the page query again. A changed
+        // table/query shape or a forced fresh load (refresh, post-write reload) drops the snapshot.
+        let cache_matches = self
+            .first_page_cache
+            .as_ref()
+            .is_some_and(|cache| cache.matches(&database, &table, page_size, &order_by, &filter));
+        if !use_cache || !cache_matches {
+            self.first_page_cache = None;
+        }
+        let cached_page = if use_cache && page_index == 0 {
+            self.first_page_cache
+                .as_ref()
+                .map(|cache| cache.page.clone())
+        } else {
+            None
+        };
+        let from_cache = cached_page.is_some();
+
         // `COUNT(*)` can take tens of seconds on a large table (especially with a filter that has
         // no index), and DBeaver does not calculate the total automatically either. Every page is
         // requested with `skip_total`, so a table's first page paints as soon as that one query
@@ -673,25 +723,30 @@ impl GridView {
 
         let runtime = self.runtime.clone();
         let fetch_filter = filter.clone();
+        let cache_order = order_by.clone();
         let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
-            let result = match runtime
-                .spawn(async move {
-                    connection
-                        .fetch_page(
-                            &database,
-                            &table,
-                            PageRequest::new(page_index, page_size)
-                                .with_order_by(order_by)
-                                .with_filter(fetch_filter)
-                                .with_skip_total(true),
-                        )
-                        .await
-                })
-                .await
-            {
-                Ok(inner) => inner,
-                Err(error) => Err(Error::other(error)),
+            let result = if let Some(page) = cached_page {
+                Ok(page)
+            } else {
+                match runtime
+                    .spawn(async move {
+                        connection
+                            .fetch_page(
+                                &database,
+                                &table,
+                                PageRequest::new(page_index, page_size)
+                                    .with_order_by(order_by)
+                                    .with_filter(fetch_filter)
+                                    .with_skip_total(true),
+                            )
+                            .await
+                    })
+                    .await
+                {
+                    Ok(inner) => inner,
+                    Err(error) => Err(Error::other(error)),
+                }
             };
             let elapsed = started.elapsed();
 
@@ -709,6 +764,16 @@ impl GridView {
                     Ok(mut page) => {
                         let row_count = page.rows.len();
                         let inline_total = page.total_rows;
+                        if page_index == 0 && !from_cache {
+                            grid.first_page_cache = Some(FirstPageCache {
+                                database: grid.state.database.clone(),
+                                table: grid.state.table.clone(),
+                                page_size,
+                                order_by: cache_order,
+                                filter: filter.clone(),
+                                page: page.clone(),
+                            });
+                        }
                         // An empty page past the first means the requested offset is at or beyond
                         // the end. With no automatic total to clamp against, step back to the
                         // last real page instead of painting an empty grid: a sequential Next
@@ -1191,7 +1256,13 @@ impl GridView {
         self.invalidate_row_count();
         // A plain refresh discards staged edits instead of assuming they were written, so it goes
         // through the load path directly rather than the post-write reload that folds them in.
-        self.load_page_inner(false, cx);
+        self.load_page_inner(false, false, cx);
+    }
+
+    /// Drop the cached first page. Called when the table's structure or name changed elsewhere
+    /// (designer/property saves, rename, truncate/empty) so the next page load reads it fresh.
+    pub(super) fn invalidate_page_cache(&mut self) {
+        self.first_page_cache = None;
     }
 
     /// Track which header cell the pointer is over so only that column reveals its sort badge.
@@ -2016,6 +2087,43 @@ mod tests {
             default: default.to_string(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_first_page_cache_only_matches_its_own_table_and_query() {
+        let cache = FirstPageCache {
+            database: "db".to_string(),
+            table: "users".to_string(),
+            page_size: 200,
+            order_by: vec![dbear_core::SortColumn {
+                column: "id".to_string(),
+                descending: false,
+            }],
+            filter: vec![FilterNode::Expression(dbear_core::FilterExpression::new(
+                "id > 1",
+            ))],
+            page: dbear_core::TablePage {
+                columns: Vec::new(),
+                rows: Vec::new(),
+                page: 0,
+                page_size: 200,
+                total_rows: None,
+                row_keys: Vec::new(),
+            },
+        };
+        let order = [dbear_core::SortColumn {
+            column: "id".to_string(),
+            descending: false,
+        }];
+        let filter = [FilterNode::Expression(dbear_core::FilterExpression::new(
+            "id > 1",
+        ))];
+        assert!(cache.matches("db", "users", 200, &order, &filter));
+        assert!(!cache.matches("other", "users", 200, &order, &filter));
+        assert!(!cache.matches("db", "orders", 200, &order, &filter));
+        assert!(!cache.matches("db", "users", 500, &order, &filter));
+        assert!(!cache.matches("db", "users", 200, &[], &filter));
+        assert!(!cache.matches("db", "users", 200, &order, &[]));
     }
 
     #[test]

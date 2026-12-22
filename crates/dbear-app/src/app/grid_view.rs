@@ -357,6 +357,7 @@ impl GridView {
             count_loading: false,
             pending_jump_last: false,
             loaded_page: None,
+            first_page_cache: None,
             load_epoch: 0,
             filter_expression_input,
             filter_expression_text: String::new(),

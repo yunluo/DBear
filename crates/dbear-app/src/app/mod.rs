@@ -2472,6 +2472,10 @@ struct GridView {
     /// empty while the total is unknown, this tells a sequential Next from a page jump so the
     /// grid can recover onto the last real page.
     loaded_page: Option<u64>,
+    /// The table's first page cached from the last successful fetch, so returning to 首页 (or
+    /// session restore to page 1) reuses it without another query; dropped by refresh, writes,
+    /// structure changes and query-shape changes (see `grid::FirstPageCache`).
+    first_page_cache: Option<grid::FirstPageCache>,
     /// Bumped for every table fetch; a page that lands after a newer fetch (page turn, filter,
     /// refresh) is dropped instead of repainting stale rows.
     load_epoch: u64,

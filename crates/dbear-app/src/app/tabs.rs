@@ -2787,6 +2787,7 @@ impl AppView {
                                     };
                                     grid.update(cx, |grid, cx| {
                                         grid.state.table = new_name;
+                                        grid.invalidate_page_cache();
                                         grid.load_page(cx);
                                     });
                                 }

@@ -6410,7 +6410,10 @@ impl AppView {
             .cloned()
             .collect();
         for grid in targets {
-            grid.update(cx, |grid, cx| grid.load_page(cx));
+            grid.update(cx, |grid, cx| {
+                grid.invalidate_page_cache();
+                grid.load_page(cx);
+            });
         }
     }
 }

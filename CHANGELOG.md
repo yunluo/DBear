@@ -12,6 +12,10 @@ Russian ones.
 
 ## [Unreleased]
 
+### Added
+
+- Table first-page cache: returning to 首页 (the 首页 button, 上一页 from page 2, the page box or session restore) reuses the last fetched first page from memory instead of running the page query again. An explicit refresh, a post-write reload, a structure change (designer/property save, rename, truncate/empty) or a query-shape change (table, page size, sort, filter) drops the cache.
+
 ### Fixed
 
 - Oracle: an unsorted table page no longer adds `ORDER BY <primary key>`. Matching DBeaver's default `OrderingPolicy.DEFAULT`, the first page stays in Oracle's natural order instead of sorting the whole table before `FETCH NEXT` returns it, which could trip the connection call timeout on a large table.
