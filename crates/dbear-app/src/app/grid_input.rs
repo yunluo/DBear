@@ -698,28 +698,29 @@ impl GridView {
         event: &MouseDownEvent,
         _cx: &mut Context<'_, Self>,
     ) {
-        if self.state.sql.is_some()
-            || self.state.key_status.is_some()
-            || index >= self.state.visible_columns
-        {
+        if self.state.key_status.is_some() || index >= self.state.visible_columns {
             return;
         }
         let Some(column) = self.state.columns.get(index) else {
             return;
         };
-        if self
+        let frozen = self
             .state
             .frozen_columns
             .iter()
-            .any(|frozen| *frozen == column.name)
-        {
+            .any(|frozen| *frozen == column.name);
+        let reorder = self.state.sql.is_none() && !frozen;
+        if !reorder && !self.grouping.open {
             return;
         }
         self.column_header_drag = Some(ColumnHeaderDrag {
             from: index,
             insert_at: index,
             start_x: f32::from(event.position.x),
+            start_y: f32::from(event.position.y),
             moved: false,
+            reorder,
+            grouping_drop: false,
         });
     }
 
@@ -731,27 +732,48 @@ impl GridView {
         cx: &mut Context<'_, Self>,
     ) {
         // Scope the borrow so the insert-position lookup can read the grid again.
-        let current = {
+        let (current, reorder) = {
             let Some(drag) = self.column_header_drag.as_mut() else {
                 return;
             };
             if !drag.moved {
-                let travelled = (f32::from(event.position.x) - drag.start_x).abs();
-                if travelled < 4.0 {
+                let dx = (f32::from(event.position.x) - drag.start_x).abs();
+                let dy = (f32::from(event.position.y) - drag.start_y).abs();
+                if dx.max(dy) < 4.0 {
                     return;
                 }
                 drag.moved = true;
             }
-            drag.insert_at
+            (drag.insert_at, drag.reorder)
         };
-        let insert_at = self
-            .column_header_insert_at(event.position)
-            .unwrap_or(current);
-        let insert_at = insert_at.clamp(self.frozen_split(), self.state.visible_columns);
+        let over_panel = self.grouping.open
+            && self.grouping.panel_bounds.borrow().as_ref().is_some_and(
+                |(left, top, right, bottom)| {
+                    let x = f32::from(event.position.x);
+                    let y = f32::from(event.position.y);
+                    x >= *left && x <= *right && y >= *top && y <= *bottom
+                },
+            );
+        let mut changed = false;
         if let Some(drag) = self.column_header_drag.as_mut()
-            && insert_at != drag.insert_at
+            && drag.grouping_drop != over_panel
         {
-            drag.insert_at = insert_at;
+            drag.grouping_drop = over_panel;
+            changed = true;
+        }
+        if reorder {
+            let insert_at = self
+                .column_header_insert_at(event.position)
+                .unwrap_or(current);
+            let insert_at = insert_at.clamp(self.frozen_split(), self.state.visible_columns);
+            if let Some(drag) = self.column_header_drag.as_mut()
+                && insert_at != drag.insert_at
+            {
+                drag.insert_at = insert_at;
+                changed = true;
+            }
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -816,7 +838,17 @@ impl GridView {
         if !drag.moved {
             return;
         }
-        if drag.from >= self.state.visible_columns || self.state.visible_columns == 0 {
+        if drag.grouping_drop && self.grouping.open {
+            if drag.from < self.state.visible_columns && self.state.visible_columns > 0 {
+                self.grouping_add_attribute_from_drag(drag.from, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if !drag.reorder
+            || drag.from >= self.state.visible_columns
+            || self.state.visible_columns == 0
+        {
             cx.notify();
             return;
         }

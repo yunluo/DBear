@@ -54,6 +54,57 @@ impl Default for GridPresentationPrefs {
     }
 }
 
+/// DBeaver's `BooleanState`: `Some(true)` checked, `Some(false)` unchecked, `None` SQL NULL.
+/// Cells whose text does not represent a boolean (a malformed value in a boolean column) return
+/// `None` so they keep the ordinary text rendering.
+pub(super) fn boolean_style_state(is_null: bool, display: &str) -> Option<Option<bool>> {
+    if is_null {
+        return Some(None);
+    }
+    match display {
+        "true" | "1" => Some(Some(true)),
+        "false" | "0" => Some(Some(false)),
+        _ => None,
+    }
+}
+
+/// The `BooleanStyle` of one state (DBeaver `BooleanStyleSet.getStyle`).
+pub(super) fn boolean_value_style(
+    styles: &dbear_config::BooleanStyleSettings,
+    state: Option<bool>,
+) -> &dbear_config::BooleanValueStyle {
+    match state {
+        Some(true) => &styles.checked,
+        Some(false) => &styles.unchecked,
+        None => &styles.null,
+    }
+}
+
+/// The text a boolean state renders in text mode: the configured text, or DBeaver's
+/// `BooleanState.getDefaultText()` when that is blank.
+pub(super) fn boolean_style_text(
+    style: &dbear_config::BooleanValueStyle,
+    state: Option<bool>,
+) -> String {
+    let text = style.text.trim();
+    if !text.is_empty() {
+        return text.to_string();
+    }
+    match state {
+        Some(true) => "[v]".to_string(),
+        Some(false) => "[ ]".to_string(),
+        None => "[NULL]".to_string(),
+    }
+}
+
+/// Parse a `#rrggbb` style colour (DBeaver stores RGB values; DBear's settings hold hex text).
+pub(super) fn parse_boolean_style_color(value: &str) -> Option<u32> {
+    let hex = value.trim().strip_prefix('#').unwrap_or(value.trim());
+    (hex.len() == 6)
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+}
+
 /// The display columns' derived render inputs, cached across frames. `render` used to rebuild
 /// all three every frame — the FK arrow map alone scanned every FK column against every display
 /// column (每帧 O(FK×cols²) 字符串比较) and the alignments lowercased every data type again.
@@ -77,7 +128,7 @@ pub(super) struct ColumnDerivatives {
     name_index: Arc<ColumnNameIndex>,
     /// The inputs the cache was built from, compared against the live state each frame to detect
     /// changes without re-deriving anything.
-    types: Vec<String>,
+    types: Arc<Vec<String>>,
     fks: Vec<dbear_core::ForeignKeyDef>,
     virtual_structure: GridVirtualStructure,
     /// The raw complex metadata the resolved `complex` cache was built from (compared against
@@ -469,6 +520,17 @@ impl GridView {
             .unwrap_or_default()
     }
 
+    /// DBeaver's `BooleanStyleSet`, shared cheaply with the row renderers.
+    pub(super) fn boolean_style(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Arc<dbear_config::BooleanStyleSettings> {
+        self.app
+            .upgrade()
+            .map(|app| app.read(cx).boolean_style())
+            .unwrap_or_default()
+    }
+
     /// The effective displayed value of one cell `(is_null, single-lined text)` for the
     /// same-value highlight (staged edits and pending inserts participate, like the cells' own
     /// values in the render pre-pass).
@@ -638,12 +700,13 @@ impl Render for GridView {
                     })
                     .collect(),
             );
-            let types: Vec<String> = self
-                .state
-                .columns
-                .iter()
-                .map(|column| column.data_type.clone())
-                .collect();
+            let types: Arc<Vec<String>> = Arc::new(
+                self.state
+                    .columns
+                    .iter()
+                    .map(|column| column.data_type.clone())
+                    .collect(),
+            );
             let complex_meta: Vec<Option<dbear_core::ComplexType>> = self
                 .state
                 .columns
@@ -705,6 +768,12 @@ impl Render for GridView {
             .as_ref()
             .map(|cached| Arc::clone(&cached.aligns))
             .unwrap_or_default();
+        let column_types = self
+            .column_derivatives
+            .as_ref()
+            .map(|cached| Arc::clone(&cached.types))
+            .unwrap_or_default();
+        let boolean_style = self.boolean_style(cx);
         let column_complex = self
             .column_derivatives
             .as_ref()
@@ -1994,14 +2063,59 @@ impl Render for GridView {
                             };
                             // Only a pending insert's untouched column still shows what the server
                             // would store, muted until typed.
-                            let align = column_aligns
+                            let mut align = column_aligns
                                 .get(index)
                                 .copied()
                                 .unwrap_or(GridColumnAlign::Left);
                             // The displayed text was resolved in the row's pre-pass (rules need
                             // every column before rendering); needed before the background so the
                             // find session and same-value marking can test it.
-                            let display = display_texts.get(index).cloned().unwrap_or_default();
+                            let mut display = display_texts.get(index).cloned().unwrap_or_default();
+                            // DBeaver's BooleanStyleSet: when booleans are shown as checkboxes,
+                            // the style set decides between the check icons and custom text per
+                            // state (checked / unchecked / NULL), including that state's
+                            // alignment, font style and colour.
+                            let mut bool_icon_state: Option<Option<bool>> = None;
+                            let mut bool_text_style: Option<(
+                                dbear_config::BooleanStyleFont,
+                                Option<u32>,
+                            )> = None;
+                            let boolean_column = column_types
+                                .get(index)
+                                .is_some_and(|data_type| is_boolean_data_type(data_type));
+                            if show_boolean_as_checkbox
+                                && boolean_column
+                                && !editing_here
+                                && !pressing_here
+                                && let Some(state) = boolean_style_state(is_null, &display)
+                            {
+                                let style = boolean_value_style(&boolean_style, state);
+                                match boolean_style.mode {
+                                    dbear_config::BooleanStyleMode::Icon => {
+                                        bool_icon_state = Some(state);
+                                        align = GridColumnAlign::Center;
+                                    }
+                                    dbear_config::BooleanStyleMode::Text => {
+                                        align = match style.align {
+                                            dbear_config::BooleanStyleAlign::Left => {
+                                                GridColumnAlign::Left
+                                            }
+                                            dbear_config::BooleanStyleAlign::Center => {
+                                                GridColumnAlign::Center
+                                            }
+                                            dbear_config::BooleanStyleAlign::Right => {
+                                                GridColumnAlign::Right
+                                            }
+                                        };
+                                        let color = style
+                                            .color
+                                            .as_deref()
+                                            .and_then(parse_boolean_style_color);
+                                        display = boolean_style_text(style, state);
+                                        bool_text_style = Some((style.font, color));
+                                    }
+                                }
+                            }
                             let raw_source = raw_texts
                                 .get(index)
                                 .and_then(|value| value.as_ref())
@@ -2120,26 +2234,11 @@ impl Render for GridView {
                             } else {
                                 cell_background
                             };
-                            // A boolean column renders every value as a centered checkbox
-                            // (DBeaver's grid): true is checked, false and SQL NULL are both an
-                            // unchecked box (DBeaver's CHECK_QUEST icon is the same empty box);
-                            // the in-place editor keeps the text behaviour. SQLite's declared
-                            // BOOLEAN columns store 1/0, which read as the same two states.
-                            let bool_checked = if show_boolean_as_checkbox
-                                && matches!(align, GridColumnAlign::Center)
-                                && !editing_here
-                                && !pressing_here
-                            {
-                                match display.as_str() {
-                                    "true" | "1" => Some(true),
-                                    "false" | "0" => Some(false),
-                                    "" if is_null => Some(false),
-                                    _ => None,
-                                }
-                            } else {
-                                None
-                            };
-                            let bool_glyph = bool_checked.is_some();
+                            // A boolean column renders as DBeaver's check icons in icon mode;
+                            // false and SQL NULL use their own icons (in 26.0.2 the null icon is
+                            // the same empty box). Text mode falls through to the ordinary text
+                            // branch with the style's text, alignment, font and colour.
+                            let bool_glyph = bool_icon_state.is_some() || bool_text_style.is_some();
                             // DBeaver's link cells: an HTTP(S) URL renders a link glyph at the
                             // leading edge (left aligned) and clicking it opens the system browser.
                             let hyperlink = !bool_glyph
@@ -2367,6 +2466,10 @@ impl Render for GridView {
                             } else if find_tinted {
                                 // DBeaver picks the contrast colour over the matched / scope bg.
                                 contrast_color(cell_background)
+                            } else if let Some((_, color)) = bool_text_style.as_ref() {
+                                // DBeaver's getCellForeground: the text-mode boolean style colour
+                                // wins over row rules and data-type colours.
+                                color.unwrap_or(theme.text)
                             } else if !row_deleted && let Some(color) = rule_foreground {
                                 color
                             } else if is_null {
@@ -2380,7 +2483,17 @@ impl Render for GridView {
                                 theme.text
                             };
                             cell_element = cell_element.text_color(rgb(fg_color));
+                            if let Some((font, _)) = bool_text_style.as_ref() {
+                                cell_element = match font {
+                                    dbear_config::BooleanStyleFont::Normal => cell_element,
+                                    dbear_config::BooleanStyleFont::Bold => {
+                                        cell_element.font_weight(FontWeight::BOLD)
+                                    }
+                                    dbear_config::BooleanStyleFont::Italic => cell_element.italic(),
+                                };
+                            }
                             let dim_null = is_null
+                                && bool_text_style.is_none()
                                 && !(editing_here || pressing_here || selected || find_tinted)
                                 && (row_deleted || rule_foreground.is_none());
                             if dim_null {
@@ -2419,31 +2532,15 @@ impl Render for GridView {
                                     cell_element = cell_element.child(input.clone());
                                 }
                                 _ => {
-                                    if bool_glyph {
-                                        let checked = bool_checked == Some(true);
-                                        cell_element = cell_element.justify_center().child(
-                                            div()
-                                                .w(px(12.0))
-                                                .h(px(12.0))
-                                                .flex_none()
-                                                .rounded(px(2.0))
-                                                .border_1()
-                                                .border_color(rgb(theme.button_border))
-                                                .bg(rgb(theme.input_bg))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .when(checked, |box_| {
-                                                    box_.child(
-                                                        svg()
-                                                            .path("icons/check.svg")
-                                                            .w(px(9.0))
-                                                            .h(px(9.0))
-                                                            .flex_none()
-                                                            .text_color(rgb(theme.primary)),
-                                                    )
-                                                }),
-                                        );
+                                    if let Some(state) = bool_icon_state {
+                                        let icon = match state {
+                                            Some(true) => "icons/checked.svg",
+                                            Some(false) => "icons/unchecked.svg",
+                                            None => "icons/checked_null.svg",
+                                        };
+                                        cell_element = cell_element
+                                            .justify_center()
+                                            .child(img(icon).w(px(16.0)).h(px(16.0)).flex_none());
                                     } else if hyperlink {
                                         let url = display.clone();
                                         let hint = link_open_hint.clone();
@@ -2502,6 +2599,11 @@ impl Render for GridView {
                                         // keeping the digits that matter (DBeaver's behaviour).
                                         cell_element = cell_element
                                             .justify_end()
+                                            .child(div().flex_none().child(display));
+                                    } else if matches!(align, GridColumnAlign::Center) {
+                                        // DBeaver's centered boolean text style.
+                                        cell_element = cell_element
+                                            .justify_center()
                                             .child(div().flex_none().child(display));
                                     } else if let Some((decorated, ranges)) = decorated {
                                         let special_color =
@@ -3710,5 +3812,31 @@ mod tests {
         let index = ColumnNameIndex::new(Arc::new(vec!["名称".to_string()]));
         assert_eq!(index.get("名称"), Some(0));
         assert_eq!(index.get("名稱"), None);
+    }
+
+    #[test]
+    fn boolean_style_helpers_follow_dbeaver_states() {
+        assert_eq!(boolean_style_state(true, ""), Some(None));
+        assert_eq!(boolean_style_state(false, "1"), Some(Some(true)));
+        assert_eq!(boolean_style_state(false, "0"), Some(Some(false)));
+        assert_eq!(boolean_style_state(false, "maybe"), None);
+
+        let styles = dbear_config::BooleanStyleSettings::default();
+        assert_eq!(boolean_style_text(&styles.checked, Some(true)), "[v]");
+        assert_eq!(boolean_style_text(&styles.unchecked, Some(false)), "[ ]");
+        assert_eq!(boolean_style_text(&styles.null, None), "[NULL]");
+        assert_eq!(
+            boolean_style_text(
+                &dbear_config::BooleanValueStyle {
+                    text: "YES".to_string(),
+                    ..Default::default()
+                },
+                Some(true)
+            ),
+            "YES"
+        );
+        assert_eq!(parse_boolean_style_color("#12AB34"), Some(0x12ab34));
+        assert_eq!(parse_boolean_style_color("12ab34"), Some(0x12ab34));
+        assert_eq!(parse_boolean_style_color("bad"), None);
     }
 }

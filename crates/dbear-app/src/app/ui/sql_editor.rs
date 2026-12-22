@@ -25,6 +25,7 @@ use gpui_kit::component::native_menu::NativeMenu;
 
 use crate::app::sql_completion::CompletionScope;
 use crate::app::sql_lex::TokenKind;
+use crate::app::sql_templates::SqlTemplateSource;
 use dbear_core::DriverDialect;
 
 /// Options applied when the editor is first built.
@@ -72,6 +73,9 @@ pub(crate) struct SqlEditor {
     /// The provider's live connection/database/schema scope, so re-scoping does not need to
     /// rebuild the editor.
     scope: Option<Arc<RwLock<CompletionScope>>>,
+    /// The shared SQL template snapshot; the template-assist command raises its one-shot flag
+    /// before asking the editor to show the completion menu.
+    template_assist: Option<Arc<SqlTemplateSource>>,
     state: Option<Entity<EditorState>>,
     /// The SQL colouring (keywords, strings, numbers, comments), from [`crate::app::sql_lex`].
     highlights: Option<TextDecorationCollection>,
@@ -109,6 +113,7 @@ impl SqlEditor {
             on_zoom: None,
             provider: None,
             scope: None,
+            template_assist: None,
             state: None,
             highlights: None,
             focus_on_build: false,
@@ -193,6 +198,41 @@ impl SqlEditor {
     pub(crate) fn scope(mut self, scope: Arc<RwLock<CompletionScope>>) -> Self {
         self.scope = Some(scope);
         self
+    }
+
+    /// Share the app's SQL template snapshot for the "Complete template name" command.
+    pub(crate) fn template_assist(mut self, templates: Arc<SqlTemplateSource>) -> Self {
+        self.template_assist = Some(templates);
+        self
+    }
+
+    /// Request the completion menu restricted to SQL templates (DBeaver's "Complete template
+    /// name" command). Returns whether a request was issued.
+    pub(crate) fn show_template_completions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self.state.clone() else {
+            return false;
+        };
+        let Some(templates) = self.template_assist.clone() else {
+            return false;
+        };
+        if self.options.readonly || self.provider.is_none() {
+            return false;
+        }
+        templates.request_assist();
+        let timer_source = templates.clone();
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(750))
+                .await;
+            timer_source.cancel_assist();
+        })
+        .detach();
+        state.update(cx, |state, cx| state.show_completions(window, cx));
+        true
     }
 
     /// Re-scope the completion provider after the tab's connection/database/schema changes.

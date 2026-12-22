@@ -153,6 +153,7 @@ gpui::actions!(
         ExplainQuery,
         SaveQuery,
         AcceptCompletion,
+        AssistTemplates,
         SelectAllOccurrences,
         ToggleComment,
         DuplicateLines,
@@ -2575,7 +2576,14 @@ struct ColumnHeaderDrag {
     from: usize,
     insert_at: usize,
     start_x: f32,
+    start_y: f32,
     moved: bool,
+    /// Whether dropping the header back on the grid reorders the table's fields (query-result
+    /// columns and frozen fields only support dragging into the grouping panel).
+    reorder: bool,
+    /// The pointer is over the open grouping panel, so dropping adds this column as a grouping
+    /// key (DBeaver's grouping results drop target).
+    grouping_drop: bool,
 }
 
 /// An in-progress drag of a 字段筛选 row, reordering the grid's fields. The list is a fixed row
@@ -2976,6 +2984,8 @@ enum OptionsSection {
     /// The 数据 page: where the connections, queries, backups and session are stored.
     Data,
     Editor,
+    /// The SQL 模板 page: DBeaver's SQL Editor → Templates (SQL 模板).
+    Templates,
     /// The 安全 page: SQL safety checks (dangerous-statement rules and their levels).
     Security,
     /// The 快捷键 page: the query editor's run shortcuts (Navicat's Ctrl+R / Ctrl+Shift+R).
@@ -3495,6 +3505,13 @@ pub struct AppView {
     grid_copy_settings: dbear_config::GridCopySettings,
     /// The last settings used by the grid's Advanced Paste dialog (settings.json).
     grid_paste_settings: dbear_config::GridPasteSettings,
+    /// DBeaver's `BooleanStyleSet`: how boolean cells render when shown as checkboxes. Behind an
+    /// `Arc` so the per-frame grid preferences carry it without cloning its text styles.
+    boolean_style: Arc<dbear_config::BooleanStyleSettings>,
+    /// SQL templates: user-created/overridden templates and removed built-ins (settings.json).
+    sql_templates: dbear_config::SqlTemplateSettings,
+    /// The template snapshot shared with the completion providers and the template-assist flag.
+    sql_template_source: Arc<sql_templates::SqlTemplateSource>,
     /// The manual-commit default (DBeaver's 手动提交) per connection index: the transaction-mode
     /// toggle on the main toolbar flips it, and a new query tab on that connection opens in it.
     tx_manual_default: std::collections::HashMap<usize, bool>,
@@ -3688,6 +3705,19 @@ pub struct AppView {
     options_grid_highlight_selected_rows: bool,
     options_grid_show_boolean_as_checkbox: bool,
     options_grid_click_toggle_boolean: bool,
+    /// The staged DBeaver `BooleanStyleSet` (表格 page), applied on OK.
+    options_boolean_style: dbear_config::BooleanStyleSettings,
+    options_boolean_style_controls: Option<options::BooleanStyleControls>,
+    /// The staged SQL templates (SQL 模板 page), applied on OK.
+    options_sql_templates: dbear_config::SqlTemplateSettings,
+    /// The template selected in the SQL 模板 page (its id).
+    options_sql_template_selected: Option<String>,
+    /// Validation message shown on the SQL 模板 page.
+    options_sql_template_error: Option<String>,
+    options_sql_template_name_input: Option<Entity<TextInput>>,
+    options_sql_template_desc_input: Option<Entity<TextInput>>,
+    options_sql_template_context_combo: Option<Entity<ComboBox>>,
+    options_sql_template_pattern_editor: Option<Entity<ui::SqlEditor>>,
     options_grid_right_justify_numbers: bool,
     options_grid_right_justify_datetime: bool,
     options_grid_double_click_behavior: dbear_config::GridDoubleClickBehavior,
@@ -4067,6 +4097,7 @@ mod sidebar;
 mod sql_completion;
 pub(crate) mod sql_lex;
 mod sql_safety;
+mod sql_templates;
 mod sync;
 mod tabs;
 mod toolbar;
@@ -4744,6 +4775,11 @@ impl AppView {
             grid_find_all_interactive: settings.grid_find_all_interactive,
             grid_copy_settings: settings.grid_copy_settings.clone(),
             grid_paste_settings: settings.grid_paste_settings.clone(),
+            boolean_style: Arc::new(settings.boolean_style.clone()),
+            sql_templates: settings.sql_templates.clone(),
+            sql_template_source: Arc::new(sql_templates::SqlTemplateSource::new(
+                &settings.sql_templates,
+            )),
             tx_manual_default: std::collections::HashMap::new(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_color_rules: settings.grid_color_rules.clone(),
@@ -4917,6 +4953,15 @@ impl AppView {
             options_grid_highlight_selected_rows: settings.grid_highlight_selected_rows,
             options_grid_show_boolean_as_checkbox: settings.grid_show_boolean_as_checkbox,
             options_grid_click_toggle_boolean: settings.grid_click_toggle_boolean,
+            options_boolean_style: settings.boolean_style.clone(),
+            options_boolean_style_controls: None,
+            options_sql_templates: settings.sql_templates.clone(),
+            options_sql_template_selected: None,
+            options_sql_template_error: None,
+            options_sql_template_name_input: None,
+            options_sql_template_desc_input: None,
+            options_sql_template_context_combo: None,
+            options_sql_template_pattern_editor: None,
             options_grid_right_justify_numbers: settings.grid_right_justify_numbers,
             options_grid_right_justify_datetime: settings.grid_right_justify_datetime,
             options_grid_double_click_behavior: settings.grid_double_click_behavior,
@@ -5265,6 +5310,7 @@ impl AppView {
         }
         self.language = language;
         rust_i18n::set_locale(language.locale());
+        self.sql_template_source.replace(&self.sql_templates);
         // The menu bar resolves its labels when a menu opens, so an open popup is rebuilt (closed)
         // to pick up the new language at once.
         self.close_app_menu(cx);
@@ -5751,6 +5797,8 @@ impl AppView {
             grid_find_all_interactive: self.grid_find_all_interactive,
             grid_copy_settings: self.grid_copy_settings.clone(),
             grid_paste_settings: self.grid_paste_settings.clone(),
+            boolean_style: (*self.boolean_style).clone(),
+            sql_templates: self.sql_templates.clone(),
             props_hidden_columns: self.props_hidden_columns.clone(),
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
@@ -5849,6 +5897,10 @@ impl AppView {
 
     pub(super) fn click_toggles_boolean(&self) -> bool {
         self.grid_click_toggle_boolean
+    }
+
+    pub(super) fn boolean_style(&self) -> Arc<dbear_config::BooleanStyleSettings> {
+        Arc::clone(&self.boolean_style)
     }
 
     pub(super) fn right_justify_numbers(&self) -> bool {
@@ -6665,6 +6717,7 @@ impl AppView {
         {
             combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
         }
+        self.theme_boolean_style_controls(theme, cx);
     }
 
     // ----- Bottom status bar --------------------------------------------------------------------

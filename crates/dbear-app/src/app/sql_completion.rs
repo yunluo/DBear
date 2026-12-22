@@ -65,6 +65,8 @@ pub(crate) struct CompletionSource {
     /// The column targets a popup has already waited for, `(connection, database, table)`: a load
     /// that failed or was too slow must not cost every later popup the whole [`COLUMN_WAIT`] again.
     waited: Arc<std::sync::Mutex<std::collections::HashSet<(usize, String, String)>>>,
+    /// The SQL templates the "Complete template name" command offers, plus its one-shot flag.
+    templates: Option<Arc<super::sql_templates::SqlTemplateSource>>,
 }
 
 /// Asks the app to load a table's columns into the completion catalog. `Send` so the provider's
@@ -85,7 +87,17 @@ impl CompletionSource {
             scope: Arc::new(std::sync::RwLock::new(CompletionScope::default())),
             load_columns: None,
             waited: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            templates: None,
         }
+    }
+
+    /// Share the app's SQL template snapshot with this provider.
+    pub(crate) fn with_templates(
+        mut self,
+        templates: Arc<super::sql_templates::SqlTemplateSource>,
+    ) -> Self {
+        self.templates = Some(templates);
+        self
     }
 
     /// Let the provider request the columns it is missing (see [`ColumnLoader`]).
@@ -247,6 +259,24 @@ impl CompletionProvider for SqlCompletionProvider {
         };
         let source = self.source.clone();
         let rope = text.clone();
+        // The "Complete template name" command sets a one-shot flag before asking the editor to
+        // show completions; the provider is called synchronously, so it consumes the flag here.
+        let templates_only = self
+            .source
+            .templates
+            .as_ref()
+            .is_some_and(|templates| templates.take_assist());
+        if templates_only {
+            if key_value {
+                return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+            }
+            return cx.background_spawn(async move {
+                let sql_text = rope.to_string();
+                let context = sql::completion_context(&sql_text, offset, dialect);
+                let range = replacement_range(&rope, &context, offset);
+                Ok(template_response(&source, &context, range))
+            });
+        }
         if key_value {
             return cx
                 .background_spawn(async move { Ok(redis_completion(&source, &rope, offset)) });
@@ -341,6 +371,54 @@ fn respond(
             new_text: item.label.clone(),
         }));
     }
+    CompletionResponse::Array(items)
+}
+
+/// The "Complete template name" response: the templates whose context fits the editor's engine
+/// and whose name starts with the typed fragment (DBeaver's `makeTemplateProposals`), sorted by
+/// display string; accepting one replaces the fragment with the expanded template.
+fn template_response(
+    source: &CompletionSource,
+    context: &sql::SqlCompletionContext,
+    range: Range,
+) -> CompletionResponse {
+    if context.suppress {
+        return CompletionResponse::Array(Vec::new());
+    }
+    let Some(template_source) = source.templates.as_ref() else {
+        return CompletionResponse::Array(Vec::new());
+    };
+    let catalog = source.catalog.read().expect("completion catalog lock");
+    let scope = source.scope.read().expect("completion scope lock");
+    let prefix = context.prefix.to_lowercase();
+    let mut templates: Vec<dbear_config::SqlTemplate> = template_source
+        .snapshot()
+        .into_iter()
+        .filter(|template| {
+            super::sql_templates::template_matches_dialect(&template.context, scope.dialect)
+                && template.name.to_lowercase().starts_with(&prefix)
+        })
+        .collect();
+    templates.sort_by_key(super::sql_templates::template_sort_key);
+    let items = templates
+        .into_iter()
+        .map(|template| {
+            let expansion =
+                super::sql_templates::expand_template(&template.pattern, &catalog, &scope, "");
+            CompletionItem {
+                label: template.name.clone(),
+                label_details: None,
+                kind: Some(CompletionItemKind::SNIPPET),
+                detail: (!template.description.trim().is_empty())
+                    .then(|| template.description.clone()),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                    range,
+                    new_text: expansion.text,
+                })),
+                ..Default::default()
+            }
+        })
+        .collect();
     CompletionResponse::Array(items)
 }
 
@@ -1476,6 +1554,64 @@ mod tests {
         assert!(
             position("FREE") < position("FREEZE") && position("FREEZE") < position("FRAME_ROW"),
             "the closer match leads within the group: {labels:?}"
+        );
+    }
+
+    fn template_source(dialect: DriverDialect) -> CompletionSource {
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec!["orders".to_string()]);
+        catalog.columns.insert(
+            (0, "appdb".to_string(), "orders".to_string()),
+            vec![("id".to_string(), "integer".to_string(), String::new())],
+        );
+        let templates = Arc::new(super::super::sql_templates::SqlTemplateSource::new(
+            &dbear_config::SqlTemplateSettings::default(),
+        ));
+        CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog)))
+            .with_templates(templates)
+            .with_scope(Some(0), Some("appdb".into()), None, false, dialect, false)
+    }
+
+    #[test]
+    fn template_assist_offers_expanded_templates_for_the_typed_prefix() {
+        let source = template_source(DriverDialect::Postgres);
+        let sql = "sf";
+        let context = crate::sql::completion_context(sql, sql.len(), DriverDialect::Postgres);
+        let range = replacement_range(&Rope::from(sql), &context, sql.len());
+        let CompletionResponse::Array(items) = template_response(&source, &context, range) else {
+            panic!("expected array");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "sf");
+        assert_eq!(items[0].kind, Some(CompletionItemKind::SNIPPET));
+        let Some(CompletionTextEdit::Edit(edit)) = items[0].text_edit.as_ref() else {
+            panic!("expected edit");
+        };
+        assert_eq!(edit.new_text, "select * from orders;");
+        assert_eq!(edit.range.start.character, 0);
+        assert_eq!(edit.range.end.character, 2);
+
+        // An empty prefix lists every template whose context fits the engine, sorted by name;
+        // the Oracle-only curtime template is excluded for PostgreSQL and included for Oracle.
+        let all = |dialect: DriverDialect| {
+            let source = template_source(dialect);
+            let context = crate::sql::completion_context("", 0, dialect);
+            let range = replacement_range(&Rope::from(""), &context, 0);
+            let CompletionResponse::Array(items) = template_response(&source, &context, range)
+            else {
+                panic!("expected array");
+            };
+            items.into_iter().map(|item| item.label).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            all(DriverDialect::Postgres),
+            vec!["scgb", "scount", "sf", "sob", "swhere"]
+        );
+        assert_eq!(
+            all(DriverDialect::Oracle),
+            vec!["curtime", "scgb", "scount", "sf", "sob", "swhere"]
         );
     }
 }

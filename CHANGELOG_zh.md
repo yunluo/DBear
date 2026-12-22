@@ -10,6 +10,23 @@
 
 ### 新增
 
+- SQL 模板：Options → SQL 模板 管理 DBeaver 的 SQL 模板（内置 `scount`、`swhere`、`scgb`、`sob`、
+  `sf` 与 Oracle `curtime`；新建/删除/恢复默认；编辑名称、上下文、描述与模板内容，自定义模板、
+  内置模板覆盖与删除记录持久化到 settings.json 的 `sql_templates`，设置版本 32）。SQL 编辑器
+  菜单「补全模板名称」（`Ctrl+Alt+Space`）打开仅含模板的补全列表，按当前引擎上下文与已输入前缀
+  过滤；插入时从已加载目录解析 `${table}` / `${column}` / `${schema}` / `${catalog}` / `${type}` /
+  `${col:column(table)}`，并支持 Eclipse 全局变量 `${cursor}`、`${selection}`、`${date}`、
+  `${time}`、`${year}`、`${user}`、`${dollar}`。
+- 网格剪贴板：高级复制「复制为 HTML」在 Windows 剪贴板上与纯文本一起写入真正的 `CF_HTML`
+  表格，「值显示格式」（显示/可编辑/数据库原生）真正作用于复制内容（显示格式 NULL 输出
+  `[NULL]`，原生格式对日期时间加单引号）；普通 `Ctrl+C` 与 DBeaver 一样使用可编辑格式。记录
+  视图高级粘贴的「插入新行」为超出现有显示记录的粘贴列创建待提交新记录。
+- 布尔样式：Options → 表格 → 布尔值样式 对齐 DBeaver `BooleanStyleSet`——图标模式使用 DBeaver
+  的已选中/未选中/空值图标，文本模式可自定义三态文本、对齐、字体与颜色；数据网格与记录视图
+  同时生效，持久化到 settings.json 的 `boolean_style`。
+- 分组面板：把表格或查询结果的列头拖到分组面板即可添加分组键；点击分组结果列头循环
+  升序 → 降序 → 取消排序（优先于默认 `COUNT(*)` 排序）；新增分组过滤栏，按 `WHERE` 表达式
+  过滤分组结果（`SELECT * FROM (<分组查询>) gbq_ WHERE ...`）。
 - 菜单栏与主工具栏对齐 DBeaver 26.0.2：顶部菜单改为 文件(F)、编辑(E)、导航(N)、查找(A)、
   SQL 编辑器、数据库(D)、窗口(W)、帮助(H) 八项，支持 Alt+F/E/N/A/S/D/W/H 助记键、图标、
   快捷键提示、子菜单、勾选/禁用状态与悬停切换/点击外部关闭；各菜单项按 DBeaver 的

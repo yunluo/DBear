@@ -14,7 +14,10 @@ use super::grid_complex::{
     complex_cell_view,
 };
 use super::grid_input::GridJump;
-use super::grid_view::{scrolling_column_group, source_cell};
+use super::grid_view::{
+    boolean_style_state, boolean_style_text, boolean_value_style, parse_boolean_style_color,
+    scrolling_column_group, source_cell,
+};
 use super::*;
 use gpui::HitboxBehavior;
 
@@ -1860,6 +1863,7 @@ impl GridView {
     ) -> AnyElement {
         let theme = self.theme;
         let prefs = self.presentation_prefs(cx);
+        let boolean_style = self.boolean_style(cx);
         let grid_id = self.state.id;
         let Some(view) = self.record_view.as_ref() else {
             return div().into_any_element();
@@ -2123,7 +2127,7 @@ impl GridView {
                         let is_child = !entry.path.is_empty();
                         let depth = entry.path.len();
                         let column = &columns[field];
-                        let align = column_aligns
+                        let base_align = column_aligns
                             .get(field)
                             .copied()
                             .unwrap_or(GridColumnAlign::Left);
@@ -2422,17 +2426,51 @@ impl GridView {
                                     None => (plain_null, plain_display, None),
                                 }
                             };
-                            let display = if display.contains(['\r', '\n', '\t']) {
+                            let mut display = if display.contains(['\r', '\n', '\t']) {
                                 single_line(&display)
                             } else {
                                 display
                             };
-                            let bool_glyph = !is_child
+                            let mut align = base_align;
+                            let mut bool_icon_state: Option<Option<bool>> = None;
+                            let mut bool_text_style: Option<(
+                                dbear_config::BooleanStyleFont,
+                                Option<u32>,
+                            )> = None;
+                            if !is_child
                                 && prefs.show_boolean_as_checkbox
-                                && matches!(align, GridColumnAlign::Center)
+                                && is_boolean_data_type(&column.data_type)
                                 && !editing_here
                                 && !pressing_here
-                                && matches!(display.as_str(), "true" | "false");
+                                && let Some(state) = boolean_style_state(is_null, &display)
+                            {
+                                let style = boolean_value_style(&boolean_style, state);
+                                match boolean_style.mode {
+                                    dbear_config::BooleanStyleMode::Icon => {
+                                        bool_icon_state = Some(state);
+                                        align = GridColumnAlign::Center;
+                                    }
+                                    dbear_config::BooleanStyleMode::Text => {
+                                        align = match style.align {
+                                            dbear_config::BooleanStyleAlign::Left => {
+                                                GridColumnAlign::Left
+                                            }
+                                            dbear_config::BooleanStyleAlign::Center => {
+                                                GridColumnAlign::Center
+                                            }
+                                            dbear_config::BooleanStyleAlign::Right => {
+                                                GridColumnAlign::Right
+                                            }
+                                        };
+                                        let color = style
+                                            .color
+                                            .as_deref()
+                                            .and_then(parse_boolean_style_color);
+                                        display = boolean_style_text(style, state);
+                                        bool_text_style = Some((style.font, color));
+                                    }
+                                }
+                            }
                             let mut cell_element = div()
                                 .flex()
                                 .items_center()
@@ -2591,12 +2629,24 @@ impl GridView {
                             } else if selected {
                                 cell_element =
                                     cell_element.text_color(rgb(theme.grid_selection_text));
+                            } else if let Some((_, color)) = bool_text_style.as_ref() {
+                                cell_element =
+                                    cell_element.text_color(rgb(color.unwrap_or(theme.text)));
                             } else if is_null {
                                 cell_element = cell_element
                                     .text_color(rgb(theme.text_null))
                                     .font_weight(FontWeight::THIN);
                             } else if !row_deleted && let Some(color) = rule_foreground {
                                 cell_element = cell_element.text_color(rgb(color));
+                            }
+                            if let Some((font, _)) = bool_text_style.as_ref() {
+                                cell_element = match font {
+                                    dbear_config::BooleanStyleFont::Normal => cell_element,
+                                    dbear_config::BooleanStyleFont::Bold => {
+                                        cell_element.font_weight(FontWeight::BOLD)
+                                    }
+                                    dbear_config::BooleanStyleFont::Italic => cell_element.italic(),
+                                };
                             }
                             if editing_here {
                                 let next_weak = action_weak.clone();
@@ -2633,34 +2683,22 @@ impl GridView {
                                     cell_element = cell_element.child(input.clone());
                                 }
                                 _ => {
-                                    if bool_glyph {
-                                        let checked = display == "true";
-                                        cell_element = cell_element.justify_center().child(
-                                            div()
-                                                .w(px(12.0))
-                                                .h(px(12.0))
-                                                .flex_none()
-                                                .rounded(px(2.0))
-                                                .border_1()
-                                                .border_color(rgb(theme.button_border))
-                                                .bg(rgb(theme.input_bg))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .when(checked, |box_| {
-                                                    box_.child(
-                                                        svg()
-                                                            .path("icons/check.svg")
-                                                            .w(px(9.0))
-                                                            .h(px(9.0))
-                                                            .flex_none()
-                                                            .text_color(rgb(theme.primary)),
-                                                    )
-                                                }),
-                                        );
+                                    if let Some(state) = bool_icon_state {
+                                        let icon = match state {
+                                            Some(true) => "icons/checked.svg",
+                                            Some(false) => "icons/unchecked.svg",
+                                            None => "icons/checked_null.svg",
+                                        };
+                                        cell_element = cell_element
+                                            .justify_center()
+                                            .child(img(icon).w(px(16.0)).h(px(16.0)).flex_none());
                                     } else if matches!(align, GridColumnAlign::Right) {
                                         cell_element = cell_element
                                             .justify_end()
+                                            .child(div().flex_none().child(display));
+                                    } else if matches!(align, GridColumnAlign::Center) {
+                                        cell_element = cell_element
+                                            .justify_center()
                                             .child(div().flex_none().child(display));
                                     } else {
                                         cell_element = cell_element.child(

@@ -12,9 +12,13 @@
 use std::path::{Path, PathBuf};
 
 use super::sql_safety::RuleId;
+use super::sql_templates;
 use super::*;
 use crate::theme::ThemeEntry;
-use dbear_config::{ConfigError, GridDoubleClickBehavior, PendingDataDir, SqlSafetyLevel};
+use dbear_config::{
+    BooleanStyleAlign, BooleanStyleFont, BooleanStyleMode, BooleanStyleSettings, BooleanValueStyle,
+    ConfigError, GridDoubleClickBehavior, PendingDataDir, SqlSafetyLevel,
+};
 use gpui_kit::component::switch::Switch;
 use rfd::AsyncFileDialog;
 
@@ -139,6 +143,262 @@ fn double_click_from_value(value: &str) -> GridDoubleClickBehavior {
         "copy_value" => GridDoubleClickBehavior::CopyValue,
         "copy_paste_value" => GridDoubleClickBehavior::CopyPasteValue,
         _ => GridDoubleClickBehavior::InlineEditor,
+    }
+}
+
+/// The SQL template context choices (DBeaver's `SQLContextTypeRegistry`), preserving an unknown
+/// custom context from the settings so editing never silently rewrites it.
+fn template_context_options(extra: Option<&str>) -> Vec<ComboOption> {
+    let mut options: Vec<ComboOption> = sql_templates::TEMPLATE_CONTEXT_OPTIONS
+        .iter()
+        .map(|(value, label)| ComboOption::new(*value, *label))
+        .collect();
+    if let Some(extra) = extra {
+        let extra = extra.trim();
+        if !extra.is_empty()
+            && !options
+                .iter()
+                .any(|option| option.value.eq_ignore_ascii_case(extra))
+        {
+            options.push(ComboOption::new(extra, extra));
+        }
+    }
+    options
+}
+
+/// One of DBeaver's `BooleanState` styles (checked / unchecked / NULL).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BooleanStyleState {
+    Checked,
+    Unchecked,
+    Null,
+}
+
+impl BooleanStyleState {
+    const ALL: [BooleanStyleState; 3] = [
+        BooleanStyleState::Checked,
+        BooleanStyleState::Unchecked,
+        BooleanStyleState::Null,
+    ];
+
+    fn title_key(self) -> &'static str {
+        match self {
+            BooleanStyleState::Checked => "options.grid.boolean_style_checked",
+            BooleanStyleState::Unchecked => "options.grid.boolean_style_unchecked",
+            BooleanStyleState::Null => "options.grid.boolean_style_null",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct BooleanStyleRowControls {
+    text: Entity<TextInput>,
+    align: Entity<ComboBox>,
+    font: Entity<ComboBox>,
+    color: Entity<TextInput>,
+}
+
+#[derive(Clone)]
+pub(super) struct BooleanStyleControls {
+    mode: Entity<ComboBox>,
+    rows: [BooleanStyleRowControls; 3],
+}
+
+fn boolean_style_row(
+    settings: &BooleanStyleSettings,
+    state: BooleanStyleState,
+) -> &BooleanValueStyle {
+    match state {
+        BooleanStyleState::Checked => &settings.checked,
+        BooleanStyleState::Unchecked => &settings.unchecked,
+        BooleanStyleState::Null => &settings.null,
+    }
+}
+
+fn boolean_style_row_mut(
+    settings: &mut BooleanStyleSettings,
+    state: BooleanStyleState,
+) -> &mut BooleanValueStyle {
+    match state {
+        BooleanStyleState::Checked => &mut settings.checked,
+        BooleanStyleState::Unchecked => &mut settings.unchecked,
+        BooleanStyleState::Null => &mut settings.null,
+    }
+}
+
+fn boolean_style_mode_value(mode: BooleanStyleMode) -> &'static str {
+    match mode {
+        BooleanStyleMode::Icon => "icon",
+        BooleanStyleMode::Text => "text",
+    }
+}
+
+fn boolean_style_mode_from_value(value: &str) -> BooleanStyleMode {
+    match value {
+        "text" => BooleanStyleMode::Text,
+        _ => BooleanStyleMode::Icon,
+    }
+}
+
+fn boolean_style_mode_options() -> Vec<ComboOption> {
+    vec![
+        ComboOption::new("icon", t!("options.grid.boolean_mode_icon").to_string()),
+        ComboOption::new("text", t!("options.grid.boolean_mode_text").to_string()),
+    ]
+}
+
+fn boolean_style_align_value(align: BooleanStyleAlign) -> &'static str {
+    match align {
+        BooleanStyleAlign::Left => "left",
+        BooleanStyleAlign::Center => "center",
+        BooleanStyleAlign::Right => "right",
+    }
+}
+
+fn boolean_style_align_from_value(value: &str) -> BooleanStyleAlign {
+    match value {
+        "left" => BooleanStyleAlign::Left,
+        "right" => BooleanStyleAlign::Right,
+        _ => BooleanStyleAlign::Center,
+    }
+}
+
+fn boolean_style_align_options() -> Vec<ComboOption> {
+    [
+        BooleanStyleAlign::Left,
+        BooleanStyleAlign::Center,
+        BooleanStyleAlign::Right,
+    ]
+    .into_iter()
+    .map(|align| {
+        let label = match align {
+            BooleanStyleAlign::Left => t!("options.grid.boolean_align_left"),
+            BooleanStyleAlign::Center => t!("options.grid.boolean_align_center"),
+            BooleanStyleAlign::Right => t!("options.grid.boolean_align_right"),
+        };
+        ComboOption::new(boolean_style_align_value(align), label.to_string())
+    })
+    .collect()
+}
+
+fn boolean_style_font_value(font: BooleanStyleFont) -> &'static str {
+    match font {
+        BooleanStyleFont::Normal => "normal",
+        BooleanStyleFont::Bold => "bold",
+        BooleanStyleFont::Italic => "italic",
+    }
+}
+
+fn boolean_style_font_from_value(value: &str) -> BooleanStyleFont {
+    match value {
+        "bold" => BooleanStyleFont::Bold,
+        "italic" => BooleanStyleFont::Italic,
+        _ => BooleanStyleFont::Normal,
+    }
+}
+
+fn boolean_style_font_options() -> Vec<ComboOption> {
+    [
+        BooleanStyleFont::Normal,
+        BooleanStyleFont::Bold,
+        BooleanStyleFont::Italic,
+    ]
+    .into_iter()
+    .map(|font| {
+        let label = match font {
+            BooleanStyleFont::Normal => t!("options.grid.boolean_font_normal"),
+            BooleanStyleFont::Bold => t!("options.grid.boolean_font_bold"),
+            BooleanStyleFont::Italic => t!("options.grid.boolean_font_italic"),
+        };
+        ComboOption::new(boolean_style_font_value(font), label.to_string())
+    })
+    .collect()
+}
+
+fn make_boolean_style_row(
+    theme: Theme,
+    state: BooleanStyleState,
+    style: &BooleanValueStyle,
+    weak: WeakEntity<AppView>,
+    cx: &mut Context<'_, AppView>,
+) -> BooleanStyleRowControls {
+    let text_weak = weak.clone();
+    let text = cx.new(|cx| {
+        TextInput::new(theme, style.text.clone(), TextInputOptions::default(), cx).on_change(
+            Rc::new(move |value, _window, cx| {
+                let _ = text_weak.update(cx, |app, cx| {
+                    boolean_style_row_mut(&mut app.options_boolean_style, state).text =
+                        value.to_string();
+                    cx.notify();
+                });
+            }),
+        )
+    });
+    let align_weak = weak.clone();
+    let align_selected = boolean_style_align_value(style.align).to_string();
+    let align = cx.new(|cx| {
+        ComboBox::new(
+            theme,
+            boolean_style_align_options(),
+            align_selected,
+            80.0,
+            cx,
+        )
+        .searchable(false)
+        .field_width(74.0)
+        .height(22.0)
+        .text_size(11.0)
+        .radius(6.0)
+        .on_select(Rc::new(move |value, _window, cx| {
+            let align = boolean_style_align_from_value(value);
+            let _ = align_weak.update(cx, |app, cx| {
+                boolean_style_row_mut(&mut app.options_boolean_style, state).align = align;
+                cx.notify();
+            });
+        }))
+    });
+    let font_weak = weak.clone();
+    let font_selected = boolean_style_font_value(style.font).to_string();
+    let font = cx.new(|cx| {
+        ComboBox::new(theme, boolean_style_font_options(), font_selected, 86.0, cx)
+            .searchable(false)
+            .field_width(80.0)
+            .height(22.0)
+            .text_size(11.0)
+            .radius(6.0)
+            .on_select(Rc::new(move |value, _window, cx| {
+                let font = boolean_style_font_from_value(value);
+                let _ = font_weak.update(cx, |app, cx| {
+                    boolean_style_row_mut(&mut app.options_boolean_style, state).font = font;
+                    cx.notify();
+                });
+            }))
+    });
+    let color_weak = weak;
+    let color = cx.new(|cx| {
+        TextInput::new(
+            theme,
+            style.color.clone().unwrap_or_default(),
+            TextInputOptions {
+                placeholder: "#RRGGBB".into(),
+                ..Default::default()
+            },
+            cx,
+        )
+        .on_change(Rc::new(move |value, _window, cx| {
+            let _ = color_weak.update(cx, |app, cx| {
+                let trimmed = value.trim();
+                boolean_style_row_mut(&mut app.options_boolean_style, state).color =
+                    (!trimmed.is_empty()).then(|| trimmed.to_string());
+                cx.notify();
+            });
+        }))
+    });
+    BooleanStyleRowControls {
+        text,
+        align,
+        font,
+        color,
     }
 }
 
@@ -491,6 +751,10 @@ impl AppView {
         self.options_grid_highlight_selected_rows = self.grid_highlight_selected_rows;
         self.options_grid_show_boolean_as_checkbox = self.grid_show_boolean_as_checkbox;
         self.options_grid_click_toggle_boolean = self.grid_click_toggle_boolean;
+        self.options_boolean_style = (*self.boolean_style).clone();
+        self.options_sql_templates = self.sql_templates.clone();
+        self.options_sql_template_selected = None;
+        self.options_sql_template_error = None;
         self.options_grid_right_justify_numbers = self.grid_right_justify_numbers;
         self.options_grid_right_justify_datetime = self.grid_right_justify_datetime;
         self.options_grid_double_click_behavior = self.grid_double_click_behavior;
@@ -516,6 +780,10 @@ impl AppView {
         self.ensure_language_combo(cx);
         self.ensure_theme_combo(cx);
         self.ensure_editor_combos(cx);
+        self.ensure_boolean_style_controls(cx);
+        self.ensure_sql_template_controls(cx);
+        self.select_default_sql_template();
+        self.sync_sql_template_controls(cx);
         self.ensure_data_dir_input(cx);
         self.set_options_data_dir(self.options_data_dir.clone(), cx);
         let weak = cx.weak_entity();
@@ -1289,6 +1557,15 @@ impl AppView {
     }
 
     fn apply_options(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        if let Some(error) = sql_templates::validate_templates(&self.options_sql_templates) {
+            self.options_sql_template_error = Some(error);
+            self.options_section = OptionsSection::Templates;
+            self.select_default_sql_template();
+            self.sync_sql_template_controls(cx);
+            cx.notify();
+            return false;
+        }
+        self.options_sql_template_error = None;
         self.editor_font_family = self.options_editor_font_family.clone();
         self.editor_font_size = self.options_editor_font_size;
         self.nav_font_family = self.options_nav_font_family.clone();
@@ -1321,6 +1598,14 @@ impl AppView {
         self.grid_highlight_selected_rows = self.options_grid_highlight_selected_rows;
         self.grid_show_boolean_as_checkbox = self.options_grid_show_boolean_as_checkbox;
         self.grid_click_toggle_boolean = self.options_grid_click_toggle_boolean;
+        let boolean_style_changed = self.options_boolean_style != *self.boolean_style;
+        if boolean_style_changed {
+            self.boolean_style = Arc::new(self.options_boolean_style.clone());
+        }
+        if self.options_sql_templates != self.sql_templates {
+            self.sql_templates = self.options_sql_templates.clone();
+            self.sql_template_source.replace(&self.sql_templates);
+        }
         self.grid_right_justify_numbers = self.options_grid_right_justify_numbers;
         self.grid_right_justify_datetime = self.options_grid_right_justify_datetime;
         self.grid_double_click_behavior = self.options_grid_double_click_behavior;
@@ -1340,6 +1625,11 @@ impl AppView {
         // font is rendered from the wrapper's options every frame, and 显示行号 / 自动换行 are
         // pushed into each editor's state here.
         self.apply_editor_display_settings(window, cx);
+        if boolean_style_changed {
+            for grid in &self.grids {
+                grid.update(cx, |_, cx| cx.notify());
+            }
+        }
         // An empty or invalid entry keeps the current limit.
         if let Ok(limit) = self.options_max_statements.trim().parse::<u32>() {
             self.max_statements_per_run = limit;
@@ -1537,6 +1827,7 @@ impl AppView {
                 OptionsSection::General => t!("options.general").to_string(),
                 OptionsSection::Data => String::new(),
                 OptionsSection::Editor => t!("options.editor").to_string(),
+                OptionsSection::Templates => t!("options.templates").to_string(),
                 OptionsSection::Security => t!("options.security").to_string(),
                 OptionsSection::Shortcuts => t!("options.shortcuts").to_string(),
                 OptionsSection::Grid => t!("options.grid").to_string(),
@@ -1729,6 +2020,19 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.options_section = OptionsSection::Editor;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.options_nav_item(
+                    "options-templates",
+                    "icons/script.svg",
+                    t!("options.templates").to_string(),
+                    self.options_section == OptionsSection::Templates,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.options_section = OptionsSection::Templates;
+                    this.recording_shortcut = None;
                     cx.notify();
                 })),
             )
@@ -2219,6 +2523,7 @@ impl AppView {
             OptionsSection::General => self.options_general_body(cx).into_any_element(),
             OptionsSection::Data => self.options_data_body(cx).into_any_element(),
             OptionsSection::Editor => self.options_editor_body(cx).into_any_element(),
+            OptionsSection::Templates => self.options_templates_body(cx).into_any_element(),
             OptionsSection::Security => self.options_security_body(cx).into_any_element(),
             OptionsSection::Shortcuts => self.options_shortcuts_body(cx).into_any_element(),
             OptionsSection::Grid => self.options_grid_body(cx).into_any_element(),
@@ -2747,303 +3052,918 @@ impl AppView {
             }))
     }
 
+    fn selected_staged_sql_template(&self) -> Option<dbear_config::SqlTemplate> {
+        let id = self.options_sql_template_selected.as_deref()?;
+        sql_templates::effective_templates(&self.options_sql_templates)
+            .into_iter()
+            .find(|template| template.id == id)
+    }
+
+    fn select_default_sql_template(&mut self) {
+        let templates = sql_templates::effective_templates(&self.options_sql_templates);
+        let missing = self
+            .options_sql_template_selected
+            .as_deref()
+            .is_none_or(|id| templates.iter().all(|template| template.id != id));
+        if missing {
+            self.options_sql_template_selected =
+                templates.first().map(|template| template.id.clone());
+        }
+    }
+
+    fn update_selected_staged_template(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        mutate: impl FnOnce(&mut dbear_config::SqlTemplate),
+    ) {
+        let Some(id) = self.options_sql_template_selected.clone() else {
+            return;
+        };
+        let mut templates = sql_templates::effective_templates(&self.options_sql_templates);
+        let Some(template) = templates.iter_mut().find(|template| template.id == id) else {
+            return;
+        };
+        mutate(template);
+        let updated = template.clone();
+        sql_templates::store_template(&mut self.options_sql_templates, updated);
+        self.options_sql_template_error = None;
+        cx.notify();
+    }
+
+    fn ensure_sql_template_controls(&mut self, cx: &mut Context<'_, Self>) {
+        let theme = self.theme;
+        if self.options_sql_template_name_input.is_none() {
+            let weak = cx.weak_entity();
+            let input = cx.new(|cx| {
+                TextInput::new(theme, "", TextInputOptions::default(), cx).on_change(Rc::new(
+                    move |text, _window, cx| {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.update_selected_staged_template(cx, |template| {
+                                template.name = text.to_string();
+                            });
+                        });
+                    },
+                ))
+            });
+            self.options_sql_template_name_input = Some(input);
+        }
+        if self.options_sql_template_desc_input.is_none() {
+            let weak = cx.weak_entity();
+            let input = cx.new(|cx| {
+                TextInput::new(theme, "", TextInputOptions::default(), cx).on_change(Rc::new(
+                    move |text, _window, cx| {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.update_selected_staged_template(cx, |template| {
+                                template.description = text.to_string();
+                            });
+                        });
+                    },
+                ))
+            });
+            self.options_sql_template_desc_input = Some(input);
+        }
+        if self.options_sql_template_context_combo.is_none() {
+            let weak = cx.weak_entity();
+            let options = template_context_options(None);
+            let combo = cx.new(|cx| {
+                ComboBox::new(theme, options, "sql", 150.0, cx)
+                    .searchable(false)
+                    .field_width(144.0)
+                    .height(22.0)
+                    .text_size(11.0)
+                    .radius(6.0)
+                    .on_select(Rc::new(move |value, _window, cx| {
+                        let context = value.to_string();
+                        let _ = weak.update(cx, |app, cx| {
+                            app.update_selected_staged_template(cx, |template| {
+                                template.context = context;
+                            });
+                        });
+                    }))
+            });
+            self.options_sql_template_context_combo = Some(combo);
+        }
+        if self.options_sql_template_pattern_editor.is_none() {
+            let weak = cx.weak_entity();
+            let font = self.editor_font();
+            let font_size = self.editor_font_size();
+            let editor = cx.new(|cx| {
+                ui::SqlEditor::new(cx)
+                    .options(ui::SqlEditorOptions {
+                        language: "sql".into(),
+                        font_family: font.into(),
+                        font_size,
+                        line_number: true,
+                        readonly: false,
+                    })
+                    .on_change(Rc::new(move |text, cx| {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.update_selected_staged_template(cx, |template| {
+                                template.pattern = text.to_string();
+                            });
+                        });
+                    }))
+            });
+            self.options_sql_template_pattern_editor = Some(editor);
+        }
+    }
+
+    fn sync_sql_template_controls(&mut self, cx: &mut Context<'_, Self>) {
+        let selected = self.selected_staged_sql_template();
+        let name = selected
+            .as_ref()
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        let description = selected
+            .as_ref()
+            .map(|t| t.description.clone())
+            .unwrap_or_default();
+        let pattern = selected
+            .as_ref()
+            .map(|t| t.pattern.clone())
+            .unwrap_or_default();
+        let context = selected
+            .as_ref()
+            .map(|t| t.context.clone())
+            .unwrap_or_else(|| "sql".to_string());
+        if let Some(input) = self.options_sql_template_name_input.clone() {
+            input.update(cx, |input, cx| input.set_text(name, cx));
+        }
+        if let Some(input) = self.options_sql_template_desc_input.clone() {
+            input.update(cx, |input, cx| input.set_text(description, cx));
+        }
+        if let Some(editor) = self.options_sql_template_pattern_editor.clone() {
+            editor.update(cx, |editor, cx| editor.set_text(pattern, cx));
+        }
+        if let Some(combo) = self.options_sql_template_context_combo.clone() {
+            let options = template_context_options(Some(context.as_str()));
+            combo.update(cx, |combo, cx| {
+                combo.set_options(options, cx);
+                combo.set_selected(context, cx);
+            });
+        }
+    }
+
+    fn sql_template_new(&mut self, cx: &mut Context<'_, Self>) {
+        let template = sql_templates::new_custom_template(&self.options_sql_templates);
+        let id = template.id.clone();
+        sql_templates::store_template(&mut self.options_sql_templates, template);
+        self.options_sql_template_selected = Some(id);
+        self.options_sql_template_error = None;
+        self.sync_sql_template_controls(cx);
+        cx.notify();
+    }
+
+    fn sql_template_delete(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(id) = self.options_sql_template_selected.clone() else {
+            return;
+        };
+        sql_templates::delete_template(&mut self.options_sql_templates, &id);
+        self.options_sql_template_selected = None;
+        self.select_default_sql_template();
+        self.options_sql_template_error = None;
+        self.sync_sql_template_controls(cx);
+        cx.notify();
+    }
+
+    fn sql_template_restore_defaults(&mut self, cx: &mut Context<'_, Self>) {
+        self.options_sql_templates = dbear_config::SqlTemplateSettings::default();
+        self.options_sql_template_selected = None;
+        self.select_default_sql_template();
+        self.options_sql_template_error = None;
+        self.sync_sql_template_controls(cx);
+        cx.notify();
+    }
+
+    /// The SQL 模板 page (DBeaver's SQL Editor → Templates): the template list, New/Delete/
+    /// Restore defaults, and the selected template's name, context, description and pattern.
+    fn options_templates_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let templates = sql_templates::effective_templates(&self.options_sql_templates);
+        let selected_id = self.options_sql_template_selected.clone();
+        let mut list = div()
+            .id("options-template-list")
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_h(px(170.0))
+            .overflow_y_scroll()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.dialog_face));
+        for (index, template) in templates.iter().enumerate() {
+            let selected = selected_id.as_deref() == Some(template.id.as_str());
+            let id = template.id.clone();
+            let context = template_context_options(Some(template.context.as_str()))
+                .into_iter()
+                .find(|option| option.value == template.context)
+                .map(|option| option.label)
+                .unwrap_or_else(|| template.context.clone());
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("options-template-row-{index}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_h(px(28.0))
+                    .px(px(10.0))
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .cursor_pointer()
+                    .when(selected, move |row| row.bg(rgb(theme.grid_selection_bg)))
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.options_sql_template_selected = Some(id.clone());
+                        this.options_sql_template_error = None;
+                        this.sync_sql_template_controls(cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.text))
+                            .child(template.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme.text_muted))
+                            .child(context),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme.text_muted))
+                            .child(template.description.clone()),
+                    ),
+            );
+        }
+
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(self.dialog_button(
+                "options-template-new",
+                t!("sql_template.new").to_string(),
+                false,
+                cx.listener(|this, _event, _window, cx| this.sql_template_new(cx)),
+            ))
+            .child(self.dialog_button(
+                "options-template-delete",
+                t!("sql_template.delete").to_string(),
+                false,
+                cx.listener(|this, _event, _window, cx| this.sql_template_delete(cx)),
+            ))
+            .child(self.dialog_button(
+                "options-template-restore",
+                t!("sql_template.restore_defaults").to_string(),
+                false,
+                cx.listener(|this, _event, _window, cx| this.sql_template_restore_defaults(cx)),
+            ));
+
+        let mut form = settings_card(theme)
+            .child(
+                setting_row(
+                    "options-template-name",
+                    theme,
+                    t!("sql_template.name").to_string(),
+                    None,
+                    div()
+                        .w(px(220.0))
+                        .flex_none()
+                        .children(self.options_sql_template_name_input.clone())
+                        .into_any_element(),
+                    true,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    self.copy_label_menu(t!("sql_template.name").to_string(), cx),
+                ),
+            )
+            .child(
+                setting_row(
+                    "options-template-context",
+                    theme,
+                    t!("sql_template.context").to_string(),
+                    None,
+                    div()
+                        .w(px(150.0))
+                        .flex_none()
+                        .children(self.options_sql_template_context_combo.clone())
+                        .into_any_element(),
+                    true,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    self.copy_label_menu(t!("sql_template.context").to_string(), cx),
+                ),
+            )
+            .child(
+                setting_row(
+                    "options-template-description",
+                    theme,
+                    t!("sql_template.description").to_string(),
+                    None,
+                    div()
+                        .w(px(320.0))
+                        .flex_none()
+                        .children(self.options_sql_template_desc_input.clone())
+                        .into_any_element(),
+                    true,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    self.copy_label_menu(t!("sql_template.description").to_string(), cx),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.text))
+                            .child(t!("sql_template.pattern").to_string()),
+                    )
+                    .child(
+                        div()
+                            .h(px(150.0))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(rgb(theme.border))
+                            .overflow_hidden()
+                            .children(self.options_sql_template_pattern_editor.clone()),
+                    ),
+            );
+        if let Some(error) = self.options_sql_template_error.as_ref() {
+            form = form.child(
+                div()
+                    .px(px(14.0))
+                    .pb(px(10.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.danger))
+                    .child(error.clone()),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(section_label(
+                theme,
+                t!("sql_template.section_manage").to_string(),
+            ))
+            .child(toolbar)
+            .child(list)
+            .child(section_label(
+                theme,
+                t!("sql_template.section_edit").to_string(),
+            ))
+            .child(form)
+    }
+
+    /// Build (or re-sync) the 表格 page's `BooleanStyleSet` editors.
+    fn ensure_boolean_style_controls(&mut self, cx: &mut Context<'_, Self>) {
+        if self.options_boolean_style_controls.is_some() {
+            self.sync_boolean_style_controls(cx);
+            return;
+        }
+        let theme = self.theme;
+        let selected = boolean_style_mode_value(self.options_boolean_style.mode).to_string();
+        let weak = cx.weak_entity();
+        let mode = cx.new(|cx| {
+            ComboBox::new(theme, boolean_style_mode_options(), selected, 110.0, cx)
+                .searchable(false)
+                .field_width(108.0)
+                .height(22.0)
+                .text_size(11.0)
+                .radius(6.0)
+                .on_select(Rc::new(move |value, _window, cx| {
+                    let mode = boolean_style_mode_from_value(value);
+                    let _ = weak.update(cx, |app, cx| {
+                        app.options_boolean_style.mode = mode;
+                        cx.notify();
+                    });
+                }))
+        });
+        let checked = make_boolean_style_row(
+            theme,
+            BooleanStyleState::Checked,
+            &self.options_boolean_style.checked,
+            cx.weak_entity(),
+            cx,
+        );
+        let unchecked = make_boolean_style_row(
+            theme,
+            BooleanStyleState::Unchecked,
+            &self.options_boolean_style.unchecked,
+            cx.weak_entity(),
+            cx,
+        );
+        let null = make_boolean_style_row(
+            theme,
+            BooleanStyleState::Null,
+            &self.options_boolean_style.null,
+            cx.weak_entity(),
+            cx,
+        );
+        self.options_boolean_style_controls = Some(BooleanStyleControls {
+            mode,
+            rows: [checked, unchecked, null],
+        });
+    }
+
+    /// Propagate a theme switch to the 表格 page's boolean style editors.
+    pub(super) fn theme_boolean_style_controls(&self, theme: Theme, cx: &mut Context<'_, Self>) {
+        let Some(controls) = self.options_boolean_style_controls.clone() else {
+            return;
+        };
+        controls
+            .mode
+            .update(cx, |combo, cx| combo.set_theme(theme, cx));
+        for row in controls.rows {
+            row.text.update(cx, |input, cx| input.set_theme(theme, cx));
+            row.align.update(cx, |combo, cx| combo.set_theme(theme, cx));
+            row.font.update(cx, |combo, cx| combo.set_theme(theme, cx));
+            row.color.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
+    }
+
+    /// Mirror the staged boolean style into the 表格 page's editors (恢复默认).
+    fn sync_boolean_style_controls(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(controls) = self.options_boolean_style_controls.clone() else {
+            return;
+        };
+        let style = self.options_boolean_style.clone();
+        controls.mode.update(cx, |combo, cx| {
+            combo.set_selected(boolean_style_mode_value(style.mode), cx)
+        });
+        for (row, state) in controls.rows.iter().zip(BooleanStyleState::ALL) {
+            let value = boolean_style_row(&style, state).clone();
+            row.text
+                .update(cx, |input, cx| input.set_text(value.text, cx));
+            row.align.update(cx, |combo, cx| {
+                combo.set_selected(boolean_style_align_value(value.align), cx)
+            });
+            row.font.update(cx, |combo, cx| {
+                combo.set_selected(boolean_style_font_value(value.font), cx)
+            });
+            row.color.update(cx, |input, cx| {
+                input.set_text(value.color.unwrap_or_default(), cx)
+            });
+        }
+    }
+
+    /// The 表格 page's `BooleanStyleSet` card (DBeaver Preferences → Boolean values style).
+    fn boolean_style_card(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let mut card = settings_card(theme);
+        let Some(controls) = self.options_boolean_style_controls.as_ref() else {
+            return card;
+        };
+        card = card.child(
+            setting_row(
+                "options-grid-boolean-style-mode",
+                theme,
+                t!("options.grid.boolean_style").to_string(),
+                Some(t!("options.grid.boolean_style_hint").to_string()),
+                div()
+                    .w(px(112.0))
+                    .flex_none()
+                    .child(controls.mode.clone())
+                    .into_any_element(),
+                self.options_boolean_style.mode == BooleanStyleMode::Text,
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                self.copy_label_menu(t!("options.grid.boolean_style").to_string(), cx),
+            ),
+        );
+        if self.options_boolean_style.mode == BooleanStyleMode::Text {
+            let label = |text: String, width: f32| {
+                div()
+                    .w(px(width))
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(text)
+            };
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap_1()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .child(label(
+                        t!("options.grid.boolean_text_label").to_string(),
+                        96.0,
+                    ))
+                    .child(label(
+                        t!("options.grid.boolean_align_label").to_string(),
+                        74.0,
+                    ))
+                    .child(label(
+                        t!("options.grid.boolean_font_label").to_string(),
+                        80.0,
+                    ))
+                    .child(label(
+                        t!("options.grid.boolean_color_label").to_string(),
+                        82.0,
+                    )),
+            );
+            let last = BooleanStyleState::ALL.len() - 1;
+            for (index, state) in BooleanStyleState::ALL.into_iter().enumerate() {
+                let row = &controls.rows[index];
+                let row_id = match state {
+                    BooleanStyleState::Checked => "options-grid-boolean-checked",
+                    BooleanStyleState::Unchecked => "options-grid-boolean-unchecked",
+                    BooleanStyleState::Null => "options-grid-boolean-null",
+                };
+                let row_controls = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_none()
+                    .child(div().w(px(96.0)).flex_none().child(row.text.clone()))
+                    .child(div().w(px(74.0)).flex_none().child(row.align.clone()))
+                    .child(div().w(px(80.0)).flex_none().child(row.font.clone()))
+                    .child(div().w(px(82.0)).flex_none().child(row.color.clone()))
+                    .into_any_element();
+                card = card.child(
+                    setting_row(
+                        row_id,
+                        theme,
+                        t!(state.title_key()).to_string(),
+                        None,
+                        row_controls,
+                        index != last,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!(state.title_key()).to_string(), cx),
+                    ),
+                );
+            }
+        }
+        card
+    }
+
     /// The 表格 page: how the grid presents a table's data.
     fn options_grid_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
-        div().flex().flex_col().gap_3().w_full().child(
-            settings_card(theme)
-                .child(
-                    setting_row(
-                        "options-grid-font",
-                        theme,
-                        t!("options.grid.font").to_string(),
-                        Some(t!("options.grid.font_hint").to_string()),
-                        font_controls(
-                            Self::combo_element(&self.grid_font_combo),
-                            Self::combo_element(&self.grid_size_combo),
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(
+                settings_card(theme)
+                    .child(
+                        setting_row(
+                            "options-grid-font",
+                            theme,
+                            t!("options.grid.font").to_string(),
+                            Some(t!("options.grid.font_hint").to_string()),
+                            font_controls(
+                                Self::combo_element(&self.grid_font_combo),
+                                Self::combo_element(&self.grid_size_combo),
+                            ),
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(t!("options.grid.font").to_string(), cx),
                         ),
-                        true,
                     )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.font").to_string(), cx),
-                    ),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-comments",
-                        t!("options.grid.show_comments").to_string(),
-                        Some(t!("options.grid.show_comments_hint").to_string()),
-                        self.options_grid_show_comments,
-                        true,
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-show-comments",
+                            t!("options.grid.show_comments").to_string(),
+                            Some(t!("options.grid.show_comments_hint").to_string()),
+                            self.options_grid_show_comments,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(t!("options.grid.show_comments").to_string(), cx),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_grid_show_comments = !this.options_grid_show_comments;
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.show_comments").to_string(), cx),
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-show-whitespace",
+                            t!("options.grid.show_whitespace").to_string(),
+                            Some(t!("options.grid.show_whitespace_hint").to_string()),
+                            self.options_grid_show_whitespace,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.grid.show_whitespace").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_grid_show_whitespace =
+                                    !this.options_grid_show_whitespace;
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_comments = !this.options_grid_show_comments;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-whitespace",
-                        t!("options.grid.show_whitespace").to_string(),
-                        Some(t!("options.grid.show_whitespace_hint").to_string()),
-                        self.options_grid_show_whitespace,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.show_whitespace").to_string(), cx),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_whitespace = !this.options_grid_show_whitespace;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-mark-occurrences",
-                        t!("options.grid.mark_value_occurrences").to_string(),
-                        Some(t!("options.grid.mark_value_occurrences_hint").to_string()),
-                        self.options_grid_mark_value_occurrences,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-mark-occurrences",
                             t!("options.grid.mark_value_occurrences").to_string(),
-                            cx,
-                        ),
+                            Some(t!("options.grid.mark_value_occurrences_hint").to_string()),
+                            self.options_grid_mark_value_occurrences,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.grid.mark_value_occurrences").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_grid_mark_value_occurrences =
+                                    !this.options_grid_mark_value_occurrences;
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_mark_value_occurrences =
-                            !this.options_grid_mark_value_occurrences;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-colorize-types",
-                        t!("options.grid.colorize_types").to_string(),
-                        Some(t!("options.grid.colorize_types_hint").to_string()),
-                        self.options_grid_colorize_types,
-                        true,
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-colorize-types",
+                            t!("options.grid.colorize_types").to_string(),
+                            Some(t!("options.grid.colorize_types_hint").to_string()),
+                            self.options_grid_colorize_types,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(t!("options.grid.colorize_types").to_string(), cx),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_grid_colorize_types =
+                                    !this.options_grid_colorize_types;
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.colorize_types").to_string(), cx),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_colorize_types = !this.options_grid_colorize_types;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-position",
-                        t!("options.grid.show_column_position").to_string(),
-                        Some(t!("options.grid.show_column_position_hint").to_string()),
-                        self.options_grid_show_column_position,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-show-position",
                             t!("options.grid.show_column_position").to_string(),
-                            cx,
-                        ),
+                            Some(t!("options.grid.show_column_position_hint").to_string()),
+                            self.options_grid_show_column_position,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.grid.show_column_position").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_grid_show_column_position =
+                                    !this.options_grid_show_column_position;
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_column_position =
-                            !this.options_grid_show_column_position;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-ordering",
-                        t!("options.grid.show_attribute_ordering").to_string(),
-                        Some(t!("options.grid.show_attribute_ordering_hint").to_string()),
-                        self.options_grid_show_attribute_ordering,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-show-ordering",
                             t!("options.grid.show_attribute_ordering").to_string(),
-                            cx,
-                        ),
+                            Some(t!("options.grid.show_attribute_ordering_hint").to_string()),
+                            self.options_grid_show_attribute_ordering,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.grid.show_attribute_ordering").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_grid_show_attribute_ordering =
+                                    !this.options_grid_show_attribute_ordering;
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_attribute_ordering =
-                            !this.options_grid_show_attribute_ordering;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-visualize-complex-columns",
-                        t!("options.grid.visualize_complex_columns").to_string(),
-                        Some(t!("options.grid.visualize_complex_columns_hint").to_string()),
-                        self.options_grid_visualize_complex_columns,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-visualize-complex-columns",
                             t!("options.grid.visualize_complex_columns").to_string(),
-                            cx,
+                            Some(t!("options.grid.visualize_complex_columns_hint").to_string()),
+                            self.options_grid_visualize_complex_columns,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.grid.visualize_complex_columns").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_grid_visualize_complex_columns =
+                                    !this.options_grid_visualize_complex_columns;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(self.grid_toggle_row(
+                        theme,
+                        "options-grid-show-odd-rows",
+                        t!("options.grid.show_odd_rows").to_string(),
+                        t!("options.grid.show_odd_rows_hint").to_string(),
+                        self.options_grid_show_odd_rows,
+                        |app, value| app.options_grid_show_odd_rows = value,
+                        cx,
+                    ))
+                    .child(
+                        setting_row(
+                            "options-grid-row-batch-size",
+                            theme,
+                            t!("options.grid.row_batch_size").to_string(),
+                            Some(t!("options.grid.row_batch_size_hint").to_string()),
+                            div()
+                                .w(px(80.0))
+                                .flex_none()
+                                .children(self.options_grid_row_batch_size_input.clone())
+                                .into_any_element(),
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(t!("options.grid.row_batch_size").to_string(), cx),
                         ),
                     )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_visualize_complex_columns =
-                            !this.options_grid_visualize_complex_columns;
-                        cx.notify();
-                    })),
-                )
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-show-odd-rows",
-                    t!("options.grid.show_odd_rows").to_string(),
-                    t!("options.grid.show_odd_rows_hint").to_string(),
-                    self.options_grid_show_odd_rows,
-                    |app, value| app.options_grid_show_odd_rows = value,
-                    cx,
-                ))
-                .child(
-                    setting_row(
-                        "options-grid-row-batch-size",
+                    .child(self.grid_toggle_row(
                         theme,
-                        t!("options.grid.row_batch_size").to_string(),
-                        Some(t!("options.grid.row_batch_size_hint").to_string()),
-                        div()
-                            .w(px(80.0))
-                            .flex_none()
-                            .children(self.options_grid_row_batch_size_input.clone())
-                            .into_any_element(),
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.row_batch_size").to_string(), cx),
-                    ),
-                )
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-highlight-selected-rows",
-                    t!("options.grid.highlight_selected_rows").to_string(),
-                    t!("options.grid.highlight_selected_rows_hint").to_string(),
-                    self.options_grid_highlight_selected_rows,
-                    |app, value| app.options_grid_highlight_selected_rows = value,
-                    cx,
-                ))
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-show-boolean-checkbox",
-                    t!("options.grid.show_boolean_as_checkbox").to_string(),
-                    t!("options.grid.show_boolean_as_checkbox_hint").to_string(),
-                    self.options_grid_show_boolean_as_checkbox,
-                    |app, value| app.options_grid_show_boolean_as_checkbox = value,
-                    cx,
-                ))
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-click-toggle-boolean",
-                    t!("options.grid.click_toggle_boolean").to_string(),
-                    t!("options.grid.click_toggle_boolean_hint").to_string(),
-                    self.options_grid_click_toggle_boolean,
-                    |app, value| app.options_grid_click_toggle_boolean = value,
-                    cx,
-                ))
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-right-justify-numbers",
-                    t!("options.grid.right_justify_numbers").to_string(),
-                    t!("options.grid.right_justify_numbers_hint").to_string(),
-                    self.options_grid_right_justify_numbers,
-                    |app, value| app.options_grid_right_justify_numbers = value,
-                    cx,
-                ))
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-right-justify-datetime",
-                    t!("options.grid.right_justify_datetime").to_string(),
-                    t!("options.grid.right_justify_datetime_hint").to_string(),
-                    self.options_grid_right_justify_datetime,
-                    |app, value| app.options_grid_right_justify_datetime = value,
-                    cx,
-                ))
-                .child(
-                    setting_row(
-                        "options-grid-double-click",
+                        "options-grid-highlight-selected-rows",
+                        t!("options.grid.highlight_selected_rows").to_string(),
+                        t!("options.grid.highlight_selected_rows_hint").to_string(),
+                        self.options_grid_highlight_selected_rows,
+                        |app, value| app.options_grid_highlight_selected_rows = value,
+                        cx,
+                    ))
+                    .child(self.grid_toggle_row(
                         theme,
-                        t!("options.grid.double_click_behavior").to_string(),
-                        Some(t!("options.grid.double_click_behavior_hint").to_string()),
-                        div()
-                            .w(px(200.0))
-                            .flex_none()
-                            .child(Self::combo_element(&self.grid_double_click_combo))
-                            .into_any_element(),
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
+                        "options-grid-show-boolean-checkbox",
+                        t!("options.grid.show_boolean_as_checkbox").to_string(),
+                        t!("options.grid.show_boolean_as_checkbox_hint").to_string(),
+                        self.options_grid_show_boolean_as_checkbox,
+                        |app, value| app.options_grid_show_boolean_as_checkbox = value,
+                        cx,
+                    ))
+                    .child(self.grid_toggle_row(
+                        theme,
+                        "options-grid-click-toggle-boolean",
+                        t!("options.grid.click_toggle_boolean").to_string(),
+                        t!("options.grid.click_toggle_boolean_hint").to_string(),
+                        self.options_grid_click_toggle_boolean,
+                        |app, value| app.options_grid_click_toggle_boolean = value,
+                        cx,
+                    ))
+                    .child(self.grid_toggle_row(
+                        theme,
+                        "options-grid-right-justify-numbers",
+                        t!("options.grid.right_justify_numbers").to_string(),
+                        t!("options.grid.right_justify_numbers_hint").to_string(),
+                        self.options_grid_right_justify_numbers,
+                        |app, value| app.options_grid_right_justify_numbers = value,
+                        cx,
+                    ))
+                    .child(self.grid_toggle_row(
+                        theme,
+                        "options-grid-right-justify-datetime",
+                        t!("options.grid.right_justify_datetime").to_string(),
+                        t!("options.grid.right_justify_datetime_hint").to_string(),
+                        self.options_grid_right_justify_datetime,
+                        |app, value| app.options_grid_right_justify_datetime = value,
+                        cx,
+                    ))
+                    .child(
+                        setting_row(
+                            "options-grid-double-click",
+                            theme,
                             t!("options.grid.double_click_behavior").to_string(),
-                            cx,
+                            Some(t!("options.grid.double_click_behavior_hint").to_string()),
+                            div()
+                                .w(px(200.0))
+                                .flex_none()
+                                .child(Self::combo_element(&self.grid_double_click_combo))
+                                .into_any_element(),
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.grid.double_click_behavior").to_string(),
+                                cx,
+                            ),
                         ),
-                    ),
-                )
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-inline-enter",
-                    t!("options.grid.inline_enter").to_string(),
-                    t!("options.grid.inline_enter_hint").to_string(),
-                    self.options_grid_inline_enter,
-                    |app, value| app.options_grid_inline_enter = value,
-                    cx,
-                ))
-                .child(self.grid_toggle_row(
-                    theme,
-                    "options-grid-calc-width-by-values",
-                    t!("options.grid.calc_column_width_by_values").to_string(),
-                    t!("options.grid.calc_column_width_by_values_hint").to_string(),
-                    self.options_grid_calc_column_width_by_values,
-                    |app, value| app.options_grid_calc_column_width_by_values = value,
-                    cx,
-                ))
-                .child(
-                    setting_row(
-                        "options-grid-max-column-def-width",
-                        theme,
-                        t!("options.grid.max_column_def_width").to_string(),
-                        Some(t!("options.grid.max_column_def_width_hint").to_string()),
-                        div()
-                            .w(px(80.0))
-                            .flex_none()
-                            .children(self.options_grid_max_column_def_width_input.clone())
-                            .into_any_element(),
-                        true,
                     )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
+                    .child(self.grid_toggle_row(
+                        theme,
+                        "options-grid-inline-enter",
+                        t!("options.grid.inline_enter").to_string(),
+                        t!("options.grid.inline_enter_hint").to_string(),
+                        self.options_grid_inline_enter,
+                        |app, value| app.options_grid_inline_enter = value,
+                        cx,
+                    ))
+                    .child(self.grid_toggle_row(
+                        theme,
+                        "options-grid-calc-width-by-values",
+                        t!("options.grid.calc_column_width_by_values").to_string(),
+                        t!("options.grid.calc_column_width_by_values_hint").to_string(),
+                        self.options_grid_calc_column_width_by_values,
+                        |app, value| app.options_grid_calc_column_width_by_values = value,
+                        cx,
+                    ))
+                    .child(
+                        setting_row(
+                            "options-grid-max-column-def-width",
+                            theme,
                             t!("options.grid.max_column_def_width").to_string(),
-                            cx,
+                            Some(t!("options.grid.max_column_def_width_hint").to_string()),
+                            div()
+                                .w(px(80.0))
+                                .flex_none()
+                                .children(self.options_grid_max_column_def_width_input.clone())
+                                .into_any_element(),
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.grid.max_column_def_width").to_string(),
+                                cx,
+                            ),
                         ),
                     ),
-                ),
-        )
+            )
+            .child(section_label(
+                theme,
+                t!("options.grid.boolean_style_section").to_string(),
+            ))
+            .child(self.boolean_style_card(cx))
     }
 
     /// The 常规 page: the language and theme, the navigation/main panel fonts, and the start-up
@@ -3606,6 +4526,8 @@ impl AppView {
             || self.options_grid_highlight_selected_rows != self.grid_highlight_selected_rows
             || self.options_grid_show_boolean_as_checkbox != self.grid_show_boolean_as_checkbox
             || self.options_grid_click_toggle_boolean != self.grid_click_toggle_boolean
+            || self.options_boolean_style != *self.boolean_style
+            || self.options_sql_templates != self.sql_templates
             || self.options_grid_right_justify_numbers != self.grid_right_justify_numbers
             || self.options_grid_right_justify_datetime != self.grid_right_justify_datetime
             || self.options_grid_double_click_behavior != self.grid_double_click_behavior
@@ -3697,6 +4619,13 @@ impl AppView {
                     this.options_grid_highlight_selected_rows = true;
                     this.options_grid_show_boolean_as_checkbox = true;
                     this.options_grid_click_toggle_boolean = true;
+                    this.options_boolean_style = BooleanStyleSettings::default();
+                    this.sync_boolean_style_controls(cx);
+                    this.options_sql_templates = dbear_config::SqlTemplateSettings::default();
+                    this.options_sql_template_selected = None;
+                    this.options_sql_template_error = None;
+                    this.select_default_sql_template();
+                    this.sync_sql_template_controls(cx);
                     this.options_grid_right_justify_numbers = true;
                     this.options_grid_right_justify_datetime = true;
                     this.options_grid_double_click_behavior = GridDoubleClickBehavior::InlineEditor;
@@ -3841,6 +4770,7 @@ fn options_section_label(section: OptionsSection) -> String {
         OptionsSection::General => t!("options.general"),
         OptionsSection::Data => t!("options.data"),
         OptionsSection::Editor => t!("options.editor"),
+        OptionsSection::Templates => t!("options.templates"),
         OptionsSection::Security => t!("options.security"),
         OptionsSection::Shortcuts => t!("options.shortcuts"),
         OptionsSection::Grid => t!("options.grid"),

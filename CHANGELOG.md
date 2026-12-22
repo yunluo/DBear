@@ -14,6 +14,29 @@ Russian ones.
 
 ### Added
 
+- SQL templates: Options → SQL Templates manages DBeaver's SQL templates (built-ins `scount`,
+  `swhere`, `scgb`, `sob`, `sf` and Oracle's `curtime`; New/Delete/Restore Defaults; name, context,
+  description and pattern editing, with custom templates, built-in overrides and deleted built-ins
+  persisted in `settings.json` as `sql_templates`, settings version 32). The SQL Editor menu's
+  "Complete template name" command (`Ctrl+Alt+Space`) opens the completion popup restricted to
+  templates whose context fits the editor's engine and whose name starts with the typed prefix,
+  resolving `${table}` / `${column}` / `${schema}` / `${catalog}` / `${type}` / `${col:column(table)}`
+  from the loaded catalog and Eclipse global variables (`${cursor}`, `${selection}`, `${date}`,
+  `${time}`, `${year}`, `${user}`, `${dollar}`) when inserting.
+- Grid clipboard: Advanced Copy's "Copy as HTML" now writes a real `CF_HTML` table alongside plain
+  text on the Windows clipboard, and the value display format (Display / Editable / Database
+  native) now formats copied cells (Display renders SQL NULL as `[NULL]`, Native quotes date/time
+  literals); plain `Ctrl+C` copies with the Editable format like DBeaver. Record view Advanced
+  Paste's "Insert new rows" creates pending records for pasted record columns past the currently
+  shown records.
+- Boolean style: Options → Grid → Boolean style follows DBeaver's `BooleanStyleSet` — icon mode
+  uses DBeaver's checked/unchecked/null icons, while text mode customizes each state's text,
+  alignment, font style and colour; both the data grid and record view apply the styles, persisted
+  as `boolean_style` in settings.json.
+- Grouping panel: drag a table or query-result column header onto the grouping panel to add it as
+  a grouping key; click grouping result headers to sort ascending → descending → unsorted (taking
+  precedence over the default `COUNT(*)` sort); the new grouping filter bar applies a `WHERE`
+  expression over the grouped rows (`SELECT * FROM (<grouping query>) gbq_ WHERE ...`).
 - Menu bar and main toolbar aligned with DBeaver 26.0.2: the top menus are now File, Edit,
   Navigate, Search, SQL Editor, Database, Window and Help with Alt+F/E/N/A/S/D/W/H mnemonics,
   icons, shortcut hints, submenus, checked/disabled states, hover switching and click-outside

@@ -21,6 +21,8 @@ pub(super) fn plain_copy_settings() -> GridCopySettings {
         quote_cells: true,
         force_quotes: false,
         copy_html: false,
+        // DBeaver's Ctrl+C passes DBDDisplayFormat.EDIT (ResultSetHandlerMain EDIT_COPY).
+        format: GridCopyFormat::Edit,
         ..GridCopySettings::default()
     }
 }
@@ -28,8 +30,11 @@ pub(super) fn plain_copy_settings() -> GridCopySettings {
 /// Format a copied cell matrix as delimited text (DBeaver's `copySelection` quoting rule: a cell
 /// is wrapped in the quote string when always-quote is on, or quoting is on, more than one cell is
 /// selected, the cell is non-empty and it contains the column or row delimiter).
-pub(super) fn format_copy_text(
-    block: &[Vec<Option<String>>],
+///
+/// `block` carries the already formatted cell strings (`None` cells become empty/`[NULL]` at the
+/// caller through [`format_copy_value`]).
+pub(super) fn format_copy_matrix(
+    block: &[Vec<String>],
     headers: Option<&[String]>,
     row_numbers: Option<&[usize]>,
     settings: &GridCopySettings,
@@ -88,9 +93,8 @@ pub(super) fn format_copy_text(
                 out.push_str(column_delimiter);
             }
             first = false;
-            let text = value.as_deref().unwrap_or("");
             out.push_str(&maybe_quoted(
-                text,
+                value,
                 quote,
                 column_delimiter,
                 row_delimiter,
@@ -100,6 +104,229 @@ pub(super) fn format_copy_text(
         }
     }
     out
+}
+
+/// [`format_copy_matrix`] over the raw optional values: `None` renders as an empty cell.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn format_copy_text(
+    block: &[Vec<Option<String>>],
+    headers: Option<&[String]>,
+    row_numbers: Option<&[usize]>,
+    settings: &GridCopySettings,
+    multiple_cells: bool,
+) -> String {
+    let formatted: Vec<Vec<String>> = block
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|value| value.clone().unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    format_copy_matrix(&formatted, headers, row_numbers, settings, multiple_cells)
+}
+
+/// Render one copied cell in DBeaver's `DBDDisplayFormat` (the copy dialog's 值显示格式):
+/// `ui` shows `[NULL]` for SQL NULL and the grid's display text otherwise, `edit` leaves NULL
+/// empty, and `native` quotes temporal literals (`'2026-01-02 03:04:05'`, DBeaver's
+/// `JDBCDateTimeValueHandler`) while keeping everything else in its native text form.
+pub(super) fn format_copy_value(
+    value: Option<&str>,
+    data_type: &str,
+    format: GridCopyFormat,
+) -> String {
+    match format {
+        GridCopyFormat::Ui => value.unwrap_or("[NULL]").to_string(),
+        GridCopyFormat::Edit => value.unwrap_or_default().to_string(),
+        GridCopyFormat::Native => match value {
+            None => String::new(),
+            Some(text) => {
+                if super::is_datetime_data_type(data_type) && !text.is_empty() {
+                    format!("'{}'", text.replace('\'', "''"))
+                } else {
+                    text.to_string()
+                }
+            }
+        },
+    }
+}
+
+/// DBeaver's `copySelection` HTML side (`<table border="1">` with `<thead>`/`<tbody>`), quoted
+/// with the same delimiter rules as the text output and XML-escaped cell by cell.
+pub(super) fn format_copy_html(
+    block: &[Vec<String>],
+    headers: Option<&[String]>,
+    row_numbers: Option<&[usize]>,
+    settings: &GridCopySettings,
+    multiple_cells: bool,
+) -> String {
+    let column_delimiter = if settings.column_delimiter.is_empty() {
+        "\t"
+    } else {
+        &settings.column_delimiter
+    };
+    let row_delimiter = if settings.row_delimiter.is_empty() {
+        "\n"
+    } else {
+        &settings.row_delimiter
+    };
+    let quote = if settings.quote_string.is_empty() {
+        "\""
+    } else {
+        &settings.quote_string
+    };
+    let quote_cells = settings.quote_cells && multiple_cells;
+    let force_quotes = settings.force_quotes;
+    let mut html = String::from("<table border=\"1\">");
+    if settings.copy_header
+        && let Some(headers) = headers
+    {
+        html.push_str("<thead>");
+        if settings.copy_row_numbers {
+            html.push_str("<th>#</th>");
+        }
+        for header in headers {
+            html.push_str("<th>");
+            html.push_str(&escape_xml(header));
+            html.push_str("</th>");
+        }
+        html.push_str("</thead>");
+        html.push_str(row_delimiter);
+    }
+    html.push_str("<tbody>");
+    for (row_index, row) in block.iter().enumerate() {
+        html.push_str("<tr>");
+        if settings.copy_row_numbers {
+            let number = row_numbers
+                .and_then(|numbers| numbers.get(row_index))
+                .copied()
+                .unwrap_or(row_index + 1);
+            html.push_str(&format!("<td>{number}</td>"));
+        }
+        for value in row {
+            let cell = maybe_quoted(
+                value,
+                quote,
+                column_delimiter,
+                row_delimiter,
+                quote_cells,
+                force_quotes,
+            );
+            html.push_str("<td>");
+            html.push_str(&escape_xml(&cell));
+            html.push_str("</td> ");
+        }
+        html.push_str("</tr>");
+        html.push_str(row_delimiter);
+    }
+    html.push_str("</tbody>");
+    html.push_str(row_delimiter);
+    html.push_str("</table>");
+    html.push_str(row_delimiter);
+    html
+}
+
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// The Windows `CF_HTML` ("HTML Format") payload: a fixed-width header followed by the wrapped
+/// fragment with UTF-8 byte offsets (the format the OS clipboard and Office applications read).
+pub(super) fn cf_html_payload(fragment: &str) -> Vec<u8> {
+    const HEADER_LEN: usize = "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n".len();
+    let pre = "<html><body>\r\n<!--StartFragment-->";
+    let post = "<!--EndFragment-->\r\n</body></html>";
+    let start_html = HEADER_LEN;
+    let start_fragment = start_html + pre.len();
+    let end_fragment = start_fragment + fragment.len();
+    let end_html = end_fragment + post.len();
+    let mut out = format!(
+        "Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n"
+    )
+    .into_bytes();
+    out.extend_from_slice(pre.as_bytes());
+    out.extend_from_slice(fragment.as_bytes());
+    out.extend_from_slice(post.as_bytes());
+    out
+}
+
+/// Write plain text + HTML to the OS clipboard. Returns `false` when this platform (or a failed
+/// clipboard open) should fall back to gpui's plain-text clipboard write.
+fn write_clipboard_html(text: &str, html: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        write_windows_clipboard_html(text, html)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (text, html);
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn write_windows_clipboard_html(text: &str, html: &str) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::core::w;
+
+    fn put(bytes: &[u8], format: u32) -> bool {
+        unsafe {
+            let Ok(global) = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) else {
+                return false;
+            };
+            let ptr = GlobalLock(global);
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(global));
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+            let _ = GlobalUnlock(global);
+            if SetClipboardData(format, Some(HANDLE(global.0))).is_err() {
+                let _ = GlobalFree(Some(global));
+                return false;
+            }
+            true
+        }
+    }
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let mut ok = false;
+        if EmptyClipboard().is_ok() {
+            // CF_UNICODETEXT: CRLF line endings with a NUL terminator, like gpui's own writer.
+            let text = text
+                .replace('\0', " ")
+                .replace("\r\n", "\n")
+                .replace('\n', "\r\n");
+            let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+            let text_bytes = std::slice::from_raw_parts(
+                wide.as_ptr() as *const u8,
+                std::mem::size_of_val(&wide[..]),
+            );
+            let html_format = RegisterClipboardFormatW(w!("HTML Format"));
+            ok =
+                html_format != 0 && put(text_bytes, 13) && put(&cf_html_payload(html), html_format);
+        }
+        let _ = CloseClipboard();
+        ok
+    }
 }
 
 fn maybe_quoted(
@@ -253,9 +480,17 @@ impl GridView {
         &mut self,
         block: Vec<Vec<Option<String>>>,
         text: String,
+        html: Option<String>,
         cx: &mut Context<'_, Self>,
     ) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        // With HTML on the clipboard, write both formats in one Windows clipboard transaction so
+        // Office/Excel gets the table and plain-text editors still get the TSV.
+        let wrote_html = html
+            .as_deref()
+            .is_some_and(|html| write_clipboard_html(&text, html));
+        if !wrote_html {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        }
         {
             let mut clipboard = self.clipboard.borrow_mut();
             clipboard.block = Some(block);
@@ -293,26 +528,55 @@ impl GridView {
             .collect();
         let row_numbers: Vec<usize> = (start_row..=end_row).map(|row| row + 1).collect();
         let mut block = Vec::with_capacity(end_row - start_row + 1);
+        let mut formatted = Vec::with_capacity(end_row - start_row + 1);
         for row in start_row..=end_row {
             let mut values = Vec::with_capacity(end_col - start_col + 1);
+            let mut formatted_values = Vec::with_capacity(end_col - start_col + 1);
             for col in start_col..=end_col {
-                values.push(if selection.contains(row, col) {
+                let selected = selection.contains(row, col);
+                let value = if selected {
                     self.cell_edit_value(row, col)
                 } else {
                     None
-                });
+                };
+                if selected {
+                    let data_type = self
+                        .state
+                        .columns
+                        .get(col)
+                        .map(|column| column.data_type.as_str())
+                        .unwrap_or("");
+                    formatted_values.push(format_copy_value(
+                        value.as_deref(),
+                        data_type,
+                        settings.format,
+                    ));
+                } else {
+                    formatted_values.push(String::new());
+                }
+                values.push(value);
             }
             block.push(values);
+            formatted.push(formatted_values);
         }
         let multiple_cells = !selection.is_single_cell();
-        let text = format_copy_text(
-            &block,
+        let text = format_copy_matrix(
+            &formatted,
             Some(&headers),
             Some(&row_numbers),
             settings,
             multiple_cells,
         );
-        self.write_copied_clipboard(block, text, cx);
+        let html = settings.copy_html.then(|| {
+            format_copy_html(
+                &formatted,
+                Some(&headers),
+                Some(&row_numbers),
+                settings,
+                multiple_cells,
+            )
+        });
+        self.write_copied_clipboard(block, text, html, cx);
     }
 
     /// The record view's transposed copy: rows are fields, columns are the records shown as
@@ -344,13 +608,22 @@ impl GridView {
             .collect();
         let row_numbers: Vec<usize> = (field_start..=field_end).map(|row| row + 1).collect();
         let mut block = Vec::with_capacity(field_end - field_start + 1);
+        let mut formatted = Vec::with_capacity(field_end - field_start + 1);
         for layout_row in field_start..=field_end {
             let Some(entry) = layout.get(layout_row) else {
                 continue;
             };
+            let data_type = self
+                .state
+                .columns
+                .get(entry.field)
+                .map(|column| column.data_type.as_str())
+                .unwrap_or("");
             let mut values = Vec::with_capacity(record_end - record_start + 1);
+            let mut formatted_values = Vec::with_capacity(record_end - record_start + 1);
             for record in record_start..=record_end {
-                let value = if selection.contains(layout_row, record) {
+                let selected = selection.contains(layout_row, record);
+                let value = if selected {
                     if entry.path.is_empty() {
                         records
                             .get(record)
@@ -362,19 +635,38 @@ impl GridView {
                 } else {
                     None
                 };
+                if selected {
+                    formatted_values.push(format_copy_value(
+                        value.as_deref(),
+                        data_type,
+                        settings.format,
+                    ));
+                } else {
+                    formatted_values.push(String::new());
+                }
                 values.push(value);
             }
             block.push(values);
+            formatted.push(formatted_values);
         }
         let multiple_cells = !selection.is_single_cell();
-        let text = format_copy_text(
-            &block,
+        let text = format_copy_matrix(
+            &formatted,
             Some(&headers),
             Some(&row_numbers),
             settings,
             multiple_cells,
         );
-        self.write_copied_clipboard(block, text, cx);
+        let html = settings.copy_html.then(|| {
+            format_copy_html(
+                &formatted,
+                Some(&headers),
+                Some(&row_numbers),
+                settings,
+                multiple_cells,
+            )
+        });
+        self.write_copied_clipboard(block, text, html, cx);
     }
 
     /// Advanced Paste (DBeaver's `SpreadsheetPresentation.pasteFromClipboard(settings)`).
@@ -541,9 +833,56 @@ impl GridView {
         let range = selection.active();
         let (start_field, end_field) = range.rows();
         let (start_record, end_record) = range.cols();
-        let records = view.records.clone();
         let layout = self.record_rows();
         let single = range.anchor == range.cursor;
+        let pasted_cols = lines.iter().map(Vec::len).max().unwrap_or(0);
+        if pasted_cols == 0 {
+            return;
+        }
+        // "Insert new rows" in record view: each pasted record column becomes a new pending
+        // record, spliced in before the selection's first record (DBeaver's preserveNewRows in
+        // record mode). Without the option a single-cell pasted block still spills into new
+        // pending records at the end, the record-mode counterpart of the grid's overflow rows.
+        let existing_records = view.records.len();
+        let written_cols = if single || start_record == end_record {
+            pasted_cols
+        } else {
+            pasted_cols.min(end_record - start_record + 1)
+        };
+        let (new_count, insert_at) = if settings.insert_new_rows {
+            (written_cols, start_record.min(existing_records))
+        } else if single {
+            (
+                written_cols.saturating_sub(existing_records.saturating_sub(start_record)),
+                existing_records,
+            )
+        } else {
+            (0, existing_records)
+        };
+        if new_count > 0 {
+            self.new_row_opened(cx);
+            let mut created = Vec::with_capacity(new_count);
+            for _ in 0..new_count {
+                self.inserts.push(PendingInsert::appended());
+                created.push(self.inserts.len() - 1);
+            }
+            let display_rows: Vec<usize> = created
+                .iter()
+                .filter_map(|&index| self.insert_display_row(index))
+                .collect();
+            if let Some(view) = self.record_view.as_mut() {
+                let at = insert_at.min(view.records.len());
+                view.records.splice(at..at, display_rows);
+                // Record column indexes shifted, so the per-record complex expansion state no
+                // longer addresses the same records.
+                view.complex_expanded.clear();
+            }
+        }
+        let records = self
+            .record_view
+            .as_ref()
+            .map(|view| view.records.clone())
+            .unwrap_or_default();
         let null_mark = settings.null_value_mark.as_str();
         let mut action = Vec::new();
         for (row_offset, line) in lines.iter().enumerate() {
@@ -560,7 +899,7 @@ impl GridView {
             }
             for (col_offset, cell) in line.iter().enumerate() {
                 let record = start_record + col_offset;
-                if !single && record > end_record {
+                if !single && start_record != end_record && record > end_record {
                     break;
                 }
                 let Some(&row) = records.get(record) else {
@@ -1365,6 +1704,11 @@ mod tests {
     }
 
     #[test]
+    fn plain_copy_uses_the_edit_value_format() {
+        assert_eq!(plain_copy_settings().format, GridCopyFormat::Edit);
+    }
+
+    #[test]
     fn copy_text_quotes_cells_with_delimiters_only_when_multi_cell() {
         let settings = plain_copy_settings();
         let block = vec![vec![cell("a\tb"), cell("plain")]];
@@ -1390,6 +1734,88 @@ mod tests {
         let headers = vec!["id".to_string(), "name".to_string()];
         let text = format_copy_text(&block, Some(&headers), Some(&[5, 6]), &settings, true);
         assert_eq!(text, "#;id;name|5;'1';''|6;'2';'x'");
+    }
+
+    #[test]
+    fn copy_value_formats_follow_dbeaver_display_formats() {
+        assert_eq!(
+            format_copy_value(None, "integer", GridCopyFormat::Ui),
+            "[NULL]"
+        );
+        assert_eq!(format_copy_value(None, "integer", GridCopyFormat::Edit), "");
+        assert_eq!(
+            format_copy_value(None, "timestamp", GridCopyFormat::Native),
+            ""
+        );
+        assert_eq!(
+            format_copy_value(Some("2026-01-02 03:04:05"), "timestamp", GridCopyFormat::Ui),
+            "2026-01-02 03:04:05"
+        );
+        assert_eq!(
+            format_copy_value(
+                Some("2026-01-02 03:04:05"),
+                "timestamp",
+                GridCopyFormat::Native
+            ),
+            "'2026-01-02 03:04:05'"
+        );
+        assert_eq!(
+            format_copy_value(Some("O'Brien"), "timestamp", GridCopyFormat::Native),
+            "'O''Brien'"
+        );
+        assert_eq!(
+            format_copy_value(Some("plain"), "varchar", GridCopyFormat::Native),
+            "plain"
+        );
+    }
+
+    #[test]
+    fn copy_html_matches_dbeaver_table_markup() {
+        let settings = GridCopySettings {
+            copy_header: true,
+            copy_row_numbers: true,
+            row_delimiter: "\n".to_string(),
+            ..GridCopySettings::default()
+        };
+        let block = vec![
+            vec!["1".to_string(), "a<b&\"c\"".to_string()],
+            vec!["2".to_string(), "".to_string()],
+        ];
+        let headers = vec!["id".to_string(), "na<me".to_string()];
+        let html = format_copy_html(&block, Some(&headers), Some(&[4, 5]), &settings, true);
+        assert_eq!(
+            html,
+            concat!(
+                "<table border=\"1\"><thead><th>#</th><th>id</th><th>na&lt;me</th></thead>\n",
+                "<tbody><tr><td>4</td><td>1</td> <td>a&lt;b&amp;&quot;c&quot;</td> </tr>\n",
+                "<tr><td>5</td><td>2</td> <td></td> </tr>\n",
+                "</tbody>\n</table>\n",
+            )
+        );
+    }
+
+    #[test]
+    fn cf_html_payload_offsets_cover_the_fragment() {
+        let fragment = "<table border=\"1\"><tbody><tr><td>1</td></tr></tbody></table>\n";
+        let payload = cf_html_payload(fragment);
+        let text = String::from_utf8(payload.clone()).expect("utf-8 payload");
+        let field = |name: &str| -> usize {
+            let prefix = format!("{name}:");
+            let start = text.find(&prefix).expect("header field") + prefix.len();
+            text[start..start + 10].parse().expect("10-digit offset")
+        };
+        let start_html = field("StartHTML");
+        let end_html = field("EndHTML");
+        let start_fragment = field("StartFragment");
+        let end_fragment = field("EndFragment");
+        assert_eq!(start_html, 105);
+        assert_eq!(&text[start_html..start_html + 12], "<html><body>");
+        assert_eq!(end_html, payload.len());
+        assert_eq!(
+            &text[start_fragment..end_fragment],
+            fragment,
+            "StartFragment..EndFragment must cover the fragment bytes"
+        );
     }
 
     #[test]

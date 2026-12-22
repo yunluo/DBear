@@ -1069,6 +1069,21 @@ impl AppView {
                 true,
                 cx.listener(|this, _event, window, cx| this.begin_save_query(window, cx)),
             ));
+            items.push(self.app_item(
+                t!("menu.sql_editor.assist_templates").to_string(),
+                Some("icons/script.svg"),
+                self.command_shortcut_label("query.assist_templates", os),
+                true,
+                cx.listener(|this, _event, window, cx| {
+                    if let Some(index) = this.active_query
+                        && let Some(editor) = this.ensure_query_editor(index, cx)
+                    {
+                        editor.update(cx, |editor, cx| {
+                            editor.show_template_completions(window, cx);
+                        });
+                    }
+                }),
+            ));
             items.push(self.app_submenu(
                 t!("menu.sql_editor.layout").to_string(),
                 Some("icons/maximize.svg"),

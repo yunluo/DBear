@@ -67,6 +67,7 @@ impl AppView {
         }
 
         let source = sql_completion::CompletionSource::new(self.completion_catalog.clone())
+            .with_templates(self.sql_template_source.clone())
             .with_scope(
                 connection_index,
                 database.clone(),
@@ -101,12 +102,16 @@ impl AppView {
         // A document command is JSON, not SQL: attaching the SQL completion provider there would
         // offer keywords that cannot appear in the document.
         let completion = (!documents).then_some((provider, scope_handle));
+        let template_source = self.sql_template_source.clone();
         let weak = cx.weak_entity();
         let zoom_weak = weak.clone();
         let editor = cx.new(|cx| {
             let editor = ui::SqlEditor::new(cx).options(options);
             let editor = match completion {
-                Some((provider, scope)) => editor.provider(provider).scope(scope),
+                Some((provider, scope)) => editor
+                    .provider(provider)
+                    .scope(scope)
+                    .template_assist(template_source),
                 None => editor,
             };
             editor
@@ -297,6 +302,17 @@ impl AppView {
                     && editor.update(cx, |editor, cx| editor.accept_completion(window, cx))
                 {
                     cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &AssistTemplates, window, cx| {
+                // DBeaver's "Complete template name": open the completion menu restricted to the
+                // SQL templates whose name starts with the word at the caret.
+                this.activate_query(index, cx);
+                let editor = this.query_editors.get(index).cloned().flatten();
+                if let Some(editor) = editor {
+                    editor.update(cx, |editor, cx| {
+                        editor.show_template_completions(window, cx);
+                    });
                 }
             }))
             .on_action(

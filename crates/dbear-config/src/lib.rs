@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 31;
+const SETTINGS_VERSION: u32 = 32;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -272,6 +272,130 @@ impl Default for GridPasteSettings {
             ignore_quotes: false,
             insert_nulls: false,
             null_value_mark: String::new(),
+        }
+    }
+}
+
+/// One SQL template (DBeaver's `Template` / `SQLTemplateStore`: Preferences → Editors → SQL
+/// Editor → Templates). The built-in templates live in the app; user-created templates and
+/// overrides of built-ins are stored here by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SqlTemplate {
+    /// Stable template id; a custom template with a built-in template's id overrides it.
+    pub id: String,
+    pub name: String,
+    /// The context type id: `sql` for every SQL editor, or `sql_<provider>` (e.g. `sql_oracle`)
+    /// for one engine (DBeaver `SQLContextTypeBase` / `SQLContextTypeProvider`).
+    pub context: String,
+    pub description: String,
+    /// The template body with Eclipse-style `${variable}` placeholders.
+    pub pattern: String,
+    pub auto_insert: bool,
+}
+
+impl Default for SqlTemplate {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            context: "sql".to_string(),
+            description: String::new(),
+            pattern: String::new(),
+            auto_insert: true,
+        }
+    }
+}
+
+/// The user's SQL template customizations: added/overridden templates and the built-in template
+/// ids that were removed (DBeaver's `TemplatePersistenceData` custom data + deleted entries).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SqlTemplateSettings {
+    pub custom: Vec<SqlTemplate>,
+    pub removed: Vec<String>,
+}
+
+/// How boolean values are rendered when shown as checkboxes (DBeaver `BooleanMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanStyleMode {
+    /// DBeaver's check/uncheck icons.
+    #[default]
+    Icon,
+    /// Custom text, alignment, font and colour per state.
+    Text,
+}
+
+/// The alignment of a boolean text style (DBeaver `UIElementAlignment`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanStyleAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// The font style of a boolean text style (DBeaver `UIElementFontStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanStyleFont {
+    #[default]
+    Normal,
+    Bold,
+    Italic,
+}
+
+/// One state's boolean text style (DBeaver `BooleanStyle.usingText`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BooleanValueStyle {
+    pub text: String,
+    pub align: BooleanStyleAlign,
+    pub font: BooleanStyleFont,
+    /// `None` uses the theme's default text colour; `Some("#rrggbb")` overrides it.
+    pub color: Option<String>,
+}
+
+impl Default for BooleanValueStyle {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            align: BooleanStyleAlign::Center,
+            font: BooleanStyleFont::Normal,
+            color: None,
+        }
+    }
+}
+
+/// DBeaver's `BooleanStyleSet`: the icon/text mode plus checked/unchecked/null styles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BooleanStyleSettings {
+    pub mode: BooleanStyleMode,
+    pub checked: BooleanValueStyle,
+    pub unchecked: BooleanValueStyle,
+    pub null: BooleanValueStyle,
+}
+
+impl Default for BooleanStyleSettings {
+    fn default() -> Self {
+        Self {
+            mode: BooleanStyleMode::Icon,
+            // DBeaver's BooleanState.getDefaultText(): "[v]" / "[ ]" / "[NULL]".
+            checked: BooleanValueStyle {
+                text: "[v]".to_string(),
+                ..BooleanValueStyle::default()
+            },
+            unchecked: BooleanValueStyle {
+                text: "[ ]".to_string(),
+                ..BooleanValueStyle::default()
+            },
+            null: BooleanValueStyle {
+                text: "[NULL]".to_string(),
+                ..BooleanValueStyle::default()
+            },
         }
     }
 }
@@ -720,6 +844,12 @@ struct SettingsFile {
     /// The last settings used by the grid's Advanced Paste dialog.
     #[serde(default)]
     grid_paste_settings: GridPasteSettings,
+    /// DBeaver's `BooleanStyleSet`: how boolean values render when shown as checkboxes.
+    #[serde(default)]
+    boolean_style: BooleanStyleSettings,
+    /// SQL templates: user-created/overridden templates and removed built-ins.
+    #[serde(default)]
+    sql_templates: SqlTemplateSettings,
     /// Hidden columns of the 属性 pane's editable grids, keyed by page (`columns`, `indexes`,
     /// `foreign_keys`, `constraints`, `triggers`, `partitions`), from DBeaver's "Configure
     /// columns" dialog.
@@ -973,6 +1103,10 @@ pub struct AppSettings {
     pub grid_copy_settings: GridCopySettings,
     /// The last settings used by the grid's Advanced Paste dialog.
     pub grid_paste_settings: GridPasteSettings,
+    /// DBeaver's `BooleanStyleSet`: how boolean values render when shown as checkboxes.
+    pub boolean_style: BooleanStyleSettings,
+    /// SQL templates: user-created/overridden templates and removed built-ins.
+    pub sql_templates: SqlTemplateSettings,
     /// Hidden columns of the 属性 pane's editable grids, keyed by page (`columns`, `indexes`,
     /// `foreign_keys`, `constraints`, `triggers`, `partitions`).
     pub props_hidden_columns: BTreeMap<String, Vec<String>>,
@@ -1057,6 +1191,8 @@ impl Default for AppSettings {
             grid_find_all_interactive: true,
             grid_copy_settings: GridCopySettings::default(),
             grid_paste_settings: GridPasteSettings::default(),
+            boolean_style: BooleanStyleSettings::default(),
+            sql_templates: SqlTemplateSettings::default(),
             props_hidden_columns: BTreeMap::new(),
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
@@ -1550,6 +1686,8 @@ impl ConfigStore {
             grid_find_all_interactive: file.grid_find_all_interactive,
             grid_copy_settings: file.grid_copy_settings,
             grid_paste_settings: file.grid_paste_settings,
+            boolean_style: file.boolean_style,
+            sql_templates: file.sql_templates,
             props_hidden_columns: file.props_hidden_columns,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
@@ -1625,6 +1763,8 @@ impl ConfigStore {
             grid_find_all_interactive: settings.grid_find_all_interactive,
             grid_copy_settings: settings.grid_copy_settings.clone(),
             grid_paste_settings: settings.grid_paste_settings.clone(),
+            boolean_style: settings.boolean_style.clone(),
+            sql_templates: settings.sql_templates.clone(),
             props_hidden_columns: settings.props_hidden_columns.clone(),
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
@@ -2162,6 +2302,69 @@ mod tests {
             serde_json::from_str(r#"{ "version": 31, "grid_visualize_complex_columns": false }"#)
                 .expect("parse v31");
         assert!(!chosen.grid_visualize_complex_columns);
+    }
+
+    #[test]
+    fn boolean_style_and_sql_templates_default_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 31 }"#).expect("parse v31");
+        assert_eq!(older.boolean_style, BooleanStyleSettings::default());
+        assert_eq!(older.sql_templates, SqlTemplateSettings::default());
+        assert_eq!(older.boolean_style.mode, BooleanStyleMode::Icon);
+        assert_eq!(older.boolean_style.checked.text, "[v]");
+        assert_eq!(older.boolean_style.unchecked.text, "[ ]");
+        assert_eq!(older.boolean_style.null.text, "[NULL]");
+
+        let template = SqlTemplate {
+            id: "org.jkiss.dbeaver.templates.sf".to_string(),
+            name: "sf".to_string(),
+            context: "sql_postgresql".to_string(),
+            description: "select from".to_string(),
+            pattern: "select *\nfrom ${table};".to_string(),
+            auto_insert: false,
+        };
+        let style = BooleanStyleSettings {
+            mode: BooleanStyleMode::Text,
+            checked: BooleanValueStyle {
+                text: "yes".to_string(),
+                align: BooleanStyleAlign::Left,
+                font: BooleanStyleFont::Bold,
+                color: Some("#12ab34".to_string()),
+            },
+            unchecked: BooleanValueStyle {
+                text: "no".to_string(),
+                align: BooleanStyleAlign::Right,
+                font: BooleanStyleFont::Italic,
+                color: Some("#abcdef".to_string()),
+            },
+            null: BooleanValueStyle {
+                text: "?".to_string(),
+                align: BooleanStyleAlign::Center,
+                font: BooleanStyleFont::Normal,
+                color: None,
+            },
+        };
+        let written = serde_json::json!({
+            "version": SETTINGS_VERSION,
+            "boolean_style": style,
+            "sql_templates": {
+                "custom": [template],
+                "removed": ["org.jkiss.dbeaver.templates.scount"],
+            },
+        })
+        .to_string();
+        let parsed: SettingsFile = serde_json::from_str(&written).expect("parse settings");
+        assert_eq!(parsed.boolean_style.mode, BooleanStyleMode::Text);
+        assert_eq!(parsed.boolean_style.checked.text, "yes");
+        assert_eq!(
+            parsed.boolean_style.checked.color.as_deref(),
+            Some("#12ab34")
+        );
+        assert_eq!(parsed.sql_templates.custom.len(), 1);
+        assert_eq!(parsed.sql_templates.custom[0].context, "sql_postgresql");
+        assert_eq!(
+            parsed.sql_templates.removed,
+            vec!["org.jkiss.dbeaver.templates.scount".to_string()]
+        );
     }
 
     #[test]

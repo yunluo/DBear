@@ -15,6 +15,7 @@ use super::dialogs::{DIALOG_ENTRANCE, take_dialog_focus};
 use super::*;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::{Icon, IconName};
 use sqlparser::ast::{Expr, SelectItem, SetExpr, Statement};
 use sqlparser::parser::Parser;
 
@@ -464,6 +465,18 @@ pub(super) struct GroupingPanel {
     /// table filter or the grid's SQL actually changed.
     pub base_key: Option<String>,
     pub sort_combo: Option<Entity<ComboBox>>,
+    /// The grouping result's secondary filter expression (DBeaver's grouping viewer filter
+    /// bar): the staging text in the input and the applied `WHERE` expression over the grouped
+    /// rows (`SELECT * FROM (<grouping query>) gbq_ WHERE ...`).
+    pub filter_text: String,
+    pub filter_expression: String,
+    pub filter_input: Option<Entity<TextInput>>,
+    /// Secondary sorting on a grouping result column: `(result column name, descending)`,
+    /// applied as the grouping query's `ORDER BY` (DBeaver's grouping viewer column sorting).
+    pub secondary_sort: Option<(String, bool)>,
+    /// The panel's window-space rectangle `(left, top, right, bottom)` recorded during prepaint,
+    /// so dragging a grid column header over the panel can add it as a grouping column.
+    pub panel_bounds: Rc<RefCell<Option<(f32, f32, f32, f32)>>>,
 }
 
 impl Default for GroupingPanel {
@@ -482,7 +495,21 @@ impl Default for GroupingPanel {
             epoch: 0,
             base_key: None,
             sort_combo: None,
+            filter_text: String::new(),
+            filter_expression: String::new(),
+            filter_input: None,
+            secondary_sort: None,
+            panel_bounds: Rc::new(RefCell::new(None)),
         }
+    }
+}
+
+impl GroupingPanel {
+    /// Clear the grouping viewer's secondary filter and sort (DBeaver's `resetDataFilters`).
+    pub(super) fn reset_view_filters(&mut self) {
+        self.secondary_sort = None;
+        self.filter_expression.clear();
+        self.filter_text.clear();
     }
 }
 
@@ -661,6 +688,7 @@ fn make_group_function_aliases(functions: &[String]) -> Vec<String> {
 /// `custom_query` is a query result's statement, wrapped as `FROM (<query>) src`; `table_base`
 /// is a table page's filtered `SELECT * FROM ...`, rewritten in place. Either way the grid's
 /// grouping columns and functions become the select list and `GROUP BY` keys.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_grouping_query(
     dialect: DriverDialect,
     table_base: Option<&str>,
@@ -669,6 +697,35 @@ pub(super) fn build_grouping_query(
     functions: &[String],
     show_duplicates_only: bool,
     default_sorting: GroupingSort,
+) -> GroupingQuery {
+    build_grouping_query_view(
+        dialect,
+        table_base,
+        custom_query,
+        attributes,
+        functions,
+        show_duplicates_only,
+        default_sorting,
+        None,
+        "",
+    )
+}
+
+/// [`build_grouping_query`] plus the grouping viewer's own secondary sort and filter (DBeaver's
+/// `GroupingResultsContainer.rebuildGrouping` / `GroupingDataContainer.readData`): clicking a
+/// grouping result header sorts the grouped rows (`ORDER BY`), and a filter expression wraps the
+/// grouping query as `SELECT * FROM (<sql>) gbq_ WHERE <filter>`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_grouping_query_view(
+    dialect: DriverDialect,
+    table_base: Option<&str>,
+    custom_query: Option<&str>,
+    attributes: &[String],
+    functions: &[String],
+    show_duplicates_only: bool,
+    default_sorting: GroupingSort,
+    secondary_sort: Option<(&str, bool)>,
+    filter: &str,
 ) -> GroupingQuery {
     let aliases = make_group_function_aliases(functions);
     let attribute_sql: Vec<String> = attributes
@@ -703,7 +760,11 @@ pub(super) fn build_grouping_query(
     if show_duplicates_only {
         sql.push_str("\nHAVING COUNT(*) > 1");
     }
-    if is_default_grouping(functions)
+    if let Some((column, descending)) = secondary_sort {
+        sql.push_str("\nORDER BY ");
+        sql.push_str(&quote_grouping_identifier(dialect, column));
+        sql.push_str(if descending { " DESC" } else { " ASC" });
+    } else if is_default_grouping(functions)
         && let Some(direction) = default_sorting.sql_direction()
         && let Some(alias) = aliases.last()
     {
@@ -711,6 +772,10 @@ pub(super) fn build_grouping_query(
         sql.push_str(alias);
         sql.push(' ');
         sql.push_str(direction);
+    }
+    let filter = filter.trim().trim_end_matches(';').trim_end();
+    if !filter.is_empty() {
+        sql = format!("SELECT * FROM (\n{sql}\n) gbq_ WHERE {filter}");
     }
     GroupingQuery { sql, aliases }
 }
@@ -870,6 +935,8 @@ impl GridView {
         self.grouping.selected_column = None;
         self.grouping.result = None;
         self.grouping.error = None;
+        self.grouping.reset_view_filters();
+        self.sync_grouping_filter_input(cx);
         if self.grouping.open {
             self.grouping_rebuild(cx);
         }
@@ -902,6 +969,9 @@ impl GridView {
     pub(super) fn sync_grouping_theme(&mut self, theme: Theme, cx: &mut Context<'_, Self>) {
         if let Some(combo) = self.grouping.sort_combo.clone() {
             combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
+        }
+        if let Some(input) = self.grouping.filter_input.clone() {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
     }
 
@@ -939,13 +1009,119 @@ impl GridView {
         self.grouping.result = None;
         self.grouping.error = None;
         self.grouping.loading = false;
+        self.grouping.reset_view_filters();
+        self.sync_grouping_filter_input(cx);
         self.grouping.epoch = self.grouping.epoch.wrapping_add(1);
         cx.notify();
     }
 
-    fn grouping_select_column(&mut self, column: usize, cx: &mut Context<'_, Self>) {
-        self.grouping.selected_column =
-            (self.grouping.selected_column != Some(column)).then_some(column);
+    /// Add the grid column at display index `column_index` as a grouping key (a column header
+    /// dropped on the grouping panel, DBeaver's `GroupingResultsDecorator.dropColumns`).
+    pub(super) fn grouping_add_attribute_from_drag(
+        &mut self,
+        column_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(column) = self.state.columns.get(column_index) else {
+            return;
+        };
+        let name = quote_grouping_identifier(self.state.dialect, &column.name);
+        if self.grouping.attributes.iter().any(|attr| attr == &name) {
+            return;
+        }
+        self.grouping.attributes.push(name);
+        self.grouping.selected_column = None;
+        if self.grouping.open {
+            self.grouping_rebuild(cx);
+        }
+    }
+
+    /// A grouping result header click (DBeaver's grouping viewer column header): sort the
+    /// grouped rows ascending → descending → unsorted, and keep the column selected for
+    /// 移除分组列.
+    fn grouping_header_click(&mut self, column: usize, cx: &mut Context<'_, Self>) {
+        let Some(name) = self
+            .grouping
+            .result
+            .as_ref()
+            .and_then(|result| result.columns.get(column))
+            .map(|column| column.name.clone())
+        else {
+            return;
+        };
+        self.grouping.selected_column = Some(column);
+        self.grouping.secondary_sort = match self.grouping.secondary_sort.as_ref() {
+            Some((current, false)) if current == &name => Some((name, true)),
+            Some((current, true)) if current == &name => None,
+            _ => Some((name, false)),
+        };
+        if self.grouping.open && !self.grouping.attributes.is_empty() {
+            self.grouping_rebuild(cx);
+        }
+        cx.notify();
+    }
+
+    fn ensure_grouping_filter_input(&mut self, cx: &mut Context<'_, Self>) {
+        if self.grouping.filter_input.is_some() {
+            return;
+        }
+        let theme = self.theme;
+        let weak = self.self_weak.clone();
+        let change = weak.clone();
+        let submit = weak;
+        let input = cx.new(|cx| {
+            TextInput::new(
+                theme,
+                "",
+                TextInputOptions {
+                    placeholder: t!("grid.grouping.filter_placeholder").to_string().into(),
+                    text_size: Some(12.0),
+                    size: Some(gpui_kit::component::Size::XSmall),
+                    // The wrapper paints the frame (brand-tinted while a filter is applied).
+                    bare: true,
+                    ..Default::default()
+                },
+                cx,
+            )
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = change.update(cx, |grid, cx| {
+                    grid.grouping.filter_text = text.to_string();
+                    cx.notify();
+                });
+            }))
+            .on_submit(Rc::new(move |_window, cx| {
+                let _ = submit.update(cx, |grid, cx| grid.grouping_apply_filter(cx));
+            }))
+        });
+        self.grouping.filter_input = Some(input);
+    }
+
+    pub(super) fn sync_grouping_filter_input(&mut self, cx: &mut Context<'_, Self>) {
+        let text = self.grouping.filter_text.clone();
+        if let Some(input) = self.grouping.filter_input.clone() {
+            input.update(cx, |input, cx| input.set_text(text, cx));
+        }
+    }
+
+    fn grouping_apply_filter(&mut self, cx: &mut Context<'_, Self>) {
+        let applied = self.grouping.filter_text.trim().to_string();
+        if applied == self.grouping.filter_expression {
+            return;
+        }
+        self.grouping.filter_expression = applied;
+        if self.grouping.open && !self.grouping.attributes.is_empty() {
+            self.grouping_rebuild(cx);
+        }
+        cx.notify();
+    }
+
+    fn grouping_clear_filter(&mut self, cx: &mut Context<'_, Self>) {
+        self.grouping.filter_text.clear();
+        self.grouping.filter_expression.clear();
+        self.sync_grouping_filter_input(cx);
+        if self.grouping.open && !self.grouping.attributes.is_empty() {
+            self.grouping_rebuild(cx);
+        }
         cx.notify();
     }
 
@@ -988,6 +1164,8 @@ impl GridView {
             }
         }
         self.grouping.selected_column = None;
+        self.grouping.reset_view_filters();
+        self.sync_grouping_filter_input(cx);
         self.grouping_rebuild(cx);
     }
 
@@ -1010,7 +1188,6 @@ impl GridView {
         self.grouping.base_key = Some(base_key);
         self.grouping.epoch = self.grouping.epoch.wrapping_add(1);
         let epoch = self.grouping.epoch;
-        self.grouping.selected_column = None;
         let functions =
             effective_grouping_functions(&self.grouping.functions, self.grouping.percent_of_total);
         if self.grouping.attributes.is_empty()
@@ -1023,7 +1200,7 @@ impl GridView {
             cx.notify();
             return;
         }
-        let query = build_grouping_query(
+        let query = build_grouping_query_view(
             self.state.dialect,
             table_base.as_deref(),
             custom_query.as_deref(),
@@ -1031,6 +1208,11 @@ impl GridView {
             &functions,
             self.grouping.show_duplicates_only,
             self.grouping.default_sorting,
+            self.grouping
+                .secondary_sort
+                .as_ref()
+                .map(|(name, descending)| (name.as_str(), *descending)),
+            &self.grouping.filter_expression,
         );
         let percent_col = self
             .grouping
@@ -1155,8 +1337,13 @@ impl GridView {
             return None;
         }
         self.ensure_grouping_sort_combo(cx);
+        self.ensure_grouping_filter_input(cx);
         let theme = self.theme;
         let grid_id = self.state.id;
+        let drop_target = self
+            .column_header_drag
+            .as_ref()
+            .is_some_and(|drag| drag.grouping_drop);
         let can_remove = self
             .grouping
             .selected_column
@@ -1327,21 +1514,136 @@ impl GridView {
                 .into_any_element()
         };
 
-        Some(
-            div()
-                .id("grid-grouping-panel")
+        let bounds_slot = Rc::clone(&self.grouping.panel_bounds);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .h(px(GROUPING_PANEL_HEIGHT))
+            .border_t_1()
+            .border_color(rgb(if drop_target {
+                theme.brand
+            } else {
+                theme.border
+            }))
+            .when(drop_target, |panel| panel.bg(rgb(theme.brand_muted)))
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                let mut slot = bounds_slot.borrow_mut();
+                if let Some(first) = bounds.first() {
+                    let (mut left, mut top, mut right, mut bottom) = (
+                        f32::from(first.left()),
+                        f32::from(first.top()),
+                        f32::from(first.right()),
+                        f32::from(first.bottom()),
+                    );
+                    for bound in &bounds[1..] {
+                        left = left.min(f32::from(bound.left()));
+                        top = top.min(f32::from(bound.top()));
+                        right = right.max(f32::from(bound.right()));
+                        bottom = bottom.max(f32::from(bound.bottom()));
+                    }
+                    *slot = Some((left, top, right, bottom));
+                } else {
+                    *slot = None;
+                }
+            })
+            .child(header);
+        if !self.grouping.attributes.is_empty() {
+            let filter_active = !self.grouping.filter_expression.trim().is_empty();
+            let has_filter_text = !self.grouping.filter_text.trim().is_empty();
+            let mut filter_bar = div()
                 .flex()
-                .flex_col()
+                .flex_row()
+                .items_center()
+                .gap_1()
                 .flex_none()
-                .w_full()
-                .h(px(GROUPING_PANEL_HEIGHT))
-                .border_t_1()
+                .h(px(26.0))
+                .px_2()
+                .bg(rgb(theme.toolbar_bg))
+                .border_b_1()
                 .border_color(rgb(theme.border))
-                .bg(rgb(theme.input_bg))
-                .child(header)
-                .child(body)
-                .into_any_element(),
-        )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_1()
+                        .min_w(px(120.0))
+                        .h(px(22.0))
+                        .rounded_sm()
+                        .bg(rgb(theme.input_bg))
+                        .border_1()
+                        .border_color(rgb(if filter_active {
+                            theme.brand
+                        } else {
+                            theme.border
+                        }))
+                        .px(px(4.0))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h_full()
+                                .children(self.grouping.filter_input.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("grid-grouping-filter-apply")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex_none()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                        .tooltip(ui::text_tooltip(t!("grid.apply").to_string()))
+                        .on_click(
+                            cx.listener(|this, _event, _window, cx| this.grouping_apply_filter(cx)),
+                        )
+                        .child(
+                            svg()
+                                .path("icons/run.svg")
+                                .w(px(12.0))
+                                .h(px(12.0))
+                                .flex_none()
+                                .text_color(rgb(theme.success)),
+                        ),
+                );
+            if filter_active || has_filter_text {
+                filter_bar = filter_bar.child(
+                    div()
+                        .id("grid-grouping-filter-clear")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex_none()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                        .tooltip(ui::text_tooltip(t!("grid.filter_clear").to_string()))
+                        .on_click(
+                            cx.listener(|this, _event, _window, cx| this.grouping_clear_filter(cx)),
+                        )
+                        .child(
+                            svg()
+                                .path("icons/cross.svg")
+                                .w(px(11.0))
+                                .h(px(11.0))
+                                .flex_none()
+                                .text_color(rgb(theme.text_muted)),
+                        ),
+                );
+            }
+            panel = panel.child(filter_bar);
+        }
+        Some(panel.child(body).into_any_element())
     }
 
     fn render_grouping_result(
@@ -1355,6 +1657,7 @@ impl GridView {
         let widths = &result.widths;
         let total_width: f32 = GROUPING_GUTTER_WIDTH + widths.iter().sum::<f32>();
         let selected_column = self.grouping.selected_column;
+        let secondary_sort = self.grouping.secondary_sort.as_ref();
 
         let mut header_row = div()
             .flex()
@@ -1377,6 +1680,8 @@ impl GridView {
         for (index, column) in columns.iter().enumerate() {
             let width = widths.get(index).copied().unwrap_or(120.0);
             let selected = selected_column == Some(index);
+            let sort_direction = secondary_sort
+                .and_then(|(name, descending)| (name == &column.name).then_some(*descending));
             let mut label = column.name.clone();
             if result.percent_col == Some(index) {
                 label.push_str(" (%)");
@@ -1400,7 +1705,7 @@ impl GridView {
                     .when(selected, |cell| cell.bg(rgb(theme.grid_selection_bg)))
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.grouping_select_column(index, cx);
+                        this.grouping_header_click(index, cx);
                     }))
                     .child(
                         div()
@@ -1411,7 +1716,20 @@ impl GridView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.text))
                             .child(label),
-                    ),
+                    )
+                    .when(sort_direction.is_some(), |cell| {
+                        cell.child(
+                            Icon::new(if sort_direction == Some(true) {
+                                IconName::SortDescending
+                            } else {
+                                IconName::SortAscending
+                            })
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .flex_none()
+                            .text_color(rgb(theme.primary)),
+                        )
+                    }),
             );
         }
 
@@ -2306,6 +2624,46 @@ mod tests {
             GroupingSort::Unsorted,
         );
         assert!(!unsorted.sql.contains("ORDER BY"));
+    }
+
+    #[test]
+    fn grouping_view_applies_secondary_sort_and_filter() {
+        let base = "SELECT * FROM \"public\".\"orders\" WHERE \"amount\" > 0";
+        let query = build_grouping_query_view(
+            DriverDialect::Postgres,
+            Some(base),
+            None,
+            &strings(&["status"]),
+            &strings(&["COUNT(*)"]),
+            false,
+            GroupingSort::Descending,
+            Some(("count", true)),
+            "count > 2;",
+        );
+        assert_eq!(
+            query.sql,
+            "SELECT * FROM (\n\
+             SELECT status, COUNT(*) as count FROM \"public\".\"orders\" WHERE \"amount\" > 0\n\
+             GROUP BY status\n\
+             ORDER BY count DESC\n\
+             ) gbq_ WHERE count > 2"
+        );
+
+        // A secondary header sort takes precedence over the default COUNT(*) sorting.
+        let sorted = build_grouping_query_view(
+            DriverDialect::Postgres,
+            Some(base),
+            None,
+            &strings(&["status"]),
+            &strings(&["COUNT(*)"]),
+            false,
+            GroupingSort::Descending,
+            Some(("status", false)),
+            "",
+        );
+        assert!(sorted.sql.contains("ORDER BY status ASC"));
+        assert!(!sorted.sql.contains("count DESC"));
+        assert!(!sorted.sql.contains("gbq_"));
     }
 
     #[test]
