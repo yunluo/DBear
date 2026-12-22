@@ -20,8 +20,8 @@ features:
     details: MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, SQLite, Redis, MongoDB and ODBC.
   - title: SQL editor
     details: Highlighting, completion, Format SQL, Explain, saved and group queries.
-  - title: Backup & sync
-    details: Single-file .dbbak backups and a table-level diff you can preview before writing.
+  - title: Backup & restore
+    details: Single-file .dbbak backups that restore a schema anywhere.
   - title: Made to extend
     details: Drivers, connection pages and table designers are declarative specs, not UI forks.
 footer: Apache-2.0 · Copyright © 2026 yisier
@@ -31,4 +31,4 @@ footer: Apache-2.0 · Copyright © 2026 yisier
 
 ---
 
-**Read the guide:** [Install](guide/install.md) · [The main window](guide/workspace.md) · [Connections](guide/connections.md) · [Tables](guide/tables.md) · [Table designer](guide/table-designer.md) · [Queries](guide/queries.md) · [Import & export](guide/import-export.md) · [Backup](guide/backup.md) · [Sync](guide/sync.md) · [Views](guide/views.md) · [Functions](guide/functions.md) · [Users](guide/users.md) · [Settings](guide/settings.md) · [Shortcuts](guide/shortcuts.md)
+**Read the guide:** [Install](guide/install.md) · [The main window](guide/workspace.md) · [Connections](guide/connections.md) · [Tables](guide/tables.md) · [Table designer](guide/table-designer.md) · [Queries](guide/queries.md) · [Import & export](guide/import-export.md) · [Backup](guide/backup.md) · [Views](guide/views.md) · [Functions](guide/functions.md) · [Users](guide/users.md) · [Settings](guide/settings.md) · [Shortcuts](guide/shortcuts.md)

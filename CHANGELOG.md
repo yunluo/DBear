@@ -155,6 +155,13 @@ Russian ones.
   unchecked box (SQL Server `bit` and SQLite declared `BOOLEAN` included) — and a click cycles the
   staged value `true → false → NULL → true`.
 
+### Removed
+
+- Data compare and sync: removed the Sync main tab, its comparison/transfer window, saved sync
+  configurations (`transfers.json`), the `sync_hide_same` preference and the Sync list shortcuts
+  (`transfers.open` / `transfers.delete` / `transfers.select_all`) along with the related core
+  schema/row diff helpers; the grid's generated-SQL preview keeps its `RowChange` renderer.
+
 ## [0.1.27] - 2026-12-21
 
 ### Added

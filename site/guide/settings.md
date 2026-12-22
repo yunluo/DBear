@@ -45,7 +45,7 @@ Sets where DBear keeps its user data. Connections, queries, backups and session 
 | Connections and passwords | `connections.json`, `secrets.json`, `secret.key` |
 | Saved queries | `queries/` |
 | Backups and their configurations | `backups/`, `backups.json` |
-| Options, session and remembered lists | `settings.json`, `session.json`, `databases.json`, `transfers.json` |
+| Options, session and remembered lists | `settings.json`, `session.json`, `databases.json` |
 
 ## Editor
 

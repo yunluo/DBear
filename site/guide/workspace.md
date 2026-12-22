@@ -9,7 +9,7 @@ DBear follows Navicat's layout: a connection tree on the left, a tabbed workspac
 | Region | What it does |
 | --- | --- |
 | **Title bar** | Window controls, the theme switch, update status and **Options** (the gear). |
-| **Command toolbar** | **New Connection**, **New Query**, and the main tabs: Tables, Views, Functions, Users, Queries, Backups, Sync. |
+| **Command toolbar** | **New Connection**, **New Query**, and the main tabs: Tables, Views, Functions, Users, Queries, Backups. |
 | **Connection tree** | Groups and connections, then databases, schemas and their objects. This is also where colours, groups and search live. |
 | **Content tabs** | Every opened object, query, designer or list gets a tab. Tabs can be dragged, closed and scrolled. |
 | **Status bar** | Connection, database, row counts and messages for the current page. |

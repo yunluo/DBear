@@ -64,13 +64,6 @@ impl ComboOption {
             icon: None,
         }
     }
-
-    /// Draw `icon` (tinted with `color`) before the label in both the dropdown row and — via
-    /// [`ComboBox::set_icon`] — the trigger when the caller wants that.
-    pub(crate) fn with_icon(mut self, icon: &'static str, color: u32) -> Self {
-        self.icon = Some((icon, color));
-        self
-    }
 }
 
 impl SearchableListItem for ComboOption {

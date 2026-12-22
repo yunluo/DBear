@@ -27,7 +27,6 @@ export default defineUserConfig({
       'guide/queries.html',
       'guide/import-export.html',
       'guide/backup.html',
-      'guide/sync.html',
       'guide/views.html',
       'guide/functions.html',
       'guide/users.html',
@@ -102,7 +101,7 @@ export default defineUserConfig({
         },
         {
           text: 'Operations',
-          children: ['/guide/backup.html', '/guide/sync.html'],
+          children: ['/guide/backup.html'],
         },
         {
           text: 'Objects',
@@ -153,7 +152,7 @@ export default defineUserConfig({
             },
             {
               text: 'Operations',
-              children: ['/guide/backup.html', '/guide/sync.html'],
+              children: ['/guide/backup.html'],
             },
             {
               text: 'Objects',
@@ -204,7 +203,7 @@ export default defineUserConfig({
             },
             {
               text: '运维',
-              children: ['/zh/guide/backup.html', '/zh/guide/sync.html'],
+              children: ['/zh/guide/backup.html'],
             },
             {
               text: '对象',

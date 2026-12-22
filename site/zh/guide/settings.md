@@ -45,7 +45,7 @@
 | 连接信息与密码 | `connections.json`、`secrets.json`、`secret.key` |
 | 查询 | `queries/` |
 | 备份与备份配置 | `backups/`、`backups.json` |
-| 设置、会话与记忆的列表 | `settings.json`、`session.json`、`databases.json`、`transfers.json` |
+| 设置、会话与记忆的列表 | `settings.json`、`session.json`、`databases.json` |
 
 ## 编辑器
 

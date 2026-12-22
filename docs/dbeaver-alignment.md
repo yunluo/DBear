@@ -109,7 +109,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 多语句多结果页签 | 多结果页签 | ✅ | |
 | 受影响行数提示 | `受影响行数:{count}` | ✅ | |
 | 多语句上限/出错停止 | `max_statements_per_run` / `stop_on_error` | ✅ | |
-| SQL 安全检查(危险 SQL 拦截) | Options → 安全页 11 条规则(关闭/确认/禁止,默认开启)+ 连接高级 继承/启用/关闭;SQL 编辑器、组查询、解释执行计划、运行 SQL 文件执行前全量预检,命中汇总弹窗,禁止级不发送 (`0287df4`, 复核 `a737293`) | ✅ | DBA 视角规则:无条件 UPDATE/DELETE、WHERE 恒真、删库/对象、TRUNCATE、ALTER TABLE、账号权限、实例管理(含 SET @@GLOBAL/PERSIST)、服务器文件访问(含 COPY 文件、LOAD_FILE、pg_read_file、UTL_FILE)与可选无界 SELECT;sqlparser 解析 + 词法兜底,无法解析按确认;确认按页签稳定 id 恢复;不拦截设计器/Sync/导入等 UI 生成 SQL,Redis 不纳入 |
+| SQL 安全检查(危险 SQL 拦截) | Options → 安全页 11 条规则(关闭/确认/禁止,默认开启)+ 连接高级 继承/启用/关闭;SQL 编辑器、组查询、解释执行计划、运行 SQL 文件执行前全量预检,命中汇总弹窗,禁止级不发送 (`0287df4`, 复核 `a737293`) | ✅ | DBA 视角规则:无条件 UPDATE/DELETE、WHERE 恒真、删库/对象、TRUNCATE、ALTER TABLE、账号权限、实例管理(含 SET @@GLOBAL/PERSIST)、服务器文件访问(含 COPY 文件、LOAD_FILE、pg_read_file、UTL_FILE)与可选无界 SELECT;sqlparser 解析 + 词法兜底,无法解析按确认;确认按页签稳定 id 恢复;不拦截设计器/导入等 UI 生成 SQL,Redis 不纳入 |
 | 执行计划 | 各库方言 EXPLAIN:PG/MySQL 原生、SQLite `EXPLAIN QUERY PLAN`、Oracle `EXPLAIN PLAN FOR`+DBMS_XPLAN、SQLServer `SHOWPLAN_ALL`;PG/Oracle/SQLServer 解析成节点树表 (`8cdacd4`) | ✅ | Redis/Access/ODBC 提示不支持 |
 | 格式化 SQL | 菜单「格式化 SQL」 | ✅ | |
 | 生成 SQL(SELECT/UPDATE) | 对象级「生成 SQL → 新查询」+ 网格选中行生成四种语句 | ✅ | `db51df0` |
@@ -183,7 +183,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 数据导入 | 导入向导(可从网格发起):Excel(xlsx/xls/xlsm/xlsb/ods)、CSV、Text、JSON(数组/对象/NDJSON,嵌套值转 JSON 文本)、XML(重复记录元素/属性)、SQL(INSERT/REPLACE 脚本,支持多表/多行/列名列表,兼容 `''` 与反斜杠转义/`E'...'`);CSV 自动识别分隔符/编码,自动建表按目标引擎映射类型并规范化日期时间 | ✅ | 常用格式与 DBeaver 导入向导对齐(DBUnit 等专用格式未做);Excel/CSV 修复与引擎类型映射 `db381b4`(PostgreSQL 18 实机导入验证) |
 | 备份/恢复(mysqldump 等) | Backups 主页签(备份配置/文件,dump/还原) | ✅ | dbear-backup/dump |
 | 任务调度(定时备份) | — | ➖ | 无调度后端 |
-| 数据比较/同步 | Sync 主页签(传输配置、隐藏相同行) | 🔶 | DBeaver 无对应功能,来源为 Navicat 定位 |
+| 数据比较/同步 | —（已移除） | ➖ | 用户取消（2026-12-22）：Sync 主页签、数据比较/同步窗口、传输配置（transfers.json）与相关快捷键/core 差异辅助函数已全部移除；DBeaver 无对应功能，来源为 Navicat 定位 |
 
 ## 11. Redis 工具
 
@@ -232,7 +232,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-暂无(对齐表内剩余 🔶 仅「数据比较/同步」(来源 Navicat 定位)及导入 DBUnit 等专用格式长尾;本轮已补齐虚拟列参与排序/过滤/导出/汇总、JSON/XML/SQL 导入、设计器完整 DDL 预览与权限矩阵按引擎差异)
+暂无(对齐表内已无 🔶/⏳ 待办;导入 DBUnit 等专用格式为长尾;数据比较/同步已按用户要求取消并移除现有 Sync 功能)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 

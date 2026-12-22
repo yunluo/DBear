@@ -20,8 +20,8 @@ features:
     details: MySQL、MariaDB、PostgreSQL、SQL Server、Oracle、SQLite、Redis、MongoDB 以及 ODBC。
   - title: SQL 编辑器
     details: 语法高亮、补全、美化、解释，支持保存查询与组查询。
-  - title: 备份与同步
-    details: 单文件 .dbbak 备份，以及写入前可预览的表级差异。
+  - title: 备份与还原
+    details: 单文件 .dbbak 备份，可在任意环境还原结构与数据。
   - title: 为扩展而生
     details: 驱动、连接页和表设计器都是声明式规格，新增引擎不改 UI。
 footer: Apache-2.0 · 版权所有 © 2026 yisier
@@ -31,4 +31,4 @@ footer: Apache-2.0 · 版权所有 © 2026 yisier
 
 ---
 
-**继续阅读：** [安装](guide/install.md) · [主界面](guide/workspace.md) · [连接](guide/connections.md) · [表](guide/tables.md) · [表设计器](guide/table-designer.md) · [查询](guide/queries.md) · [导入与导出](guide/import-export.md) · [备份](guide/backup.md) · [同步](guide/sync.md) · [视图](guide/views.md) · [函数](guide/functions.md) · [用户](guide/users.md) · [设置](guide/settings.md) · [快捷键](guide/shortcuts.md)
+**继续阅读：** [安装](guide/install.md) · [主界面](guide/workspace.md) · [连接](guide/connections.md) · [表](guide/tables.md) · [表设计器](guide/table-designer.md) · [查询](guide/queries.md) · [导入与导出](guide/import-export.md) · [备份](guide/backup.md) · [视图](guide/views.md) · [函数](guide/functions.md) · [用户](guide/users.md) · [设置](guide/settings.md) · [快捷键](guide/shortcuts.md)

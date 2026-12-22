@@ -3367,9 +3367,6 @@ impl AppView {
     pub(super) fn on_window_closed(&mut self, id: WindowId, cx: &mut Context<'_, Self>) {
         if self.main_window_id == Some(id) {
             self.backup_window = None;
-            self.sync_window = None;
-            self.sync.options_open = false;
-            self.sync.config_name_input = None;
             self.new_backup_dialog = None;
             self.backup_name_input = None;
             self.restore_dialog = None;
@@ -3431,18 +3428,6 @@ impl AppView {
             self.run_sql_dialog = None;
             self.sql_safety_prompt = None;
             self.backup_safety_dialog_open = false;
-            cx.notify();
-            return;
-        }
-        if self
-            .sync_window
-            .as_ref()
-            .is_some_and(|handle| handle.window_id() == id)
-        {
-            // Closing the transfer window stops its run and any comparison still walking the
-            // tables, and drops the preview editors it created.
-            self.sync_window_closed(cx);
-            self.sync_window = None;
             cx.notify();
             return;
         }

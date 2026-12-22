@@ -29,7 +29,6 @@ The password is stored only when **Remember password** is on, and it goes to the
 - Open a database in the tree, select a table and double-click it. The table opens in its own tab as a paged grid.
 - Press **New Query** to run SQL against the selected connection and database.
 - Open **Backups** and take a `.dbbak` file before a large change.
-- Use **Sync** to compare two databases and preview every difference before writing.
 
 ## Removal
 

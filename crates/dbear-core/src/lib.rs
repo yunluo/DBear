@@ -9,8 +9,8 @@ pub mod portable;
 pub mod properties;
 pub mod registry;
 pub mod routine;
+pub mod row_sql;
 pub mod split;
-pub mod sync;
 pub mod user;
 pub mod view;
 
@@ -39,10 +39,10 @@ pub use model::{
     ObjectKind, ObjectNamespace, OptimizationForeignKeyStats, OptimizationIndexColumn,
     OptimizationIndexStats, OptimizationSnapshot, OptimizationTableStats, OracleCatalog,
     PageRequest, QueryResult, RowInsert, RowUpdate, RuleDef, SECRET_ODBC_CONNECTION_STRING,
-    SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection, SavedQuery, SavedTransfer,
-    SessionInfo, SortColumn, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
-    TransferMode, TriggerDef, UniqueKeyDef, filter_is_effective, like_pattern,
-    profile_secret_fields, reference_order, set_profile_secret_field, strip_odbc_password,
+    SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection, SavedQuery, SessionInfo, SortColumn,
+    TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UniqueKeyDef,
+    filter_is_effective, like_pattern, profile_secret_fields, reference_order,
+    set_profile_secret_field, strip_odbc_password,
 };
 pub use model::{query_row_limit, set_query_row_limit};
 pub use options::{
@@ -56,11 +56,7 @@ pub use properties::{
 };
 pub use registry::{BuiltinDriverSource, DriverRegistry, DriverSource};
 pub use routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
-pub use sync::{
-    CellChange, DataDiff, RowChange, RowChangeKind, SchemaChange, SchemaChangeKind,
-    column_type_text, delete_row_change, diff_columns, diff_rows, diff_schema, insert_row_change,
-    render_change_sql, render_literal, update_row_change, usable_key_columns,
-};
+pub use row_sql::{CellChange, RowChange, RowChangeKind, render_change_sql, render_literal};
 pub use user::{
     AccountKind, DefaultObjectType, DefaultPrivilege, DefaultPrivilegeInfo, ObjectGrant,
     ObjectPrivilegeRow, PrivilegeCatalog, PrivilegeGroup, PrivilegeId, PrivilegeInfo,

@@ -242,9 +242,6 @@ impl AppView {
             } else if self.main_tab == MainTab::Backups {
                 main_zoom = true;
                 self.render_backups(cx).into_any_element()
-            } else if self.main_tab == MainTab::Sync {
-                main_zoom = true;
-                self.render_sync(cx)
             } else if self.main_tab == MainTab::History {
                 main_zoom = true;
                 self.render_history(cx).into_any_element()
@@ -3015,7 +3012,6 @@ impl AppView {
             MainTab::Users => self.refresh_users_feedback(cx),
             MainTab::Queries => self.refresh_query_files_feedback(cx),
             MainTab::Backups => self.refresh_selected_backup(cx),
-            MainTab::Sync => self.refresh_transfer_configs(cx),
             // The history is a log of what already ran; there is nothing to refresh.
             MainTab::History | MainTab::Dashboard => {}
             MainTab::Tables | MainTab::Views | MainTab::Functions => {

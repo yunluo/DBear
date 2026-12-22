@@ -408,13 +408,6 @@ impl DetailList {
         }
     }
 
-    /// The header height the vertical scrollbar starts below. A list without a header passes
-    /// `0.0` so its track spans the whole viewport.
-    pub(crate) fn header_height(mut self, height: f32) -> Self {
-        self.header_height = height;
-        self
-    }
-
     /// Append one row (or the empty-state message) to the list.
     pub(crate) fn child(mut self, child: impl IntoElement) -> Self {
         self.rows = self.rows.child(child);

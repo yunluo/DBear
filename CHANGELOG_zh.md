@@ -110,6 +110,13 @@
 - 布尔列所有值渲染居中勾选框——false 与 SQL NULL 为未勾选框（含 SQL Server `bit` 与 SQLite
   声明 `BOOLEAN`）——单击按暂存值循环 `true → false → NULL → true`。
 
+### 删除
+
+- 数据比较与同步：移除 Sync 主页签、比较/传输窗口、已保存同步配置（`transfers.json`）、
+  `sync_hide_same` 偏好与同步列表快捷键（`transfers.open` / `transfers.delete` /
+  `transfers.select_all`），以及仅服务于对比同步的 core 结构与行差异辅助函数；网格“生成 SQL”
+  预览保留 `RowChange` 渲染器。
+
 ## [0.1.27] - 2026-12-21
 
 ### 新增

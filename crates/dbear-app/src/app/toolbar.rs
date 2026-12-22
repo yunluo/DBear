@@ -964,7 +964,6 @@ impl AppView {
                 | MainTab::Users
                 | MainTab::Queries
                 | MainTab::Backups
-                | MainTab::Sync
                 // The history is a log of this session's own statements, so it applies to every
                 // engine and needs no connection.
                 | MainTab::History
@@ -1251,8 +1250,7 @@ impl AppView {
         // Clicking a main tab clears that list's own search even while 保留对象搜索 is on (the
         // setting keeps searches across database/connection switches, not a re-entry into the tab).
         self.clear_main_tab_search(tab, cx);
-        // The sync page's 选项 popover and the New Connection menu are page-scoped.
-        self.sync.options_open = false;
+        // The New Connection menu is page-scoped.
         self.connect_menu_open = false;
         if tab == MainTab::Users {
             self.refresh_users(cx);
@@ -1268,16 +1266,6 @@ impl AppView {
         if tab == MainTab::Backups {
             self.select_tree_category(Category::Backups, cx);
             self.refresh_backups(cx);
-            self.active_grid = None;
-            self.active_query = None;
-            self.active_design = None;
-            self.saved_query_selected = None;
-            self.query_selection.clear();
-            self.clear_object_list_state(cx);
-            cx.notify();
-            return;
-        }
-        if tab == MainTab::Sync {
             self.active_grid = None;
             self.active_query = None;
             self.active_design = None;

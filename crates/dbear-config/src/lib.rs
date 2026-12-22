@@ -11,9 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dbear_core::{
-    ConnectionProfile, FilterNode, SavedBackup, SavedQuery, SavedTransfer, SortColumn,
-};
+use dbear_core::{ConnectionProfile, FilterNode, SavedBackup, SavedQuery, SortColumn};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
@@ -30,8 +28,6 @@ const QUERIES_FILE: &str = "queries.json";
 const QUERIES_DIR: &str = "queries";
 const BACKUPS_VERSION: u32 = 1;
 const BACKUPS_FILE: &str = "backups.json";
-const TRANSFERS_VERSION: u32 = 1;
-const TRANSFERS_FILE: &str = "transfers.json";
 const BACKUPS_DIR: &str = "backups";
 const DATABASES_VERSION: u32 = 1;
 const DATABASES_FILE: &str = "databases.json";
@@ -855,9 +851,6 @@ struct SettingsFile {
     /// columns" dialog.
     #[serde(default)]
     props_hidden_columns: BTreeMap<String, Vec<String>>,
-    /// Hide the transfer table rows whose comparison found no difference (on by default).
-    #[serde(default = "default_true")]
-    sync_hide_same: bool,
     /// The user's keymap overrides: command id -> keystrokes (gpui keystroke strings). Only
     /// commands the user changed are stored; an empty list unbinds the command.
     #[serde(default)]
@@ -1110,8 +1103,6 @@ pub struct AppSettings {
     /// Hidden columns of the 属性 pane's editable grids, keyed by page (`columns`, `indexes`,
     /// `foreign_keys`, `constraints`, `triggers`, `partitions`).
     pub props_hidden_columns: BTreeMap<String, Vec<String>>,
-    /// Hide the transfer table rows whose comparison found no difference.
-    pub sync_hide_same: bool,
     /// The keymap overrides edited on the Options window's 快捷键 page: command id -> gpui
     /// keystroke strings (`"secondary-r"`). Commands not listed keep their built-in keystrokes;
     /// an empty list unbinds the command.
@@ -1194,7 +1185,6 @@ impl Default for AppSettings {
             boolean_style: BooleanStyleSettings::default(),
             sql_templates: SqlTemplateSettings::default(),
             props_hidden_columns: BTreeMap::new(),
-            sync_hide_same: true,
             shortcuts: BTreeMap::new(),
             preserve_object_search: true,
             restore_session: true,
@@ -1227,13 +1217,6 @@ struct BackupsFile {
     version: u32,
     #[serde(default)]
     backups: Vec<SavedBackup>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TransfersFile {
-    version: u32,
-    #[serde(default)]
-    transfers: Vec<SavedTransfer>,
 }
 
 /// The last database list seen for each connection (keyed by `ConnectionProfile::id`), so the save
@@ -1689,7 +1672,6 @@ impl ConfigStore {
             boolean_style: file.boolean_style,
             sql_templates: file.sql_templates,
             props_hidden_columns: file.props_hidden_columns,
-            sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
                 file.shortcuts,
                 file.run_shortcut,
@@ -1766,7 +1748,6 @@ impl ConfigStore {
             boolean_style: settings.boolean_style.clone(),
             sql_templates: settings.sql_templates.clone(),
             props_hidden_columns: settings.props_hidden_columns.clone(),
-            sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
             restore_session: settings.restore_session,
@@ -1821,28 +1802,6 @@ impl ConfigStore {
         };
         let contents = serde_json::to_string_pretty(&file)?;
         fs::write(self.root.join(BACKUPS_FILE), contents)?;
-        Ok(())
-    }
-
-    /// The saved 传输 configurations (`transfers.json`), independent of any open connection.
-    pub fn load_transfers(&self) -> ConfigResult<Vec<SavedTransfer>> {
-        let path = self.root.join(TRANSFERS_FILE);
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let contents = fs::read_to_string(path)?;
-        let file: TransfersFile = serde_json::from_str(&contents)?;
-        Ok(file.transfers)
-    }
-
-    pub fn save_transfers(&self, transfers: &[SavedTransfer]) -> ConfigResult<()> {
-        fs::create_dir_all(&self.root)?;
-        let file = TransfersFile {
-            version: TRANSFERS_VERSION,
-            transfers: transfers.to_vec(),
-        };
-        let contents = serde_json::to_string_pretty(&file)?;
-        fs::write(self.root.join(TRANSFERS_FILE), contents)?;
         Ok(())
     }
 
@@ -2223,17 +2182,6 @@ mod tests {
         );
         let file: SettingsFile = serde_json::from_str(&chosen).expect("parse v14");
         assert!(!(file.preserve_object_search || file.version < PRESERVE_OBJECT_SEARCH_SINCE));
-    }
-
-    #[test]
-    fn sync_hide_same_defaults_on_and_keeps_a_saved_choice() {
-        let older: SettingsFile = serde_json::from_str(r#"{ "version": 14 }"#).expect("parse v14");
-        assert!(older.sync_hide_same, "隐藏一致 defaults to on");
-
-        let chosen: SettingsFile =
-            serde_json::from_str(r#"{ "version": 15, "sync_hide_same": false }"#)
-                .expect("parse v15");
-        assert!(!chosen.sync_hide_same);
     }
 
     #[test]

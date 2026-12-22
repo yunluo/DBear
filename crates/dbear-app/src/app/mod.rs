@@ -21,9 +21,9 @@ use dbear_core::{
     MetadataHit, MetadataHitKind, MetadataSearch, ObjectGrant, ObjectPrivilegeRow, OracleCatalog,
     PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult,
     RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup,
-    SavedQuery, SavedTransfer, ServerSecurableGrant, SessionInfo, TableStatus, TlsMode, TunnelAuth,
-    TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec,
-    UserMapping, ViewEdit,
+    SavedQuery, ServerSecurableGrant, SessionInfo, TableStatus, TlsMode, TunnelAuth, TunnelKind,
+    TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec, UserMapping,
+    ViewEdit,
 };
 use dbear_export::ExportFormat;
 use gpui::{
@@ -129,13 +129,6 @@ gpui::actions!(
 
 // Users-list actions. Ctrl+F focuses its search box, like the other list pages.
 gpui::actions!(userlist, [UserFocusSearch]);
-
-// Transfer-configuration list actions: Enter opens the selected configuration, Delete deletes it
-// and Ctrl+A selects every visible row, matching the other main-tab lists.
-gpui::actions!(
-    transferlist,
-    [OpenTransferConfig, DeleteTransferConfig, SelectAllTransfers]
-);
 
 // Query-editor actions. The editor's own undo/redo bindings handle Ctrl+Z; `RunQuery` and
 // `RunSelectedQuery` are the 运行 / 运行已选 pair (their keystrokes come from the settings, Navicat's
@@ -570,9 +563,6 @@ const QUERY_LIST_CONTEXT: &str = "QueryList";
 /// Key context applied to the Users main tab's list, so Ctrl+F reaches its search box.
 const USER_LIST_CONTEXT: &str = "UserList";
 
-/// Key context applied to the Transfer main tab's saved-configuration list.
-const TRANSFER_LIST_CONTEXT: &str = "TransferList";
-
 /// Key context applied to the SQL query editor, so Ctrl+Z / Ctrl+Y / Ctrl+S reach it.
 const QUERY_EDITOR_CONTEXT: &str = "QueryEditor";
 
@@ -588,8 +578,6 @@ pub(super) const VIEW_PAGE_USERS: &str = "users";
 
 /// The stable settings key for the Backup tab's remembered list layout.
 pub(super) const VIEW_PAGE_BACKUPS: &str = "backups";
-/// The 传输 page's own list layout key.
-pub(super) const VIEW_PAGE_TRANSFERS: &str = "transfers";
 
 /// The stable settings key for the Tables object list's remembered layout.
 pub(super) const VIEW_PAGE_TABLES: &str = "tables";
@@ -1596,7 +1584,6 @@ enum RowPane {
 pub(super) enum MarqueeTarget {
     Users,
     Backups,
-    Transfers,
     Queries,
     Objects,
 }
@@ -1900,18 +1887,10 @@ enum ContextTarget {
     QueryFile {
         index: usize,
     },
-    /// A saved transfer configuration in the Transfer main tab's list.
-    TransferConfig {
-        index: usize,
-    },
-    /// The blank area of the Transfer main tab's list.
-    TransferList,
     /// The blank area of the Backup main tab's list.
     BackupList,
     /// The blank area of the Queries main tab's list.
     QueryList,
-    /// The Sync main tab's comparison list (right-click → 刷新).
-    SyncList,
     /// The Users main tab's list (right-click → 刷新).
     UserList,
     /// A data/result grid (right-click → 筛选 / 删除记录 / 复制 / 复制为 INSERT / 粘贴 / 刷新).
@@ -2749,8 +2728,6 @@ enum DeleteConfirm {
     BackupFile { index: usize },
     /// Delete a saved backup configuration.
     BackupConfig { index: usize },
-    /// Delete one or more saved 传输 configurations.
-    TransferConfigs { indices: Vec<usize> },
     /// Delete several backup files and/or saved configurations at once (the list's
     /// multi-selection).
     BackupEntries {
@@ -2969,7 +2946,6 @@ enum MainTab {
     Users,
     Queries,
     Backups,
-    Sync,
     /// The executed-statement history (DBeaver's Query Manager log).
     History,
     /// A dashboard entry's detail page (read-only this round; chart rendering comes later).
@@ -2979,11 +2955,10 @@ enum MainTab {
 // The DBeaver-style toolbar's page buttons. 表/视图/函数 are not here — the navigator tree
 // carries those categories (DBeaver has no object-list ribbon either); the rest are management
 // pages with no tree entry of their own.
-const MAIN_TABS: [(MainTab, &str, &str); 5] = [
+const MAIN_TABS: [(MainTab, &str, &str); 4] = [
     (MainTab::Users, "icons/user.svg", "main.users"),
     (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),
-    (MainTab::Sync, "icons/sync.svg", "main.sync"),
     (MainTab::History, "icons/activity.svg", "main.history"),
 ];
 
@@ -3227,12 +3202,8 @@ pub struct AppView {
     query_grid: ColumnGrid,
     /// Saved backup configurations loaded from `backups.json`.
     backup_configs: Vec<SavedBackup>,
-    /// Saved 传输 configurations loaded from `transfers.json`.
-    transfer_configs: Vec<SavedTransfer>,
     /// Backup files found under the config dir's `backups/` tree.
     backup_files: Vec<BackupFileInfo>,
-    /// The 数据传输/同步 page's state.
-    sync: sync::SyncState,
     /// The backup-list entry highlighted in the Backup main tab.
     backup_selected: Option<BackupSelection>,
     /// The open "new backup" dialog, if any.
@@ -3982,14 +3953,6 @@ pub struct AppView {
     backups_selection: ListSelection,
     /// The Backup list's row rectangles in window space, for the marquee.
     backups_row_rects: std::collections::HashMap<String, Bounds<Pixels>>,
-    /// The 传输 configurations list's multi-selection (Explorer-style).
-    transfers_selection: ListSelection,
-    /// The 传输 configurations list's row rectangles in window space, for the marquee.
-    transfers_row_rects: std::collections::HashMap<String, Bounds<Pixels>>,
-    /// The OS window hosting the 传输 workbench, if open.
-    sync_window: Option<WindowHandle<gpui_kit::component::Root>>,
-    /// Focus target for the 传输 window, so ESC closes it before any control is focused.
-    sync_window_focus: FocusHandle,
     /// The table/view object list's multi-selection (Explorer-style).
     objects_selection: ListSelection,
     /// The object list's row rectangles in window space, for the marquee.
@@ -4160,7 +4123,6 @@ mod sql_completion;
 pub(crate) mod sql_lex;
 mod sql_safety;
 mod sql_templates;
-mod sync;
 mod tabs;
 mod toolbar;
 mod transfer;
@@ -4374,7 +4336,6 @@ impl AppView {
         let query_files = query::scan_query_files(&config);
         let resources = resources::ResourcesState::load(&config);
         let backup_configs = config.load_backups().unwrap_or_default();
-        let transfer_configs = config.load_transfers().unwrap_or_default();
         let database_cache = config.load_database_cache().unwrap_or_default();
         // Fixed editing mechanics, not user commands (those are the keymap's, below). Claim Tab
         // inside the cell editor so it advances to the next cell rather than moving window focus
@@ -4622,13 +4583,7 @@ impl AppView {
             query_sort: QuerySort::default(),
             query_grid: ColumnGrid::default(),
             backup_configs,
-            transfer_configs,
             backup_files: Vec::new(),
-            sync: {
-                let mut sync = sync::SyncState::new(cx);
-                sync.hide_same = settings.sync_hide_same;
-                sync
-            },
             backup_selected: None,
             new_backup_dialog: None,
             restore_dialog: None,
@@ -5180,10 +5135,6 @@ impl AppView {
             users_grid: ColumnGrid::default(),
             backups_selection: ListSelection::default(),
             backups_row_rects: std::collections::HashMap::new(),
-            transfers_selection: ListSelection::default(),
-            transfers_row_rects: std::collections::HashMap::new(),
-            sync_window: None,
-            sync_window_focus: cx.focus_handle(),
             objects_selection: ListSelection::default(),
             objects_row_rects: std::collections::HashMap::new(),
             marquee: None,
@@ -5419,10 +5370,9 @@ impl AppView {
     /// placeholders resolve through `t!` on every render (or when their transient dialog/window is
     /// created), but the shared search boxes live in `AppView` (or a long-lived child state) and
     /// are built once with the locale of that moment, so their text has to be pushed explicitly or
-    /// it stays in the previous language. The Options window's shortcut search and the Sync
-    /// window's table search are in that set even though their windows are re-opened later: the
-    /// entities survive the window (the Options one is even built before the language is applied),
-    /// so a language change has to retranslate them too.
+    /// it stays in the previous language. The Options window's shortcut search is in that set even
+    /// though its window is re-opened later: the entity survives the window (the Options one is
+    /// even built before the language is applied), so a language change has to retranslate it too.
     fn sync_search_placeholders(&mut self, cx: &mut Context<'_, Self>) {
         let key_list = self
             .object_pane
@@ -5450,17 +5400,6 @@ impl AppView {
         self.routine_find_input.update(cx, |input, cx| {
             input.set_placeholder(t!("routine.find").to_string(), cx);
         });
-        self.sync.search_input.update(cx, |input, cx| {
-            input.set_placeholder(t!("sync.search").to_string(), cx);
-        });
-        self.sync.transfer_search_input.update(cx, |input, cx| {
-            input.set_placeholder(t!("sync.config.search").to_string(), cx);
-        });
-        if let Some(input) = self.sync.config_name_input.clone() {
-            input.update(cx, |input, cx| {
-                input.set_placeholder(t!("sync.config.name_placeholder").to_string(), cx);
-            });
-        }
         if let Some(input) = self.options_shortcut_search.clone() {
             input.update(cx, |input, cx| {
                 input.set_placeholder(t!("keymap.search").to_string(), cx);
@@ -5862,7 +5801,6 @@ impl AppView {
             boolean_style: (*self.boolean_style).clone(),
             sql_templates: self.sql_templates.clone(),
             props_hidden_columns: self.props_hidden_columns.clone(),
-            sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),
             preserve_object_search: self.preserve_object_search,
             restore_session: self.restore_session,
@@ -6652,15 +6590,6 @@ impl AppView {
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.backup_search_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
-        self.sync
-            .search_input
-            .update(cx, |input, cx| input.set_theme(theme, cx));
-        self.sync
-            .transfer_search_input
-            .update(cx, |input, cx| input.set_theme(theme, cx));
-        if let Some(input) = self.sync.config_name_input.clone() {
-            input.update(cx, |input, cx| input.set_theme(theme, cx));
-        }
         self.routine_find_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
         if let Some(input) = self.db_name_input.as_ref() {
@@ -6769,10 +6698,6 @@ impl AppView {
             self.main_size_combo.as_ref(),
             self.grid_font_combo.as_ref(),
             self.grid_size_combo.as_ref(),
-            self.sync.source_combo.as_ref(),
-            self.sync.source_database_combo.as_ref(),
-            self.sync.target_combo.as_ref(),
-            self.sync.target_database_combo.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -6903,16 +6828,6 @@ impl AppView {
                 .flex_1()
                 .min_w(px(0.0))
                 .child(self.render_users_status())
-                .into_any_element()
-        } else if self.main_tab == MainTab::Sync {
-            let count = self.visible_transfer_indices().len();
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .px_2()
-                .text_size(px(12.0))
-                .text_color(rgb(theme.text))
-                .child(t!("sync.status_bar_configs", count = count).to_string())
                 .into_any_element()
         } else if self.active_grid.is_none()
             && self.active_query.is_none()
@@ -7203,8 +7118,6 @@ impl Render for AppView {
         self.sync_language_combo(cx);
         self.sync_theme_combo(cx);
         self.sync_editor_combos(cx);
-        self.ensure_sync_combos(cx);
-        self.sync_sync_combos(cx);
         self.sync_info(cx);
         self.sync_users(cx);
         // Remember the main window so closing it can take the Backup/Restore window with it.

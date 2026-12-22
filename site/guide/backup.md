@@ -29,7 +29,7 @@ The **Info Log** tab shows object and record counts, live messages, elapsed time
 
 Backup and restore cover MySQL/MariaDB, PostgreSQL, SQL Server, Oracle and SQLite. Redis and MongoDB do not offer `.dbbak` backup in this version.
 
-Take a backup before [Sync](./sync.html), a large import or a destructive table change. Because the file contains both structure and data, it can seed a fresh database or move a schema between environments.
+Take a backup before a large import or a destructive table change. Because the file contains both structure and data, it can seed a fresh database or move a schema between environments.
 
 ::: warning Restoring into a live database
 Restore recreates objects and writes rows. Read the object selection before starting, and use a new database when you only want to inspect the contents. The backup file itself is plain compressed data, so treat it as sensitive as the source database.
