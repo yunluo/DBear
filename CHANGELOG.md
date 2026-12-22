@@ -10,6 +10,12 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [Unreleased]
+
+### Fixed
+
+- Oracle: an unsorted table page no longer adds `ORDER BY <primary key>`. Matching DBeaver's default `OrderingPolicy.DEFAULT`, the first page stays in Oracle's natural order instead of sorting the whole table before `FETCH NEXT` returns it, which could trip the connection call timeout on a large table.
+
 ## [0.1.28] - 2026-12-22
 
 ### Added

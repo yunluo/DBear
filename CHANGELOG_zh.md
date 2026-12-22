@@ -6,6 +6,12 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 修复
+
+- Oracle：未排序的表分页不再默认追加 `ORDER BY <主键>`。对齐 DBeaver 默认的 `OrderingPolicy.DEFAULT`，首屏保持 Oracle 自然顺序，避免大表在 `FETCH NEXT` 返回首屏之前先做整表排序、触发连接的调用超时。
+
 ## [0.1.28] - 2026-12-22
 
 ### 新增

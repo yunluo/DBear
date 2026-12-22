@@ -702,11 +702,7 @@ impl Connection for OracleConnection {
 
         let (rows, row_keys) = self
             .with_conn(move |connection| {
-                let primary: Vec<String> = columns_for_order
-                    .iter()
-                    .filter(|column| column.primary_key)
-                    .map(|column| quote_identifier(&column.name))
-                    .collect();
+                let has_primary_key = columns_for_order.iter().any(|column| column.primary_key);
                 // A table without a declared primary key is keyed by ROWID (when it has one), so
                 // UPDATE/DELETE match one row without comparing every column (LONG/CLOB columns
                 // cannot appear in a WHERE, and duplicate rows would all be updated). A table with
@@ -716,17 +712,13 @@ impl Connection for OracleConnection {
                     .iter()
                     .any(|column| column.name.eq_ignore_ascii_case("ROWID"));
                 let use_rowid =
-                    primary.is_empty() && !has_rowid_column && has_rowid(connection, &qualified);
-                // With no sort of the user's, page by the primary key (an index range scan)
-                // when the table has one. Tables without a key and views keep Oracle's natural
-                // order: `ORDER BY ROWID`/`ORDER BY 1` would sort the whole table (or view
-                // result) before `FETCH NEXT` takes the first page, which times out on a large
-                // table. Oracle accepts `OFFSET … FETCH NEXT` without an `ORDER BY`.
-                let order = if !explicit_order.is_empty() {
-                    explicit_order.clone()
-                } else {
-                    default_page_order(&primary)
-                };
+                    !has_primary_key && !has_rowid_column && has_rowid(connection, &qualified);
+                // With no sort of the user's, keep Oracle's natural order — matching DBeaver's
+                // default `OrderingPolicy.DEFAULT` (no ORDER BY until the user sorts). Adding
+                // `ORDER BY <primary key>` makes Oracle sort the whole table before `FETCH NEXT`
+                // whenever it does not pick an index scan (disabled/unusable keys, partitioned
+                // tables, stale statistics), which blows the call timeout on a large table.
+                // Oracle accepts `OFFSET … FETCH NEXT` without an `ORDER BY`.
                 // An explicit select list (not `*`) keeps the returned columns and order in step
                 // with the catalog list above, even when the table has invisible columns.
                 let select_list = columns_for_order
@@ -740,7 +732,7 @@ impl Connection for OracleConnection {
                     select_list
                 };
                 let sql = format!(
-                    "SELECT {select_columns} FROM {qualified}{filter_sql}{order} \
+                    "SELECT {select_columns} FROM {qualified}{filter_sql}{explicit_order} \
                      OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
                 );
                 let refs = value_refs(&page_binds);
@@ -1478,37 +1470,6 @@ pub(crate) fn primary_key_columns(
         }
     }
     Ok(columns)
-}
-
-/// The default `ORDER BY` for an unsorted page: the table's primary key when it has one, otherwise
-/// nothing, so an unkeyed table or a view keeps its natural order instead of sorting the whole
-/// result before `FETCH NEXT` takes the first page.
-fn default_page_order(primary: &[String]) -> String {
-    if primary.is_empty() {
-        String::new()
-    } else {
-        format!(" ORDER BY {}", primary.join(", "))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::default_page_order;
-
-    #[test]
-    fn unkeyed_tables_page_without_an_order_by() {
-        // A table with a key pages by the index order; an unkeyed table and a view keep the
-        // natural order instead of sorting the whole result before FETCH NEXT.
-        assert_eq!(default_page_order(&[]), "");
-        assert_eq!(
-            default_page_order(&["\"ID\"".to_string()]),
-            " ORDER BY \"ID\""
-        );
-        assert_eq!(
-            default_page_order(&["\"TENANT\"".to_string(), "\"ID\"".to_string()]),
-            " ORDER BY \"TENANT\", \"ID\""
-        );
-    }
 }
 
 /// Whether `SELECT ROWID` works for the object (false for views and rowid-less objects).
