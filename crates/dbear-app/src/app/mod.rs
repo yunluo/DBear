@@ -2204,6 +2204,13 @@ struct TabBar {
     /// The active tab on the last frame, so switching tabs (or opening one at the far end) scrolls
     /// the strip to reveal it.
     last_active_tab: Option<TabTarget>,
+    /// Whether the overflow tab list (DBeaver's CTabFolder chevron dropdown) is open.
+    tab_list_open: bool,
+    /// The kit menu built from the open tabs when the dropdown opens.
+    tab_list_menu: Option<Entity<PopupMenu>>,
+    tab_list_sub: Option<Subscription>,
+    /// The chevron button's window-space bounds, so the dropdown opens under its right edge.
+    tab_list_anchor: Rc<RefCell<Option<Bounds<Pixels>>>>,
 }
 
 /// The left connection tree (connections -> databases -> categories -> tables). Owns the tree

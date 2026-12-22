@@ -3,6 +3,7 @@ use super::ui::spinner::Spinner;
 use super::*;
 use gpui::HitboxBehavior;
 use gpui::StyleRefinement;
+use gpui::{Anchor, Focusable as _, anchored};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -132,6 +133,19 @@ struct TabVisual {
     /// single-path icons take the theme tint through [`tree_icon`].
     full_color: bool,
     color: Option<ConnectionColor>,
+}
+
+/// One row of the tab strip's overflow dropdown (DBeaver's chevron list, backed by
+/// `BasicPartList`): the tab's stable target, its caption and leading mark, and whether it is
+/// the active tab.
+#[derive(Clone)]
+struct TabListEntry {
+    target: TabTarget,
+    title: String,
+    icon: &'static str,
+    icon_color: u32,
+    full_color: bool,
+    active: bool,
 }
 
 /// A tab's leading mark: the tinted single-path glyph or the full-colour DBeaver one.
@@ -3053,6 +3067,10 @@ impl TabBar {
             scroll: ScrollHandle::new(),
             overflow: Rc::new(Cell::new(false)),
             last_active_tab: None,
+            tab_list_open: false,
+            tab_list_menu: None,
+            tab_list_sub: None,
+            tab_list_anchor: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -3098,6 +3116,118 @@ impl TabBar {
             return;
         };
         self.scroll_tabs(delta, cx);
+    }
+
+    /// The rows of the overflow tab list: every open tab in strip order with the same mark and
+    /// caption as its tab. Tabs hidden from the strip render italic (DBeaver's `DBeaverPartList`
+    /// italicizes non-showing parts), and the active tab is bold.
+    fn tab_list_items(&self, entries: &[TabListEntry], visible: &[bool]) -> Vec<PopupMenuItem> {
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let title = entry.title.clone();
+                let icon = entry.icon;
+                let icon_color = entry.icon_color;
+                let full_color = entry.full_color;
+                let active = entry.active;
+                let hidden = !visible.get(index).copied().unwrap_or(true);
+                let app = self.app.clone();
+                let target = entry.target;
+                PopupMenuItem::element(move |_, _| {
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_1()
+                        .child(tab_icon(icon, icon_color, full_color))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .when(active, |style| style.font_weight(FontWeight::SEMIBOLD))
+                                .when(hidden, |style| style.italic())
+                                .child(title.clone()),
+                        )
+                })
+                .on_click(move |_event, _window, cx| {
+                    if let Some(app) = app.upgrade() {
+                        let _ = app.update(cx, |app, cx| app.activate_tab(target, cx));
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// DBeaver's CTabFolder chevron button, at the far right of the strip: `»` with the number of
+    /// tabs the strip currently hides. Clicking toggles the overflow tab list under it.
+    fn tab_list_button(
+        &self,
+        theme: Theme,
+        hidden_count: usize,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let anchor = self.tab_list_anchor.clone();
+        div()
+            .flex()
+            .flex_none()
+            .h_full()
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                *anchor.borrow_mut() = bounds.first().copied();
+            })
+            .child(
+                div()
+                    .id("tab-list-button")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(30.0))
+                    .h_full()
+                    .flex_none()
+                    .bg(rgb(theme.toolbar_bg))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .tooltip(ui::text_tooltip(t!("tab.list_tip").to_string()))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.tab_list_open = !this.tab_list_open;
+                        if !this.tab_list_open {
+                            this.tab_list_menu = None;
+                            this.tab_list_sub = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .child(
+                                svg()
+                                    .path("icons/tab-list.svg")
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(-5.0))
+                                    .bottom(px(-4.0))
+                                    .text_size(px(9.0))
+                                    .line_height(px(9.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.text))
+                                    .child(hidden_count.to_string()),
+                            ),
+                    ),
+            )
     }
 
     fn scroll_button(
@@ -3623,7 +3753,7 @@ impl TabBar {
 }
 
 impl Render for TabBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let (
             theme,
             active_grid,
@@ -3847,6 +3977,7 @@ impl Render for TabBar {
             .map(|app| app.read(cx).ordered_tabs(cx))
             .unwrap_or_default();
         let mut tabs: Vec<(TabTarget, AnyElement)> = Vec::new();
+        let mut tab_entries: Vec<TabListEntry> = Vec::new();
         for (index, id, title, tooltip, is_view, is_key, color) in grid_tabs {
             let target = TabTarget::Grid(index);
             let display_index = order.iter().position(|tab| *tab == target).unwrap_or(0);
@@ -3854,6 +3985,22 @@ impl Render for TabBar {
                 .tab_bounds(display_index)
                 .map(|bounds| f32::from(bounds.size.width))
                 .unwrap_or(TAB_MAX_WIDTH);
+            let active = active_grid == Some(index);
+            let (icon, icon_color, full_color) = if is_key {
+                ("icons/primary_key.svg", theme.brand, false)
+            } else if is_view {
+                ("icons/dbeaver/view.svg", 0, true)
+            } else {
+                ("icons/dbeaver/table.svg", 0, true)
+            };
+            tab_entries.push(TabListEntry {
+                target,
+                title: title.clone(),
+                icon,
+                icon_color,
+                full_color,
+                active,
+            });
             tabs.push((
                 target,
                 self.table_tab(
@@ -3868,7 +4015,7 @@ impl Render for TabBar {
                     is_view,
                     is_key,
                     color,
-                    active_grid == Some(index),
+                    active,
                     cx,
                 )
                 .into_any_element(),
@@ -3881,6 +4028,20 @@ impl Render for TabBar {
                 .tab_bounds(display_index)
                 .map(|bounds| f32::from(bounds.size.width))
                 .unwrap_or(TAB_MAX_WIDTH);
+            let active = active_design == Some(index);
+            let icon_color = if is_view {
+                theme.icon_view
+            } else {
+                theme.icon_table
+            };
+            tab_entries.push(TabListEntry {
+                target,
+                title: title.clone(),
+                icon: "icons/design_table.svg",
+                icon_color,
+                full_color: false,
+                active,
+            });
             tabs.push((
                 target,
                 self.design_tab(
@@ -3894,7 +4055,7 @@ impl Render for TabBar {
                     tooltip,
                     is_view,
                     color,
-                    active_design == Some(index),
+                    active,
                     cx,
                 )
                 .into_any_element(),
@@ -3907,6 +4068,15 @@ impl Render for TabBar {
                 .tab_bounds(display_index)
                 .map(|bounds| f32::from(bounds.size.width))
                 .unwrap_or(TAB_MAX_WIDTH);
+            let active = active_query == Some(index);
+            tab_entries.push(TabListEntry {
+                target,
+                title: title.clone(),
+                icon,
+                icon_color,
+                full_color: false,
+                active,
+            });
             tabs.push((
                 target,
                 self.query_tab(
@@ -3920,19 +4090,59 @@ impl Render for TabBar {
                     tooltip,
                     icon,
                     icon_color,
-                    active_query == Some(index),
+                    active,
                     color,
                     cx,
                 )
                 .into_any_element(),
             ));
         }
-        tabs.sort_by_key(|(target, _)| {
+        let order_key = |target: &TabTarget| {
             order
                 .iter()
                 .position(|ordered| ordered == target)
                 .unwrap_or(usize::MAX)
-        });
+        };
+        tabs.sort_by_key(|(target, _)| order_key(target));
+        tab_entries.sort_by_key(|entry| order_key(&entry.target));
+
+        // The overflow chevron's count mirrors DBeaver's CTabFolder chevron: how many tabs the
+        // strip currently hides (`CTabItem !showing`). The list itself opens the kit part list.
+        let viewport = self.scroll.bounds();
+        let visible: Vec<bool> = (0..tab_entries.len())
+            .map(|index| match self.tab_bounds(index) {
+                Some(bounds) => {
+                    bounds.left() >= viewport.left() - px(0.5)
+                        && bounds.right() <= viewport.right() + px(0.5)
+                }
+                None => true,
+            })
+            .collect();
+        let hidden_count = visible.iter().filter(|visible| !**visible).count();
+        if hidden_count == 0 && self.tab_list_open {
+            self.tab_list_open = false;
+            self.tab_list_menu = None;
+            self.tab_list_sub = None;
+        }
+        if self.tab_list_open && self.tab_list_menu.is_none() && !tab_entries.is_empty() {
+            let items = self.tab_list_items(&tab_entries, &visible);
+            let view = PopupMenu::build(window, cx, move |menu, _, _| {
+                let mut menu = menu.min_w(px(220.0)).max_w(px(380.0)).max_h(px(420.0));
+                for item in items {
+                    menu = menu.item(item);
+                }
+                menu
+            });
+            view.focus_handle(cx).focus(window, cx);
+            let subscription = cx.subscribe(&view, |this, _, _: &DismissEvent, cx| {
+                this.tab_list_open = false;
+                this.tab_list_menu = None;
+                this.tab_list_sub = None;
+                cx.notify();
+            });
+            self.tab_list_menu = Some(view);
+            self.tab_list_sub = Some(subscription);
+        }
         // The tabs are the strip's own children: that makes `scroll_to_item` reveal the active
         // tab, and the strip's tracked scroll handle records their rectangles.
         //
@@ -4046,6 +4256,26 @@ impl Render for TabBar {
         if needs_scroll {
             bar = bar.child(self.scroll_button("tab-scroll-right", false, cx));
         }
+        if hidden_count > 0 {
+            bar = bar.child(self.tab_list_button(theme, hidden_count, cx));
+        }
+        if self.tab_list_open
+            && let Some(view) = self.tab_list_menu.as_ref()
+            && let Some(anchor) = *self.tab_list_anchor.borrow()
+        {
+            bar = bar.child(
+                deferred(
+                    anchored()
+                        .attach(anchor, Anchor::BottomRight)
+                        .anchor(Anchor::TopRight)
+                        .offset(Point::new(px(0.0), px(2.0)))
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(view.clone()),
+                )
+                .with_priority(gpui_kit::base::POPUP_PRIORITY)
+                .beyond_window(),
+            );
+        }
         bar.into_any_element()
     }
 }
@@ -4053,6 +4283,15 @@ impl Render for TabBar {
 impl AppView {
     pub(super) fn notify_tab_bar(&self, cx: &mut Context<'_, Self>) {
         self.tab_bar.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Bring the tab named by `target` to the front (a row click in the overflow tab list).
+    pub(super) fn activate_tab(&mut self, target: TabTarget, cx: &mut Context<'_, Self>) {
+        match target {
+            TabTarget::Grid(index) => self.activate_grid(Some(index), cx),
+            TabTarget::Query(index) => self.activate_query(index, cx),
+            TabTarget::Design(index) => self.activate_design(Some(index), cx),
+        }
     }
 
     /// A tab was dropped onto the tab at display position `target_index` (or the strip's empty
