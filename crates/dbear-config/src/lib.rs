@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 30;
+const SETTINGS_VERSION: u32 = 31;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -670,6 +670,10 @@ struct SettingsFile {
     /// Whether sortable column headers always show their sort indicator.
     #[serde(default)]
     grid_show_attribute_ordering: bool,
+    /// Whether complex columns (arrays, composites) are visualized with expand/collapse icons and
+    /// nested child rows (DBeaver `RESULT_TRANSFORM_COMPLEX_TYPES`, on by default).
+    #[serde(default = "default_true")]
+    grid_visualize_complex_columns: bool,
     /// Whether odd row batches get the alternate row background (DBeaver `RESULT_SET_SHOW_ODD_ROWS`, on by default).
     #[serde(default = "default_true")]
     grid_show_odd_rows: bool,
@@ -937,6 +941,9 @@ pub struct AppSettings {
     pub grid_show_column_position: bool,
     /// Whether sortable column headers always show their sort indicator.
     pub grid_show_attribute_ordering: bool,
+    /// Whether complex columns (arrays, composites) are visualized with expand/collapse icons and
+    /// nested child rows (DBeaver `RESULT_TRANSFORM_COMPLEX_TYPES`).
+    pub grid_visualize_complex_columns: bool,
     /// Whether odd row batches get the alternate row background.
     pub grid_show_odd_rows: bool,
     /// How many rows share one odd/even batch in the row alternation.
@@ -1035,6 +1042,7 @@ impl Default for AppSettings {
             grid_colorize_types: false,
             grid_show_column_position: false,
             grid_show_attribute_ordering: false,
+            grid_visualize_complex_columns: true,
             grid_show_odd_rows: true,
             grid_row_batch_size: 1,
             grid_highlight_selected_rows: true,
@@ -1527,6 +1535,7 @@ impl ConfigStore {
             grid_colorize_types: file.grid_colorize_types,
             grid_show_column_position: file.grid_show_column_position,
             grid_show_attribute_ordering: file.grid_show_attribute_ordering,
+            grid_visualize_complex_columns: file.grid_visualize_complex_columns,
             grid_show_odd_rows: file.grid_show_odd_rows,
             grid_row_batch_size: file.grid_row_batch_size,
             grid_highlight_selected_rows: file.grid_highlight_selected_rows,
@@ -1601,6 +1610,7 @@ impl ConfigStore {
             grid_colorize_types: settings.grid_colorize_types,
             grid_show_column_position: settings.grid_show_column_position,
             grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
+            grid_visualize_complex_columns: settings.grid_visualize_complex_columns,
             grid_show_odd_rows: settings.grid_show_odd_rows,
             grid_row_batch_size: settings.grid_row_batch_size,
             grid_highlight_selected_rows: settings.grid_highlight_selected_rows,
@@ -2138,6 +2148,20 @@ mod tests {
         let parsed: SettingsFile = serde_json::from_str(&written).expect("parse settings");
         assert_eq!(parsed.grid_copy_settings, saved);
         assert_eq!(parsed.grid_paste_settings, paste);
+    }
+
+    #[test]
+    fn visualize_complex_columns_defaults_on_and_keeps_a_saved_choice() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 30 }"#).expect("parse v30");
+        assert!(
+            older.grid_visualize_complex_columns,
+            "Visualize complex columns defaults on (DBeaver RESULT_TRANSFORM_COMPLEX_TYPES)"
+        );
+
+        let chosen: SettingsFile =
+            serde_json::from_str(r#"{ "version": 31, "grid_visualize_complex_columns": false }"#)
+                .expect("parse v31");
+        assert!(!chosen.grid_visualize_complex_columns);
     }
 
     #[test]

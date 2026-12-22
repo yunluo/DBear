@@ -485,6 +485,7 @@ impl AppView {
         self.options_grid_colorize_types = self.grid_colorize_types;
         self.options_grid_show_column_position = self.grid_show_column_position;
         self.options_grid_show_attribute_ordering = self.grid_show_attribute_ordering;
+        self.options_grid_visualize_complex_columns = self.grid_visualize_complex_columns;
         self.options_grid_show_odd_rows = self.grid_show_odd_rows;
         self.set_options_grid_row_batch_size(self.grid_row_batch_size.to_string(), cx);
         self.options_grid_highlight_selected_rows = self.grid_highlight_selected_rows;
@@ -1312,6 +1313,7 @@ impl AppView {
         self.grid_colorize_types = self.options_grid_colorize_types;
         self.grid_show_column_position = self.options_grid_show_column_position;
         self.grid_show_attribute_ordering = self.options_grid_show_attribute_ordering;
+        self.grid_visualize_complex_columns = self.options_grid_visualize_complex_columns;
         self.grid_show_odd_rows = self.options_grid_show_odd_rows;
         if let Ok(size) = self.options_grid_row_batch_size.trim().parse::<u32>() {
             self.grid_row_batch_size = size.max(1);
@@ -2887,6 +2889,28 @@ impl AppView {
                         cx.notify();
                     })),
                 )
+                .child(
+                    toggle_row(
+                        theme,
+                        "options-grid-visualize-complex-columns",
+                        t!("options.grid.visualize_complex_columns").to_string(),
+                        Some(t!("options.grid.visualize_complex_columns_hint").to_string()),
+                        self.options_grid_visualize_complex_columns,
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(
+                            t!("options.grid.visualize_complex_columns").to_string(),
+                            cx,
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_visualize_complex_columns =
+                            !this.options_grid_visualize_complex_columns;
+                        cx.notify();
+                    })),
+                )
                 .child(self.grid_toggle_row(
                     theme,
                     "options-grid-show-odd-rows",
@@ -3572,6 +3596,7 @@ impl AppView {
             || self.options_grid_colorize_types != self.grid_colorize_types
             || self.options_grid_show_column_position != self.grid_show_column_position
             || self.options_grid_show_attribute_ordering != self.grid_show_attribute_ordering
+            || self.options_grid_visualize_complex_columns != self.grid_visualize_complex_columns
             || self.options_grid_show_odd_rows != self.grid_show_odd_rows
             || self
                 .options_grid_row_batch_size
@@ -3666,6 +3691,7 @@ impl AppView {
                     this.options_grid_colorize_types = false;
                     this.options_grid_show_column_position = false;
                     this.options_grid_show_attribute_ordering = false;
+                    this.options_grid_visualize_complex_columns = true;
                     this.options_grid_show_odd_rows = true;
                     this.set_options_grid_row_batch_size("1".to_string(), cx);
                     this.options_grid_highlight_selected_rows = true;

@@ -2,12 +2,82 @@
 //!
 //! [`SpreadsheetPresentation`] renders a `DBDCollection` / `DBDComposite` cell with an
 //! expand/collapse icon and, when expanded, inserts child rows under the owning row (one per
-//! element/field). The value itself stays the engine's text literal; this module parses it
-//! lazily from [`dbear_core::ComplexType`] metadata resolved by the driver (PostgreSQL's
+//! element/field). Child rows can hold complex values of their own and expand recursively
+//! (`LightGrid.collectNestedRows`), and the expansion state is keyed by the row path
+//! (`LightGrid.RowLocation`). The value itself stays the engine's text literal; this module parses
+//! it lazily from [`dbear_core::ComplexType`] metadata resolved by the driver (PostgreSQL's
 //! `pg_type` shape) and shares the same PG literal rules as DBeaver's `PostgreValueParser`.
 
 use super::grid::{filtered_row_origin, identity_display_row};
 use super::*;
+
+/// Deepest nested expansion level (PostgreSQL arrays have at most 6 dimensions and the driver's
+/// complex metadata builder caps composite nesting at 4).
+pub(super) const MAX_COMPLEX_DEPTH: usize = 8;
+
+/// Width of the row-header expander icon slot (DBeaver's `GridRowRenderer.EXPANDED_BOUNDS` +
+/// spacing).
+pub(super) const COMPLEX_EXPANDER_WIDTH: f32 = 14.0;
+
+/// A child row's path from the owning data row: the relative index at each nesting level
+/// (DBeaver's `LightGrid.RowLocation`). Stored inline so [`GridRow`] stays `Copy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct ComplexPath {
+    len: u8,
+    slots: [u32; MAX_COMPLEX_DEPTH],
+}
+
+impl ComplexPath {
+    pub(super) const ROOT: Self = Self {
+        len: 0,
+        slots: [0; MAX_COMPLEX_DEPTH],
+    };
+
+    pub(super) fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<usize> {
+        (index < self.len()).then(|| self.slots[index] as usize)
+    }
+
+    pub(super) fn parent(&self) -> Self {
+        let mut parent = *self;
+        if parent.len > 0 {
+            parent.len -= 1;
+            // Keep trailing slots zero so equal paths compare equal (and `Ord`/`Hash` stay
+            // canonical).
+            parent.slots[parent.len as usize] = 0;
+        }
+        parent
+    }
+
+    pub(super) fn push(&self, index: usize) -> Option<Self> {
+        if self.len() >= MAX_COMPLEX_DEPTH {
+            return None;
+        }
+        let slot = u32::try_from(index).ok()?;
+        let mut next = *self;
+        next.slots[next.len as usize] = slot;
+        next.len += 1;
+        Some(next)
+    }
+
+    /// DBeaver's `GridRowNested.toString`: `<row>.<index+1>...` (e.g. `2.1.3`). `base` is the
+    /// owning data row's 0-based display number.
+    pub(super) fn row_label(&self, base: usize) -> String {
+        let mut out = (base + 1).to_string();
+        for index in 0..self.len() {
+            out.push('.');
+            out.push_str(&(self.slots[index] as usize + 1).to_string());
+        }
+        out
+    }
+}
 
 /// One parsed complex cell value. Arrays keep their elements (possibly nested arrays), composite
 /// records keep their field names in declaration order.
@@ -31,10 +101,6 @@ pub(super) struct ComplexChild {
 }
 
 impl ComplexValue {
-    pub(super) fn is_array(&self) -> bool {
-        matches!(self, ComplexValue::Array(_))
-    }
-
     /// Number of direct child rows (array length / composite field count).
     pub(super) fn child_count(&self) -> usize {
         match self {
@@ -44,33 +110,17 @@ impl ComplexValue {
         }
     }
 
+    /// The value at `path` and, when the last step selected a composite field, its field name.
+    pub(super) fn path_value(&self, path: &ComplexPath) -> Option<(&ComplexValue, Option<&str>)> {
+        resolve_path(self, path)
+    }
+
     /// The child at `index`, or `None` when out of range.
+    #[cfg(test)]
     pub(super) fn child_at(&self, index: usize) -> Option<ComplexChild> {
-        match self {
-            ComplexValue::Array(items) => {
-                let value = items.get(index)?;
-                Some(child_from_value(value))
-            }
-            ComplexValue::Struct(fields) => {
-                let (name, value) = fields.get(index)?;
-                Some(match value {
-                    ComplexValue::Null => ComplexChild {
-                        display: format!("{name}: "),
-                        copy: None,
-                        is_null: true,
-                    },
-                    other => {
-                        let text = other.render();
-                        ComplexChild {
-                            display: format!("{name}: {text}"),
-                            copy: Some(text),
-                            is_null: false,
-                        }
-                    }
-                })
-            }
-            ComplexValue::Scalar(_) | ComplexValue::Null => None,
-        }
+        let path = ComplexPath::ROOT.push(index)?;
+        let (value, field) = resolve_path(self, &path)?;
+        Some(complex_cell_view(value, field, false))
     }
 
     /// PostgreSQL-like literal text for nested arrays/records (used when an element is itself
@@ -79,30 +129,60 @@ impl ComplexValue {
         match self {
             ComplexValue::Null => String::new(),
             ComplexValue::Scalar(text) => text.clone(),
-            ComplexValue::Array(items) => {
-                let mut out = String::from("{");
-                for (index, item) in items.iter().enumerate() {
-                    if index > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&render_nested(item));
-                }
-                out.push('}');
-                out
-            }
-            ComplexValue::Struct(fields) => {
-                let mut out = String::from("(");
-                for (index, (_, value)) in fields.iter().enumerate() {
-                    if index > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&render_nested(value));
-                }
-                out.push(')');
-                out
-            }
+            ComplexValue::Array(items) => render_array(items),
+            ComplexValue::Struct(fields) => render_struct(fields),
         }
     }
+}
+
+/// Walk `path` from `value` (DBeaver's `DBUtils.getAttributeValue` index traversal for nested
+/// rows): arrays index their elements, composites their fields in declaration order.
+pub(super) fn resolve_path<'a>(
+    value: &'a ComplexValue,
+    path: &ComplexPath,
+) -> Option<(&'a ComplexValue, Option<&'a str>)> {
+    let mut current = value;
+    let mut field = None;
+    for depth in 0..path.len() {
+        let index = path.get(depth)?;
+        match current {
+            ComplexValue::Array(items) => {
+                current = items.get(index)?;
+                field = None;
+            }
+            ComplexValue::Struct(fields) => {
+                let (name, item) = fields.get(index)?;
+                current = item;
+                field = Some(name.as_str());
+            }
+            ComplexValue::Scalar(_) | ComplexValue::Null => return None,
+        }
+    }
+    Some((current, field))
+}
+
+fn render_array(items: &[ComplexValue]) -> String {
+    let mut out = String::from("{");
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&render_nested(item));
+    }
+    out.push('}');
+    out
+}
+
+fn render_struct(fields: &[(String, ComplexValue)]) -> String {
+    let mut out = String::from("(");
+    for (index, (_, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&render_nested(value));
+    }
+    out.push(')');
+    out
 }
 
 fn render_nested(value: &ComplexValue) -> String {
@@ -113,23 +193,47 @@ fn render_nested(value: &ComplexValue) -> String {
     }
 }
 
-fn child_from_value(value: &ComplexValue) -> ComplexChild {
+/// Format one complex value for a grid cell (DBeaver's `SpreadsheetPresentation.formatValue`):
+/// empty arrays render blank, an expanded non-empty array renders `[N]`, a collapsed array and a
+/// composite render their native literal text. `field` prefixes composite field child rows with
+/// their name (the grid has no separate field-label column).
+pub(super) fn complex_cell_view(
+    value: &ComplexValue,
+    field: Option<&str>,
+    expanded: bool,
+) -> ComplexChild {
+    let prefix = || field.map(|name| format!("{name}: ")).unwrap_or_default();
     match value {
         ComplexValue::Null => ComplexChild {
-            display: String::new(),
+            display: prefix(),
             copy: None,
             is_null: true,
         },
         ComplexValue::Scalar(text) => ComplexChild {
-            display: text.clone(),
+            display: format!("{}{text}", prefix()),
             copy: Some(text.clone()),
             is_null: false,
         },
-        other => {
-            let text = other.render();
+        ComplexValue::Array(items) => {
+            let literal = render_array(items);
+            let body = if items.is_empty() {
+                String::new()
+            } else if expanded {
+                format!("[{}]", items.len())
+            } else {
+                literal.clone()
+            };
             ComplexChild {
-                display: text.clone(),
-                copy: Some(text),
+                display: format!("{}{body}", prefix()),
+                copy: Some(literal),
+                is_null: false,
+            }
+        }
+        ComplexValue::Struct(fields) => {
+            let literal = render_struct(fields);
+            ComplexChild {
+                display: format!("{}{literal}", prefix()),
+                copy: Some(literal),
                 is_null: false,
             }
         }
@@ -186,7 +290,8 @@ pub(super) fn parse_complex(text: &str, ty: &dbear_core::ComplexType) -> Option<
 }
 
 /// PostgreSQL array elements that are themselves composites arrive as quoted records
-/// (`{"(1,foo)","(2,bar)"}`); parse them with the element type.
+/// (`{"(1,foo)","(2,bar)"}`); parse them with the element type. Multi-dimensional arrays apply
+/// the element coercion at their innermost scalar level.
 fn coerce_array_items(
     items: Vec<ComplexValue>,
     element: Option<&dbear_core::ComplexType>,
@@ -194,18 +299,26 @@ fn coerce_array_items(
     let Some(element) = element else {
         return items;
     };
-    if !matches!(element, dbear_core::ComplexType::Struct { .. }) {
-        return items;
-    }
     items
         .into_iter()
-        .map(|item| match item {
-            ComplexValue::Scalar(text) => {
-                parse_complex(&text, element).unwrap_or(ComplexValue::Scalar(text))
-            }
-            other => other,
-        })
+        .map(|item| coerce_array_item(item, element))
         .collect()
+}
+
+fn coerce_array_item(item: ComplexValue, element: &dbear_core::ComplexType) -> ComplexValue {
+    match item {
+        ComplexValue::Array(items) => {
+            let coerced = items
+                .into_iter()
+                .map(|item| coerce_array_item(item, element))
+                .collect();
+            ComplexValue::Array(coerced)
+        }
+        ComplexValue::Scalar(text) if matches!(element, dbear_core::ComplexType::Struct { .. }) => {
+            parse_complex(&text, element).unwrap_or(ComplexValue::Scalar(text))
+        }
+        other => other,
+    }
 }
 
 /// Parse a PostgreSQL array literal (`{1,"a,b",NULL}`, nested `{{1,2},{3,4}}`, optional
@@ -404,14 +517,31 @@ pub(super) fn parse_composite_literal(text: &str) -> Option<Vec<Option<String>>>
     Some(fields)
 }
 
-/// A block of complex child rows inserted right after one data row's base display position.
+/// One child row inserted under an expanded complex cell, addressed by its index path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ComplexChildRow {
+    pub path: ComplexPath,
+}
+
+/// A block of expanded child rows inserted after one data row's base display position. `rows`
+/// holds the whole expanded subtree in `LightGrid.collectNestedRows` pre-order (a child row is
+/// followed by its own children before the next sibling).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ComplexBlock {
     /// Base display position of the owning data row (before complex children were inserted).
     pub base: usize,
     pub data: usize,
-    /// Number of child rows (max over the expanded complex columns of this row).
-    pub count: usize,
+    pub rows: Vec<ComplexChildRow>,
+}
+
+impl ComplexBlock {
+    /// Display offset of child `path` inside the block (1 = first child row after the data row).
+    pub(super) fn offset_of(&self, path: &ComplexPath) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.path == *path)
+            .map(|index| index + 1)
+    }
 }
 
 /// Map a display row to its owner when complex child rows are expanded after data rows: the
@@ -440,13 +570,13 @@ pub(super) fn display_row_origin(
         if display == start {
             return Some(GridRow::Data(block.data));
         }
-        if display < start + 1 + block.count {
+        if display < start + 1 + block.rows.len() {
             return Some(GridRow::ComplexChild {
                 data: block.data,
-                index: display - start - 1,
+                path: block.rows[display - start - 1].path,
             });
         }
-        shift += block.count;
+        shift += block.rows.len();
     }
     filtered_row_origin(
         quick_data_rows,
@@ -456,7 +586,34 @@ pub(super) fn display_row_origin(
     )
 }
 
+/// Whether `(data, col, path)` is expanded given a snapshot of the expansion map (render closures
+/// use this instead of borrowing the grid).
+pub(super) fn complex_cell_expanded(
+    expanded: &BTreeMap<usize, BTreeSet<(usize, ComplexPath)>>,
+    data: usize,
+    col: usize,
+    path: &ComplexPath,
+) -> bool {
+    expanded
+        .get(&data)
+        .is_some_and(|columns| columns.contains(&(col, *path)))
+}
+
 impl GridView {
+    /// Keep the per-grid complex-visualization flag in step with Options → 表格 → 可视化复杂列
+    /// (DBeaver's `RESULT_TRANSFORM_COMPLEX_TYPES`). Turning it off collapses every expansion.
+    pub(super) fn sync_complex_pref(&mut self, cx: &mut Context<'_, Self>) {
+        let enabled = self
+            .app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).visualize_complex_columns());
+        if self.complex_enabled == enabled {
+            return;
+        }
+        self.complex_enabled = enabled;
+        self.clear_complex_expansion();
+    }
+
     /// The complex type of a display column, if any.
     pub(super) fn complex_type_for_col(&self, col: usize) -> Option<dbear_core::ComplexType> {
         self.state.columns.get(col).and_then(column_complex_type)
@@ -474,6 +631,9 @@ impl GridView {
     /// Parse a data row's complex cell, caching by the effective text so re-rendering the same
     /// value (or scrolling) does not re-parse it every frame.
     pub(super) fn parsed_complex(&self, data: usize, col: usize) -> Option<Rc<ComplexValue>> {
+        if !self.complex_enabled {
+            return None;
+        }
         let ty = self.complex_type_for_col(col)?;
         if !self.complex_cache.borrow().is_empty()
             && let Some((cached_text, cached)) = self.complex_cache.borrow().get(&(data, col))
@@ -518,35 +678,73 @@ impl GridView {
         parsed
     }
 
-    pub(super) fn is_complex_expanded(&self, data: usize, col: usize) -> bool {
-        self.complex_expanded
-            .get(&data)
-            .is_some_and(|columns| columns.contains(&col))
+    /// Whether `(data, col, path)` is expanded.
+    pub(super) fn is_complex_expanded_at(
+        &self,
+        data: usize,
+        col: usize,
+        path: &ComplexPath,
+    ) -> bool {
+        complex_cell_expanded(&self.complex_expanded, data, col, path)
     }
 
-    /// The number of child rows shown under `data` (the max child count over its expanded columns,
-    /// matching DBeaver's `RowExpandState.getMaxLength`).
-    fn expanded_child_count(&self, data: usize) -> usize {
+    /// The columns expanded at `(data, path)`.
+    fn expanded_columns_at(&self, data: usize, path: &ComplexPath) -> Vec<usize> {
         self.complex_expanded
             .get(&data)
             .map(|columns| {
                 columns
                     .iter()
-                    .map(|&col| {
-                        self.parsed_complex(data, col)
-                            .map(|value| value.child_count())
-                            .unwrap_or(0)
-                    })
-                    .max()
-                    .unwrap_or(0)
+                    .filter(|(_, expanded_path)| expanded_path == path)
+                    .map(|(col, _)| *col)
+                    .collect()
             })
-            .unwrap_or(0)
+            .unwrap_or_default()
     }
 
-    /// The complex child blocks for the current page (empty when nothing is expanded or no
-    /// expanded row is visible under the Find All quick filter).
+    /// The expanded child rows of `data` in pre-order (`LightGrid.collectNestedRows`): at each
+    /// row path the expanded columns determine the shared child count, then each child recurses
+    /// before the next sibling.
+    fn collect_complex_rows(
+        &self,
+        data: usize,
+        parent: ComplexPath,
+        out: &mut Vec<ComplexChildRow>,
+    ) {
+        if parent.len() >= MAX_COMPLEX_DEPTH {
+            return;
+        }
+        let expanded = self.expanded_columns_at(data, &parent);
+        if expanded.is_empty() {
+            return;
+        }
+        let mut count = 0usize;
+        for col in expanded {
+            if let Some(parsed) = self.parsed_complex(data, col)
+                && let Some((value, _)) = parsed.path_value(&parent)
+            {
+                count = count.max(value.child_count());
+            }
+        }
+        for index in 0..count {
+            let Some(path) = parent.push(index) else {
+                break;
+            };
+            out.push(ComplexChildRow { path });
+            self.collect_complex_rows(data, path, out);
+        }
+    }
+
+    fn build_complex_rows(&self, data: usize) -> Vec<ComplexChildRow> {
+        let mut rows = Vec::new();
+        self.collect_complex_rows(data, ComplexPath::ROOT, &mut rows);
+        rows
+    }
+
+    /// The complex child blocks for the current page (empty when nothing is expanded, complex
+    /// visualization is off, or no expanded row is visible under the Find All quick filter).
     pub(super) fn complex_blocks(&self) -> Vec<ComplexBlock> {
-        if self.complex_expanded.is_empty() {
+        if !self.complex_enabled || self.complex_expanded.is_empty() {
             return Vec::new();
         }
         let quick = self
@@ -556,8 +754,8 @@ impl GridView {
         let data_rows = self.state.rows.len();
         let mut blocks = Vec::with_capacity(self.complex_expanded.len());
         for &data in self.complex_expanded.keys() {
-            let count = self.expanded_child_count(data);
-            if count == 0 {
+            let rows = self.build_complex_rows(data);
+            if rows.is_empty() {
                 continue;
             }
             let Some(base) =
@@ -565,133 +763,295 @@ impl GridView {
             else {
                 continue;
             };
-            blocks.push(ComplexBlock { base, data, count });
+            blocks.push(ComplexBlock { base, data, rows });
         }
         blocks.sort_unstable_by_key(|block| block.base);
         blocks
     }
 
-    /// Drop every expansion (page reload, sort/filter, quick filter change).
+    /// Drop every expansion (page reload, sort/filter, quick filter change, complex off).
     pub(super) fn clear_complex_expansion(&mut self) {
         self.complex_expanded.clear();
         self.complex_cache.borrow_mut().clear();
+        if let Some(view) = self.record_view.as_mut() {
+            view.complex_expanded.clear();
+        }
     }
 
-    /// Toggle one data row's complex cell expansion.
-    pub(super) fn toggle_complex_cell(
+    /// Drop every expansion while keeping the selection on the surviving rows: a selected child
+    /// row collapses onto its owning data row (used when entering the record view).
+    pub(super) fn clear_complex_expansion_preserving_selection(&mut self) {
+        let origins = self.snapshot_selection_origins();
+        self.clear_complex_expansion();
+        self.restore_selection_origins(origins);
+    }
+
+    /// Snapshot the selection's row endpoints as origins so a toggle can remap them after the
+    /// child-row layout changes.
+    fn snapshot_selection_origins(
+        &self,
+    ) -> Option<(Vec<(Option<GridRow>, Option<GridRow>)>, usize)> {
+        let selection = self.state.selection.as_ref()?;
+        Some((
+            selection
+                .ranges
+                .iter()
+                .map(|range| (self.row_at(range.anchor.0), self.row_at(range.cursor.0)))
+                .collect(),
+            selection.active,
+        ))
+    }
+
+    fn restore_selection_origins(
         &mut self,
-        data: usize,
-        col: usize,
-        cx: &mut Context<'_, Self>,
+        origins: Option<(Vec<(Option<GridRow>, Option<GridRow>)>, usize)>,
     ) {
-        let Some(value) = self.parsed_complex(data, col) else {
+        let Some((origins, active)) = origins else {
             return;
         };
-        let expanded = self.is_complex_expanded(data, col);
-        if value.child_count() == 0 && !expanded {
+        let mapped: Vec<Option<(usize, usize)>> = origins
+            .iter()
+            .map(|(anchor, cursor)| {
+                Some((
+                    anchor.and_then(|origin| self.resolve_complex_origin(origin))?,
+                    cursor.and_then(|origin| self.resolve_complex_origin(origin))?,
+                ))
+            })
+            .collect();
+        let row_count = self.display_row_count();
+        let Some(selection) = self.state.selection.as_mut() else {
             return;
-        }
-        let parent_display = self.complex_data_display_row(data);
-        let old_count = self.expanded_child_count(data);
-        if expanded {
-            if let Some(columns) = self.complex_expanded.get_mut(&data) {
-                columns.remove(&col);
-                if columns.is_empty() {
-                    self.complex_expanded.remove(&data);
-                }
+        };
+        let mut ranges = Vec::with_capacity(selection.ranges.len());
+        for (range, mapped) in selection.ranges.iter().zip(mapped) {
+            let Some((anchor, cursor)) = mapped else {
+                continue;
+            };
+            if anchor >= row_count || cursor >= row_count {
+                continue;
             }
+            let mut range = range.clone();
+            range.anchor.0 = anchor;
+            range.cursor.0 = cursor;
+            ranges.push(range);
+        }
+        selection.ranges = ranges;
+        if selection.ranges.is_empty() {
+            self.state.selection = None;
         } else {
-            self.complex_expanded.entry(data).or_default().insert(col);
+            selection.active = active.min(selection.ranges.len() - 1);
         }
-        let new_count = self.expanded_child_count(data);
-        if let Some(parent_display) = parent_display {
-            self.adjust_selection_for_complex_change(parent_display, old_count, new_count);
-        }
-        cx.notify();
     }
 
-    /// The display row of a data row including the child rows of expansions above it.
-    fn complex_data_display_row(&self, data: usize) -> Option<usize> {
+    /// The display position of a row origin including complex child rows, or the nearest
+    /// surviving ancestor row when the origin was collapsed.
+    fn resolve_complex_origin(&self, origin: GridRow) -> Option<usize> {
+        if let Some(row) = self.display_row_of_origin(origin) {
+            return Some(row);
+        }
+        if let GridRow::ComplexChild { data, mut path } = origin {
+            while !path.is_empty() {
+                path = path.parent();
+                let candidate = if path.is_empty() {
+                    GridRow::Data(data)
+                } else {
+                    GridRow::ComplexChild { data, path }
+                };
+                if let Some(row) = self.display_row_of_origin(candidate) {
+                    return Some(row);
+                }
+            }
+        }
+        None
+    }
+
+    /// The inverse of [`display_row_origin`] for any origin including complex child rows.
+    pub(super) fn display_row_of_origin(&self, origin: GridRow) -> Option<usize> {
         let quick = self
             .find_quick_filter
             .as_ref()
             .map(|filter| filter.data_rows.as_slice());
-        let base = identity_display_row(
-            GridRow::Data(data),
-            quick,
-            &self.inserts,
-            self.state.rows.len(),
-        )?;
-        let shift: usize = self
-            .complex_blocks()
-            .iter()
-            .filter(|block| block.base < base)
-            .map(|block| block.count)
-            .sum();
-        Some(base + shift)
+        let data_rows = self.state.rows.len();
+        let blocks = self.complex_blocks();
+        let base_origin = match origin {
+            GridRow::ComplexChild { data, .. } => GridRow::Data(data),
+            other => other,
+        };
+        let base = identity_display_row(base_origin, quick, &self.inserts, data_rows)?;
+        let shift_before = |limit: usize| -> usize {
+            blocks
+                .iter()
+                .filter(|block| block.base < limit)
+                .map(|block| block.rows.len())
+                .sum()
+        };
+        match origin {
+            GridRow::ComplexChild { data, path } => {
+                let block = blocks
+                    .iter()
+                    .find(|block| block.data == data && block.base == base)?;
+                let offset = block.offset_of(&path)?;
+                Some(base + shift_before(base) + offset)
+            }
+            _ => Some(base + shift_before(base)),
+        }
     }
 
-    /// Keep the selection on the same cells when child rows are inserted/removed after
-    /// `parent_display` (mirrors DBeaver's grid re-selecting the same row positions).
-    fn adjust_selection_for_complex_change(
+    /// Toggle one data row's complex cell expansion at any nesting path.
+    pub(super) fn toggle_complex_cell(
         &mut self,
-        parent_display: usize,
-        old_count: usize,
-        new_count: usize,
+        data: usize,
+        col: usize,
+        path: ComplexPath,
+        cx: &mut Context<'_, Self>,
     ) {
-        if old_count == new_count {
+        if !self.complex_enabled || col >= self.state.visible_columns {
             return;
         }
-        let old_end = parent_display + 1 + old_count;
-        let new_end = parent_display + 1 + new_count;
-        let moved = |row: usize| -> Option<usize> {
-            if new_count > old_count {
-                Some(if row >= old_end {
-                    row + (new_count - old_count)
-                } else {
-                    row
-                })
-            } else if row >= old_end {
-                Some(row - (old_count - new_count))
-            } else if row >= new_end {
-                Some(if new_count > 0 {
-                    new_end - 1
-                } else {
-                    parent_display
-                })
-            } else {
-                Some(row)
-            }
-        };
-        let row_count = self.display_row_count();
-        if let Some(selection) = self.state.selection.as_mut() {
-            for range in selection.ranges.iter_mut() {
-                if let Some(row) = moved(range.anchor.0) {
-                    range.anchor.0 = row;
-                }
-                if let Some(row) = moved(range.cursor.0) {
-                    range.cursor.0 = row;
-                }
-            }
-            selection
-                .ranges
-                .retain(|range| range.anchor.0 < row_count && range.cursor.0 < row_count);
-            if selection.ranges.is_empty() {
-                self.state.selection = None;
-            } else if selection.active >= selection.ranges.len() {
-                selection.active = selection.ranges.len() - 1;
-            }
+        if !path.is_empty() && !self.is_complex_expanded_at(data, col, &path.parent()) {
+            return;
         }
+        let Some(parsed) = self.parsed_complex(data, col) else {
+            return;
+        };
+        let Some((value, _)) = parsed.path_value(&path) else {
+            return;
+        };
+        let expanded = self.is_complex_expanded_at(data, col, &path);
+        if value.child_count() == 0 && !expanded {
+            return;
+        }
+        let origins = self.snapshot_selection_origins();
+        if expanded {
+            let now_empty = if let Some(columns) = self.complex_expanded.get_mut(&data) {
+                columns.remove(&(col, path));
+                columns.is_empty()
+            } else {
+                false
+            };
+            if now_empty {
+                self.complex_expanded.remove(&data);
+            }
+        } else {
+            self.complex_expanded
+                .entry(data)
+                .or_default()
+                .insert((col, path));
+        }
+        self.restore_selection_origins(origins);
+        cx.notify();
     }
 
-    /// The child cell of an expanded complex column at `index`, for painting a child row.
+    /// The expandable columns of a row (data row or complex child row) and their expanded state:
+    /// `(col, expanded)`.
+    pub(super) fn complex_row_expandable_columns(&self, origin: GridRow) -> Vec<(usize, bool)> {
+        if !self.complex_enabled {
+            return Vec::new();
+        }
+        let (data, path) = match origin {
+            GridRow::Data(data) => (data, ComplexPath::ROOT),
+            GridRow::ComplexChild { data, path } => (data, path),
+            GridRow::Insert(_) => return Vec::new(),
+        };
+        let mut result = Vec::new();
+        for col in 0..self.state.visible_columns {
+            if !path.is_empty() && !self.is_complex_expanded_at(data, col, &path.parent()) {
+                continue;
+            }
+            let Some(parsed) = self.parsed_complex(data, col) else {
+                continue;
+            };
+            let Some((value, _)) = parsed.path_value(&path) else {
+                continue;
+            };
+            if value.child_count() == 0 {
+                continue;
+            }
+            result.push((col, self.is_complex_expanded_at(data, col, &path)));
+        }
+        result
+    }
+
+    /// The row/cell under the keyboard cursor as a complex expand/collapse target when the cell
+    /// is expandable (non-empty complex value on a data or nested child row).
+    pub(super) fn selection_complex_target(
+        &self,
+        row: usize,
+        col: usize,
+    ) -> Option<(usize, ComplexPath)> {
+        if !self.complex_enabled || col >= self.state.visible_columns {
+            return None;
+        }
+        let (data, path) = match self.row_at(row)? {
+            GridRow::Data(data) => (data, ComplexPath::ROOT),
+            GridRow::ComplexChild { data, path } => (data, path),
+            GridRow::Insert(_) => return None,
+        };
+        if !path.is_empty() && !self.is_complex_expanded_at(data, col, &path.parent()) {
+            return None;
+        }
+        let parsed = self.parsed_complex(data, col)?;
+        let (value, _) = parsed.path_value(&path)?;
+        (value.child_count() > 0).then_some((data, path))
+    }
+
+    /// DBeaver's row-header expander (`LightGrid.toggleRowExpand(row, null)`): expand every
+    /// expandable cell of the row, or collapse them all when they are all expanded already.
+    pub(super) fn toggle_complex_row(&mut self, origin: GridRow, cx: &mut Context<'_, Self>) {
+        if !self.complex_enabled {
+            return;
+        }
+        let (data, path) = match origin {
+            GridRow::Data(data) => (data, ComplexPath::ROOT),
+            GridRow::ComplexChild { data, path } => (data, path),
+            GridRow::Insert(_) => return,
+        };
+        let columns = self.complex_row_expandable_columns(origin);
+        if columns.is_empty() {
+            return;
+        }
+        let collapse_all = columns.iter().all(|(_, expanded)| *expanded);
+        let origins = self.snapshot_selection_origins();
+        for (col, expanded) in columns {
+            if collapse_all {
+                let now_empty = if let Some(entries) = self.complex_expanded.get_mut(&data) {
+                    entries.remove(&(col, path));
+                    entries.is_empty()
+                } else {
+                    false
+                };
+                if now_empty {
+                    self.complex_expanded.remove(&data);
+                }
+            } else if !expanded {
+                self.complex_expanded
+                    .entry(data)
+                    .or_default()
+                    .insert((col, path));
+            }
+        }
+        self.restore_selection_origins(origins);
+        cx.notify();
+    }
+
+    /// The child cell of an expanded complex cell at `path` (for painting, copying or the context
+    /// menu), or `None` when the cell is not visible (parent row not expanded / path missing).
     pub(super) fn complex_child_cell(
         &self,
         data: usize,
         col: usize,
-        index: usize,
+        path: &ComplexPath,
     ) -> Option<ComplexChild> {
-        self.parsed_complex(data, col)?.child_at(index)
+        if col >= self.state.visible_columns {
+            return None;
+        }
+        if !path.is_empty() && !self.is_complex_expanded_at(data, col, &path.parent()) {
+            return None;
+        }
+        let parsed = self.parsed_complex(data, col)?;
+        let (value, field) = parsed.path_value(path)?;
+        let expanded = self.is_complex_expanded_at(data, col, path);
+        Some(complex_cell_view(value, field, expanded))
     }
 
     /// DBeaver's result-set "Open link" command (Alt+Space, `SpreadsheetPresentation.navigateLink`):
@@ -712,11 +1072,17 @@ impl GridView {
             self.toggle_bool_cell((row, col), cx);
             return;
         }
-        if let Some(GridRow::Data(data)) = self.row_at(row)
+        let target = match self.row_at(row) {
+            Some(GridRow::Data(data)) => Some((data, ComplexPath::ROOT)),
+            Some(GridRow::ComplexChild { data, path }) => Some((data, path)),
+            _ => None,
+        };
+        if let Some((data, path)) = target
             && let Some(parsed) = self.parsed_complex(data, col)
-            && parsed.child_count() > 0
+            && let Some((value, _)) = parsed.path_value(&path)
+            && value.child_count() > 0
         {
-            self.toggle_complex_cell(data, col, cx);
+            self.toggle_complex_cell(data, col, path, cx);
             return;
         }
         if let Some(value) = self.cell_edit_value(row, col)
@@ -852,7 +1218,7 @@ mod tests {
     }
 
     #[test]
-    fn array_of_composites_expands_into_struct_children() {
+    fn array_of_composites_expands_and_resolves_nested_fields() {
         let ty = array_type(Some(struct_type(vec![("id", None), ("name", None)])));
         let parsed = parse_complex("{\"(1,alice)\",\"(2,bob)\"}", &ty).unwrap();
         assert_eq!(parsed.child_count(), 2);
@@ -865,6 +1231,17 @@ mod tests {
             }
             other => panic!("expected array, got {other:?}"),
         }
+        // Grandchildren: path [0] is the first composite, [0, 1] its `name` field.
+        let element = ComplexPath::ROOT.push(0).unwrap();
+        let (value, field) = parsed.path_value(&element).unwrap();
+        assert_eq!(field, None);
+        assert_eq!(value.child_count(), 2);
+        let field_path = element.push(1).unwrap();
+        let (value, field) = parsed.path_value(&field_path).unwrap();
+        assert_eq!(field, Some("name"));
+        let cell = complex_cell_view(value, field, false);
+        assert_eq!(cell.display, "name: alice");
+        assert_eq!(cell.copy.as_deref(), Some("alice"));
     }
 
     #[test]
@@ -878,16 +1255,53 @@ mod tests {
         assert_eq!(second.display, "tags: {a,b}");
         assert_eq!(second.copy.as_deref(), Some("{a,b}"));
         assert!(parsed.child_at(2).is_none());
+        // Expanding the nested array field: path [1, 0] resolves the first tag.
+        let path = ComplexPath::ROOT.push(1).unwrap().push(0).unwrap();
+        let (value, field) = parsed.path_value(&path).unwrap();
+        let cell = complex_cell_view(value, field, false);
+        assert_eq!(cell.display, "a");
+        assert_eq!(cell.copy.as_deref(), Some("a"));
+        // Expanded non-empty array cells render `[N]`; empty arrays render blank.
+        let expanded = complex_cell_view(
+            &parse_complex("{{1,2},{3}}", &array_type(None)).unwrap(),
+            None,
+            true,
+        );
+        assert_eq!(expanded.display, "[2]");
+        let empty = complex_cell_view(&ComplexValue::Array(Vec::new()), None, true);
+        assert_eq!(empty.display, "");
+    }
+
+    #[test]
+    fn complex_path_parent_push_and_labels() {
+        let root = ComplexPath::ROOT;
+        assert!(root.is_empty());
+        assert_eq!(root.row_label(1), "2");
+        let first = root.push(0).unwrap();
+        let second = first.push(2).unwrap();
+        assert_eq!(second.len(), 2);
+        assert_eq!(second.parent(), first);
+        assert_eq!(second.row_label(1), "2.1.3");
+        let mut deep = root;
+        for index in 0..MAX_COMPLEX_DEPTH {
+            deep = deep.push(index).unwrap();
+        }
+        assert!(deep.push(0).is_none());
     }
 
     #[test]
     fn expanded_rows_insert_children_after_their_data_row() {
         let inserts = vec![PendingInsert::appended()];
         // Base display: Data(0), Data(1), Insert(0); expanding Data(0) adds two children.
+        let child0 = ComplexPath::ROOT.push(0).unwrap();
+        let child1 = ComplexPath::ROOT.push(1).unwrap();
         let blocks = vec![ComplexBlock {
             base: 0,
             data: 0,
-            count: 2,
+            rows: vec![
+                ComplexChildRow { path: child0 },
+                ComplexChildRow { path: child1 },
+            ],
         }];
         assert_eq!(
             display_row_origin(None, &inserts, 2, &blocks, 0),
@@ -895,11 +1309,17 @@ mod tests {
         );
         assert_eq!(
             display_row_origin(None, &inserts, 2, &blocks, 1),
-            Some(GridRow::ComplexChild { data: 0, index: 0 })
+            Some(GridRow::ComplexChild {
+                data: 0,
+                path: child0
+            })
         );
         assert_eq!(
             display_row_origin(None, &inserts, 2, &blocks, 2),
-            Some(GridRow::ComplexChild { data: 0, index: 1 })
+            Some(GridRow::ComplexChild {
+                data: 0,
+                path: child1
+            })
         );
         assert_eq!(
             display_row_origin(None, &inserts, 2, &blocks, 3),
@@ -909,17 +1329,41 @@ mod tests {
             display_row_origin(None, &inserts, 2, &blocks, 4),
             Some(GridRow::Insert(0))
         );
+        // Nested pre-order: child [0], its children [0,0], [0,1], then sibling [1].
+        let nested0 = child0.push(0).unwrap();
+        let nested1 = child0.push(1).unwrap();
+        let blocks = vec![ComplexBlock {
+            base: 0,
+            data: 0,
+            rows: vec![
+                ComplexChildRow { path: child0 },
+                ComplexChildRow { path: nested0 },
+                ComplexChildRow { path: nested1 },
+                ComplexChildRow { path: child1 },
+            ],
+        }];
+        assert_eq!(
+            display_row_origin(None, &[], 1, &blocks, 3),
+            Some(GridRow::ComplexChild {
+                data: 0,
+                path: nested1
+            })
+        );
+        assert_eq!(blocks[0].offset_of(&nested1), Some(3));
         // Two expanded rows: children of the first shift the second row's position.
         let blocks = vec![
             ComplexBlock {
                 base: 0,
                 data: 0,
-                count: 2,
+                rows: vec![
+                    ComplexChildRow { path: child0 },
+                    ComplexChildRow { path: child1 },
+                ],
             },
             ComplexBlock {
                 base: 2,
                 data: 2,
-                count: 1,
+                rows: vec![ComplexChildRow { path: child0 }],
             },
         ];
         assert_eq!(
@@ -928,7 +1372,10 @@ mod tests {
         );
         assert_eq!(
             display_row_origin(None, &[], 3, &blocks, 5),
-            Some(GridRow::ComplexChild { data: 2, index: 0 })
+            Some(GridRow::ComplexChild {
+                data: 2,
+                path: child0
+            })
         );
         // Quick filter: matching Data(1) only; inserts follow matching rows, expansion of hidden
         // rows contributes no blocks.
@@ -959,5 +1406,26 @@ mod tests {
             column_complex_type(&column),
             Some(ComplexType::Array { .. })
         ));
+    }
+
+    #[test]
+    fn recursive_array_elements_parse_nested_composites() {
+        let ty = array_type(Some(struct_type(vec![
+            ("id", None),
+            ("tags", Some(array_type(None))),
+        ])));
+        let parsed = parse_complex("{\"(1,\\\"{a,b}\\\")\"}", &ty).unwrap();
+        let path = ComplexPath::ROOT
+            .push(0)
+            .unwrap()
+            .push(1)
+            .unwrap()
+            .push(0)
+            .unwrap();
+        let (value, field) = parsed.path_value(&path).unwrap();
+        assert_eq!(field, None);
+        let cell = complex_cell_view(value, field, false);
+        assert_eq!(cell.display, "a");
+        assert_eq!(cell.copy.as_deref(), Some("a"));
     }
 }

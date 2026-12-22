@@ -1,5 +1,5 @@
 use super::grid::{display_of_insert, identity_display_row, make_page_input};
-use super::grid_complex::{ComplexChild, ComplexValue, display_row_origin};
+use super::grid_complex::{ComplexPath, display_row_origin};
 use super::grid_fields::make_field_filter_search_input;
 use super::grid_toolbar::make_filter_expression_input;
 use super::grid_value_filter::make_value_filter_search_input;
@@ -10,6 +10,14 @@ use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
 use gpui_kit::component::{Icon, IconName};
+
+/// A cell's complex-expansion state resolved during the row pre-pass: whether the cell can expand
+/// (it holds a non-empty complex value) and whether it is currently expanded.
+#[derive(Clone, Copy)]
+struct CellComplexState {
+    expandable: bool,
+    expanded: bool,
+}
 
 /// The grid presentation preferences (Options → 表格) the render and interactions read together.
 /// One snapshot is taken per frame instead of upgrading the app entity per setting.
@@ -257,6 +265,7 @@ impl GridView {
             document_request: None,
             inserts: Vec::new(),
             complex_expanded: BTreeMap::new(),
+            complex_enabled: true,
             complex_cache: Rc::new(RefCell::new(std::collections::HashMap::new())),
             column_resize: None,
             column_header_drag: None,
@@ -530,6 +539,7 @@ impl GridView {
 impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.prepare_frame(window, cx);
+        self.sync_complex_pref(cx);
         self.sync_record_view();
         let theme = self.theme;
         let prefs = self.presentation_prefs(cx);
@@ -1310,28 +1320,20 @@ impl Render for GridView {
         let quick_filter = self.find_quick_filter.clone();
         let complex_blocks = Arc::new(self.complex_blocks());
         let complex_expanded = self.complex_expanded.clone();
+        let complex_enabled = self.complex_enabled;
         let complex_cache = Rc::clone(&self.complex_cache);
-        let complex_children: Arc<BTreeMap<(usize, usize), Vec<ComplexChild>>> = Arc::new({
-            let mut map = BTreeMap::new();
-            for (&data, columns) in &self.complex_expanded {
-                for &col in columns {
-                    let Some(parsed) = self.parsed_complex(data, col) else {
-                        continue;
-                    };
-                    let mut children = Vec::with_capacity(parsed.child_count());
-                    for child_index in 0..parsed.child_count() {
-                        if let Some(child) = parsed.child_at(child_index) {
-                            children.push(child);
-                        }
-                    }
-                    map.insert((data, col), children);
-                }
-            }
-            map
-        });
+        let has_complex_columns =
+            complex_enabled
+                && self.state.columns.iter().any(|column| {
+                    column.complex.is_some() || column.data_type.trim().ends_with("[]")
+                });
         let complex_hint_expand = SharedString::from(t!("grid.complex.expand_hint").to_string());
         let complex_hint_collapse =
             SharedString::from(t!("grid.complex.collapse_hint").to_string());
+        let complex_row_hint_expand =
+            SharedString::from(t!("grid.complex.row_expand_hint").to_string());
+        let complex_row_hint_collapse =
+            SharedString::from(t!("grid.complex.row_collapse_hint").to_string());
         let display_rows = self.display_row_count();
         let list = uniform_list(
             SharedString::from(format!("grid-rows-{}", self.state.id)),
@@ -1353,7 +1355,12 @@ impl Render for GridView {
                             row_index,
                         );
                         let complex_child = match origin {
-                            Some(GridRow::ComplexChild { data, index }) => Some((data, index)),
+                            Some(GridRow::ComplexChild { data, path }) => Some((data, path)),
+                            _ => None,
+                        };
+                        let complex_target = match origin {
+                            Some(GridRow::Data(data)) => Some((data, ComplexPath::ROOT)),
+                            Some(GridRow::ComplexChild { data, path }) => Some((data, path)),
                             _ => None,
                         };
                         let data_row = match origin {
@@ -1410,27 +1417,80 @@ impl Render for GridView {
                         let mut raw_texts: Vec<Option<String>> = Vec::with_capacity(column_count);
                         let mut null_flags: Vec<bool> = Vec::with_capacity(column_count);
                         // Parsed complex values of this row for the expand icon / display text.
-                        let mut complex_values: Vec<Option<Rc<ComplexValue>>> =
+                        let mut complex_states: Vec<Option<CellComplexState>> =
                             Vec::with_capacity(column_count);
+                        let effective_text = |data: usize, col: usize| -> Option<String> {
+                            if let Some(edited) = edits.get(&(data, col)) {
+                                return edited.clone();
+                            }
+                            match source_cell(&rows, &column_order, data, col) {
+                                Some(CellValue::Null) | None => None,
+                                Some(cell) => Some(cell.as_display()),
+                            }
+                        };
                         for index in 0..column_count {
-                            if let Some((data, child_index)) = complex_child {
-                                if index >= visible_count {
+                            if let Some((data, path)) = complex_child {
+                                if index >= visible_count
+                                    || !complex_enabled
+                                    || !grid_complex::complex_cell_expanded(
+                                        &complex_expanded,
+                                        data,
+                                        index,
+                                        &path.parent(),
+                                    )
+                                {
                                     raw_texts.push(None);
                                     display_texts.push(String::new());
                                     null_flags.push(true);
-                                    complex_values.push(None);
+                                    complex_states.push(None);
                                     continue;
                                 }
-                                let cell = complex_children
-                                    .get(&(data, index))
-                                    .and_then(|children| children.get(child_index));
-                                let (display, is_null) = match cell {
-                                    Some(child) => (child.display.clone(), child.is_null),
-                                    None => (String::new(), true),
+                                let resolved = column_complex
+                                    .get(index)
+                                    .and_then(|ty| ty.as_ref())
+                                    .and_then(|ty| {
+                                        let text = effective_text(data, index)?;
+                                        GridView::parse_complex_cached(
+                                            &complex_cache,
+                                            (data, index),
+                                            &text,
+                                            ty,
+                                        )
+                                    })
+                                    .and_then(|parsed| {
+                                        let (value, field) = parsed.path_value(&path)?;
+                                        let expanded = grid_complex::complex_cell_expanded(
+                                            &complex_expanded,
+                                            data,
+                                            index,
+                                            &path,
+                                        );
+                                        let view =
+                                            grid_complex::complex_cell_view(value, field, expanded);
+                                        let literal =
+                                            grid_complex::complex_cell_view(value, field, false);
+                                        Some((view, literal, value.child_count(), expanded))
+                                    });
+                                let Some((view, literal, child_count, expanded)) = resolved else {
+                                    raw_texts.push(None);
+                                    display_texts.push(String::new());
+                                    null_flags.push(true);
+                                    complex_states.push(None);
+                                    continue;
                                 };
+                                let display = view.display;
+                                let is_null = view.is_null;
                                 let multiline = display.contains(['\r', '\n', '\t']);
-                                raw_texts
-                                    .push((show_whitespace || multiline).then(|| display.clone()));
+                                let tooltip_source =
+                                    if child_count > 0 && expanded && display != literal.display {
+                                        literal.display
+                                    } else {
+                                        display.clone()
+                                    };
+                                raw_texts.push(
+                                    (show_whitespace || multiline || child_count > 0)
+                                        .then_some(tooltip_source),
+                                );
                                 let display = if multiline {
                                     single_line(&display)
                                 } else {
@@ -1438,7 +1498,10 @@ impl Render for GridView {
                                 };
                                 display_texts.push(display);
                                 null_flags.push(is_null);
-                                complex_values.push(None);
+                                complex_states.push(Some(CellComplexState {
+                                    expandable: child_count > 0,
+                                    expanded,
+                                }));
                                 continue;
                             }
                             if index >= visible_count {
@@ -1514,7 +1577,7 @@ impl Render for GridView {
                                     rendered
                                 });
                                 null_flags.push(is_null);
-                                complex_values.push(None);
+                                complex_states.push(None);
                                 continue;
                             }
                             let staged = insert.and_then(|row| row.get(&index));
@@ -1571,8 +1634,10 @@ impl Render for GridView {
                             // renders blank and an expanded non-empty array renders `[N]`; a
                             // collapsed array / composite renders its native literal text.
                             let mut complex_display = display.clone();
-                            let mut complex_value: Option<Rc<ComplexValue>> = None;
-                            if insert.is_none()
+                            let mut complex_state: Option<CellComplexState> = None;
+                            let mut is_complex = false;
+                            if complex_enabled
+                                && insert.is_none()
                                 && let Some(data) = data_row
                                 && let Some(ty) =
                                     column_complex.get(index).and_then(|ty| ty.as_ref())
@@ -1583,28 +1648,37 @@ impl Render for GridView {
                                     ty,
                                 )
                             {
-                                let expanded = complex_expanded
-                                    .get(&data)
-                                    .is_some_and(|columns| columns.contains(&index));
-                                if parsed.is_array() {
-                                    if parsed.child_count() == 0 {
-                                        complex_display = String::new();
-                                    } else if expanded {
-                                        complex_display = format!("[{}]", parsed.child_count());
-                                    }
+                                is_complex = true;
+                                let expanded = grid_complex::complex_cell_expanded(
+                                    &complex_expanded,
+                                    data,
+                                    index,
+                                    &ComplexPath::ROOT,
+                                );
+                                let view = grid_complex::complex_cell_view(
+                                    parsed.as_ref(),
+                                    None,
+                                    expanded,
+                                );
+                                complex_display = view.display;
+                                let count = parsed.child_count();
+                                if count > 0 {
+                                    complex_state = Some(CellComplexState {
+                                        expandable: true,
+                                        expanded,
+                                    });
                                 }
-                                complex_value = Some(parsed);
                             }
                             let multiline = complex_display.contains(['\r', '\n', '\t']);
                             // Keep the native literal for the full-value tooltip of a complex
                             // cell even when the painted text switched to `[N]`.
-                            let tooltip_source = if complex_value.is_some() {
+                            let tooltip_source = if is_complex {
                                 display
                             } else {
                                 complex_display.clone()
                             };
                             raw_texts.push(
-                                (show_whitespace || multiline || complex_value.is_some())
+                                (show_whitespace || multiline || is_complex)
                                     .then_some(tooltip_source),
                             );
                             let display = if multiline {
@@ -1614,9 +1688,23 @@ impl Render for GridView {
                             };
                             display_texts.push(display);
                             null_flags.push(is_null);
-                            complex_values.push(complex_value);
+                            complex_states.push(complex_state);
                         }
                         let rule_colors = color_rules.evaluate(&display_texts, &null_flags);
+                        // DBeaver's row-header expander (`LightGrid.getRowState`): a row with any
+                        // expandable complex cell shows the collapse icon when every expandable
+                        // cell is expanded, otherwise the expand icon.
+                        let row_expandable = complex_states
+                            .iter()
+                            .filter_map(|state| {
+                                state
+                                    .filter(|state| state.expandable)
+                                    .map(|state| state.expanded)
+                            })
+                            .collect::<Vec<bool>>();
+                        let row_has_expander = !row_expandable.is_empty();
+                        let row_all_expanded =
+                            row_has_expander && row_expandable.iter().all(|expanded| *expanded);
                         let mut row_element = div()
                             .flex()
                             .flex_row()
@@ -1656,11 +1744,10 @@ impl Render for GridView {
                                         GridRow::ComplexChild { .. } => None,
                                     }
                                 };
-                                let row_label = if let Some((data, child_index)) = complex_child {
-                                    let parent = base_row_number(Some(GridRow::Data(data)))
-                                        .map(|row| row + 1)
-                                        .unwrap_or(data + 1);
-                                    format!("{parent}.{}", child_index + 1)
+                                let row_label = if let Some((data, path)) = complex_child {
+                                    let base =
+                                        base_row_number(Some(GridRow::Data(data))).unwrap_or(data);
+                                    path.row_label(base)
                                 } else if complex_blocks.is_empty() {
                                     (row_index + 1).to_string()
                                 } else {
@@ -1668,54 +1755,130 @@ impl Render for GridView {
                                         .map(|row| (row + 1).to_string())
                                         .unwrap_or_else(|| (row_index + 1).to_string())
                                 };
-                                row.child(
-                                    div()
-                                        .id(ui::grid_element_id(
-                                            b"ggut",
-                                            grid_id,
-                                            row_index as u32,
-                                            0,
-                                        ))
-                                        .flex()
-                                        .items_center()
-                                        .h(px(GRID_ROW_HEIGHT))
-                                        .w(px(gutter_width))
-                                        .flex_none()
-                                        .pl(px(if complex_child.is_some() { 15.0 } else { 4.0 }))
-                                        .pr(px(5.0))
-                                        .gap_1()
-                                        .cursor_pointer()
-                                        .bg(rgb(if row_has_selection {
+                                let mut gutter = div()
+                                    .id(ui::grid_element_id(b"ggut", grid_id, row_index as u32, 0))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(GRID_ROW_HEIGHT))
+                                    .w(px(gutter_width))
+                                    .flex_none()
+                                    .pl(px(4.0))
+                                    .pr(px(5.0))
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .bg(rgb(if row_has_selection {
+                                        theme.tree_selected_bg
+                                    } else {
+                                        header_background
+                                    }))
+                                    .hover(move |style| {
+                                        style.bg(rgb(if row_has_selection {
                                             theme.tree_selected_bg
                                         } else {
-                                            header_background
+                                            theme.tree_hover_bg
                                         }))
-                                        .hover(move |style| {
-                                            style.bg(rgb(if row_has_selection {
-                                                theme.tree_selected_bg
-                                            } else {
-                                                theme.tree_hover_bg
-                                            }))
-                                        })
-                                        // The row divider continues across the gutter, like the
-                                        // cells' own bottom lines (GridRowRenderer draws it).
-                                        .border_r_1()
-                                        .border_b_1()
-                                        .border_color(rgb(theme.grid_line))
-                                        .on_click(move |_event, window, cx| {
+                                    })
+                                    // The row divider continues across the gutter, like the
+                                    // cells' own bottom lines (GridRowRenderer draws it).
+                                    .border_r_1()
+                                    .border_b_1()
+                                    .border_color(rgb(theme.grid_line))
+                                    .on_click(move |event: &ClickEvent, window, cx| {
+                                        // DBeaver's row-header double click toggles the row's
+                                        // complex expansion (`LightGrid.onMouseDoubleClick`).
+                                        if event.click_count() >= 2
+                                            && row_has_expander
+                                            && origin.is_some()
+                                        {
                                             let _ = gutter_select.update(cx, |grid, cx| {
-                                                let columns = grid.state.visible_columns;
-                                                if columns > 0 {
-                                                    grid.state.selection =
-                                                        Some(CellSelection::single(
-                                                            (row_index, columns - 1),
-                                                            (row_index, 0),
-                                                        ));
+                                                if let Some(target) = origin {
+                                                    grid.toggle_complex_row(target, cx);
                                                 }
-                                                window.focus(&grid.focus, cx);
-                                                cx.notify();
                                             });
-                                        })
+                                            return;
+                                        }
+                                        let _ = gutter_select.update(cx, |grid, cx| {
+                                            let columns = grid.state.visible_columns;
+                                            if columns > 0 {
+                                                grid.state.selection = Some(CellSelection::single(
+                                                    (row_index, columns - 1),
+                                                    (row_index, 0),
+                                                ));
+                                            }
+                                            window.focus(&grid.focus, cx);
+                                            cx.notify();
+                                        });
+                                    });
+                                if has_complex_columns {
+                                    if row_has_expander {
+                                        let row_toggle = action_weak.clone();
+                                        let (icon, hint) = if row_all_expanded {
+                                            (
+                                                "icons/chevron-down.svg",
+                                                complex_row_hint_collapse.clone(),
+                                            )
+                                        } else {
+                                            (
+                                                "icons/chevron-right.svg",
+                                                complex_row_hint_expand.clone(),
+                                            )
+                                        };
+                                        gutter = gutter.child(
+                                            div()
+                                                .id(ui::grid_element_id(
+                                                    b"grow",
+                                                    grid_id,
+                                                    row_index as u32,
+                                                    0,
+                                                ))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .flex_none()
+                                                .w(px(grid_complex::COMPLEX_EXPANDER_WIDTH))
+                                                .h(px(15.0))
+                                                .rounded(px(2.0))
+                                                .cursor_pointer()
+                                                .tooltip(ui::text_tooltip(hint))
+                                                .hover(move |style| {
+                                                    style.bg(rgb(theme.tree_hover_bg))
+                                                })
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_event: &MouseDownEvent, _window, cx| {
+                                                        cx.stop_propagation();
+                                                        let Some(target) = origin else {
+                                                            return;
+                                                        };
+                                                        let _ =
+                                                            row_toggle.update(cx, |grid, cx| {
+                                                                grid.toggle_complex_row(target, cx);
+                                                            });
+                                                    },
+                                                )
+                                                .on_click(|_event, _window, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .child(
+                                                    svg()
+                                                        .path(icon)
+                                                        .w(px(10.0))
+                                                        .h(px(10.0))
+                                                        .flex_none()
+                                                        .text_color(rgb(theme.text_muted)),
+                                                ),
+                                        );
+                                    } else {
+                                        gutter = gutter.child(
+                                            div()
+                                                .w(px(grid_complex::COMPLEX_EXPANDER_WIDTH))
+                                                .h(px(15.0))
+                                                .flex_none(),
+                                        );
+                                    }
+                                }
+                                row.child(
+                                    gutter
                                         .when(insert.is_some(), |gutter| {
                                             gutter.child(
                                                 div()
@@ -1843,21 +2006,19 @@ impl Render for GridView {
                                 .get(index)
                                 .and_then(|value| value.as_ref())
                                 .map(String::as_str);
-                            // DBeaver's complex cell link: a non-empty array/composite on a data
-                            // row shows an expand/collapse icon; clicking it toggles the child
-                            // rows (State.STATE_COLLAPSED / STATE_EXPANDED + Tree Expand icon).
-                            let complex_value =
-                                complex_values.get(index).and_then(|value| value.as_ref());
-                            let complex_expandable = complex_child.is_none()
+                            // DBeaver's complex cell link: a non-empty array/composite cell on a
+                            // data or nested complex row shows an expand/collapse icon; clicking
+                            // it toggles the child rows (State.STATE_COLLAPSED / STATE_EXPANDED +
+                            // Tree Expand icon).
+                            let complex_state = complex_states.get(index).copied().flatten();
+                            let complex_expandable = complex_state
+                                .is_some_and(|state| state.expandable)
+                                && complex_target.is_some()
                                 && insert.is_none()
                                 && !editing_here
-                                && !pressing_here
-                                && complex_value.is_some_and(|value| value.child_count() > 0);
-                            let complex_is_expanded = data_row.is_some_and(|data| {
-                                complex_expanded
-                                    .get(&data)
-                                    .is_some_and(|columns| columns.contains(&index))
-                            });
+                                && !pressing_here;
+                            let complex_is_expanded =
+                                complex_state.is_some_and(|state| state.expanded);
                             // DBeaver's mark-cell-value-occurrences: when a single cell is selected
                             // every other cell holding the same value gets backgroundMatched. The
                             // coarse value kind (alignment class: numeric/boolean/string) must match
@@ -2036,6 +2197,8 @@ impl Render for GridView {
                             } else {
                                 None
                             };
+                            let cell_indent =
+                                complex_child.map_or(0.0, |(_, path)| path.len() as f32 * 5.0);
                             let mut cell_element = div()
                                 .id(ui::grid_element_id(
                                     b"gcel",
@@ -2053,6 +2216,12 @@ impl Render for GridView {
                                 // off the previous column's text), so bordered cells read as
                                 // separate values instead of one run of characters.
                                 .px(px(6.0))
+                                // DBeaver's GridCellRenderer indents nested row text by
+                                // `row.getLevel() * LEVEL_INDENT` (left-aligned cells).
+                                .when(
+                                    cell_indent > 0.0 && matches!(align, GridColumnAlign::Left),
+                                    |cell| cell.pl(px(6.0 + cell_indent)),
+                                )
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .border_r_1()
@@ -2061,7 +2230,7 @@ impl Render for GridView {
                                 .bg(rgb(painted_background));
                             if complex_expandable {
                                 let toggle_weak = action_weak.clone();
-                                let target_data = data_row.unwrap_or(0);
+                                let target = complex_target;
                                 let (icon, hint) = if complex_is_expanded {
                                     ("icons/chevron-down.svg", complex_hint_collapse.clone())
                                 } else {
@@ -2090,12 +2259,11 @@ impl Render for GridView {
                                             MouseButton::Left,
                                             move |_event: &MouseDownEvent, _window, cx| {
                                                 cx.stop_propagation();
+                                                let Some((data, path)) = target else {
+                                                    return;
+                                                };
                                                 let _ = toggle_weak.update(cx, |grid, cx| {
-                                                    grid.toggle_complex_cell(
-                                                        target_data,
-                                                        index,
-                                                        cx,
-                                                    );
+                                                    grid.toggle_complex_cell(data, index, path, cx);
                                                 });
                                             },
                                         )
@@ -3101,7 +3269,7 @@ pub(super) fn scrolling_column_group(
 
 /// The cell a display column reads from. The rows keep the engine's column order (so a field-layout
 /// change never has to touch them), so the display column index is mapped back through the layout.
-fn source_cell<'a>(
+pub(super) fn source_cell<'a>(
     rows: &'a [Vec<CellValue>],
     column_order: &[usize],
     row: usize,

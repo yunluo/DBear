@@ -316,14 +316,11 @@ impl GridView {
             Some(filter) => filter.data_rows.len() + self.inserts.len(),
             None => self.base_display_row_count(),
         };
-        if self.complex_expanded.is_empty() {
+        if !self.complex_enabled || self.complex_expanded.is_empty() {
             return base;
         }
-        base + self
-            .complex_blocks()
-            .iter()
-            .map(|block| block.count)
-            .sum::<usize>()
+        let blocks = self.complex_blocks();
+        base + blocks.iter().map(|block| block.rows.len()).sum::<usize>()
     }
 
     /// The displayed row at `row`: a page row, a pending insert, or a child row of an expanded
@@ -334,7 +331,7 @@ impl GridView {
             .find_quick_filter
             .as_ref()
             .map(|filter| filter.data_rows.as_slice());
-        if self.complex_expanded.is_empty() {
+        if !self.complex_enabled || self.complex_expanded.is_empty() {
             return filtered_row_origin(quick, &self.inserts, self.state.rows.len(), row);
         }
         let blocks = self.complex_blocks();
@@ -347,14 +344,14 @@ impl GridView {
             Some(filter) => (index < self.inserts.len()).then(|| filter.data_rows.len() + index)?,
             None => display_of_insert(&self.inserts, self.state.rows.len(), index)?,
         };
-        if self.complex_expanded.is_empty() {
+        if !self.complex_enabled || self.complex_expanded.is_empty() {
             return Some(base);
         }
         let shift: usize = self
             .complex_blocks()
             .iter()
             .filter(|block| block.base < base)
-            .map(|block| block.count)
+            .map(|block| block.rows.len())
             .sum();
         Some(base + shift)
     }

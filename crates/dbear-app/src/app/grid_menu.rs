@@ -175,14 +175,9 @@ impl GridView {
                 }
             }
             GridRow::Insert(_) => None,
-            GridRow::ComplexChild { data, index } => {
-                if self.is_complex_expanded(data, col) {
-                    self.complex_child_cell(data, col, index)
-                        .and_then(|child| child.copy)
-                } else {
-                    None
-                }
-            }
+            GridRow::ComplexChild { data, path } => self
+                .complex_child_cell(data, col, &path)
+                .and_then(|child| child.copy),
         }
     }
 

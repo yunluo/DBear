@@ -329,26 +329,36 @@ impl GridView {
             return;
         };
         let records = view.records.clone();
+        let layout = self.record_rows();
         let (field_start, field_end) = selection.rows();
         let (record_start, record_end) = selection.cols();
-        if field_start > field_end || record_start > record_end {
+        if field_start > field_end || record_start > record_end || field_start >= layout.len() {
             return;
         }
+        let field_end = field_end.min(layout.len() - 1);
         let headers: Vec<String> = (record_start..=record_end)
             .map(|record| {
                 let row = records.get(record).copied().unwrap_or(record) + 1;
                 t!("grid.record.row_header", row = row).to_string()
             })
             .collect();
-        let row_numbers: Vec<usize> = (field_start..=field_end).map(|field| field + 1).collect();
+        let row_numbers: Vec<usize> = (field_start..=field_end).map(|row| row + 1).collect();
         let mut block = Vec::with_capacity(field_end - field_start + 1);
-        for field in field_start..=field_end {
+        for layout_row in field_start..=field_end {
+            let Some(entry) = layout.get(layout_row) else {
+                continue;
+            };
             let mut values = Vec::with_capacity(record_end - record_start + 1);
             for record in record_start..=record_end {
-                let value = if selection.contains(field, record) {
-                    records
-                        .get(record)
-                        .and_then(|&row| self.cell_edit_value(row, field))
+                let value = if selection.contains(layout_row, record) {
+                    if entry.path.is_empty() {
+                        records
+                            .get(record)
+                            .and_then(|&row| self.cell_edit_value(row, entry.field))
+                    } else {
+                        self.record_child_cell(entry.field, &entry.path, record)
+                            .and_then(|cell| cell.copy)
+                    }
                 } else {
                     None
                 };
@@ -517,7 +527,7 @@ impl GridView {
         let Some(view) = self.record_view.as_ref() else {
             return;
         };
-        let Some(selection) = view.selection.as_ref() else {
+        let Some(selection) = view.selection.clone() else {
             return;
         };
         if selection.ranges.len() > 1 {
@@ -532,14 +542,21 @@ impl GridView {
         let (start_field, end_field) = range.rows();
         let (start_record, end_record) = range.cols();
         let records = view.records.clone();
+        let layout = self.record_rows();
         let single = range.anchor == range.cursor;
-        let fields = self.state.visible_columns;
         let null_mark = settings.null_value_mark.as_str();
         let mut action = Vec::new();
         for (row_offset, line) in lines.iter().enumerate() {
-            let field = start_field + row_offset;
-            if field >= fields || (!single && field > end_field) {
+            let layout_row = start_field + row_offset;
+            if layout_row >= layout.len() || (!single && layout_row > end_field) {
                 break;
+            }
+            let Some(entry) = layout.get(layout_row) else {
+                break;
+            };
+            // Expanded complex child rows are read-only; skip pasted rows that land on one.
+            if !entry.path.is_empty() {
+                continue;
             }
             for (col_offset, cell) in line.iter().enumerate() {
                 let record = start_record + col_offset;
@@ -553,7 +570,7 @@ impl GridView {
                     continue;
                 }
                 let value = paste_special_value(cell, settings, null_mark);
-                self.stage_paste_cell(row, field, &value, &mut action);
+                self.stage_paste_cell(row, entry.field, &value, &mut action);
             }
         }
         if !action.is_empty() {

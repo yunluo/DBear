@@ -2212,10 +2212,11 @@ enum GridRow {
     Data(usize),
     Insert(usize),
     /// A child row shown under an expanded complex (array/composite) cell of data row `data`,
-    /// at child position `index`. It is display-only (viewing/copying sub-values).
+    /// at the nested index path `path` (DBeaver's `GridRowNested` / `RowLocation`). Child rows
+    /// are display-only (viewing/copying sub-values) and can hold complex values of their own.
     ComplexChild {
         data: usize,
-        index: usize,
+        path: grid_complex::ComplexPath,
     },
 }
 
@@ -2344,10 +2345,13 @@ struct GridView {
     /// column to its default (how an auto-increment column stays empty).
     inserts: Vec<PendingInsert>,
 
-    /// DBeaver's expanded complex cells ("Visualize complex columns"): data row -> display
-    /// columns expanded to child rows, plus the parsed-value cache keyed by the effective cell
-    /// text (cleared on reload / quick-filter change).
-    complex_expanded: BTreeMap<usize, BTreeSet<usize>>,
+    /// DBeaver's expanded complex cells ("Visualize complex columns"): data row -> expanded
+    /// `(display column, nested path)` cells, plus the parsed-value cache keyed by the effective
+    /// cell text (cleared on reload / quick-filter change).
+    complex_expanded: BTreeMap<usize, BTreeSet<(usize, grid_complex::ComplexPath)>>,
+    /// Whether complex columns are visualized (DBeaver's `RESULT_TRANSFORM_COMPLEX_TYPES`,
+    /// Options → 表格 → 可视化复杂列); synced from the app settings each render.
+    complex_enabled: bool,
     complex_cache: Rc<
         RefCell<
             std::collections::HashMap<
@@ -3440,6 +3444,9 @@ pub struct AppView {
     grid_show_column_position: bool,
     /// Whether sortable column headers always show their sort indicator.
     grid_show_attribute_ordering: bool,
+    /// Whether complex columns (arrays, composites) are visualized with expand/collapse icons and
+    /// nested child rows (DBeaver `RESULT_TRANSFORM_COMPLEX_TYPES`).
+    grid_visualize_complex_columns: bool,
     /// Whether odd row batches get the alternate row background (Options → 表格).
     grid_show_odd_rows: bool,
     /// How many rows share one odd/even batch in the row alternation.
@@ -3654,6 +3661,8 @@ pub struct AppView {
     options_grid_show_column_position: bool,
     /// The staged 数据 page toggle (always show sort indicators), applied on OK.
     options_grid_show_attribute_ordering: bool,
+    /// The staged 表格 page toggle (visualize complex columns), applied on OK.
+    options_grid_visualize_complex_columns: bool,
     /// The staged 表格 page grid presentation settings, applied on OK.
     options_grid_show_odd_rows: bool,
     options_grid_row_batch_size: String,
@@ -4691,6 +4700,7 @@ impl AppView {
             grid_colorize_types: settings.grid_colorize_types,
             grid_show_column_position: settings.grid_show_column_position,
             grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
+            grid_visualize_complex_columns: settings.grid_visualize_complex_columns,
             grid_show_odd_rows: settings.grid_show_odd_rows,
             grid_row_batch_size: settings.grid_row_batch_size,
             grid_highlight_selected_rows: settings.grid_highlight_selected_rows,
@@ -4871,6 +4881,7 @@ impl AppView {
             options_grid_colorize_types: settings.grid_colorize_types,
             options_grid_show_column_position: settings.grid_show_column_position,
             options_grid_show_attribute_ordering: settings.grid_show_attribute_ordering,
+            options_grid_visualize_complex_columns: settings.grid_visualize_complex_columns,
             options_grid_show_odd_rows: settings.grid_show_odd_rows,
             options_grid_row_batch_size: settings.grid_row_batch_size.to_string(),
             options_grid_row_batch_size_input: None,
@@ -5697,6 +5708,7 @@ impl AppView {
             grid_colorize_types: self.grid_colorize_types,
             grid_show_column_position: self.grid_show_column_position,
             grid_show_attribute_ordering: self.grid_show_attribute_ordering,
+            grid_visualize_complex_columns: self.grid_visualize_complex_columns,
             grid_show_odd_rows: self.grid_show_odd_rows,
             grid_row_batch_size: self.grid_row_batch_size,
             grid_highlight_selected_rows: self.grid_highlight_selected_rows,
@@ -5783,6 +5795,12 @@ impl AppView {
     /// 显示属性排序).
     pub(super) fn show_grid_attribute_ordering(&self) -> bool {
         self.grid_show_attribute_ordering
+    }
+
+    /// Whether complex columns are visualized with expand/collapse icons and nested child rows
+    /// (DBeaver's `RESULT_TRANSFORM_COMPLEX_TYPES`).
+    pub(super) fn visualize_complex_columns(&self) -> bool {
+        self.grid_visualize_complex_columns
     }
 
     pub(super) fn show_grid_odd_rows(&self) -> bool {

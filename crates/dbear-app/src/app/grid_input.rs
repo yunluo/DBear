@@ -880,6 +880,7 @@ impl GridView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.sync_complex_pref(cx);
         let keystroke = &event.keystroke;
         if keystroke.key == "escape" && self.page_size_menu_open {
             self.close_page_size_menu(cx);
@@ -977,6 +978,34 @@ impl GridView {
         else {
             return;
         };
+
+        // DBeaver's LightGrid key handler: Space toggles a boolean cell or expands/collapses a
+        // complex cell (`toggleCellValue`); `+`/`=` expand and `-` collapse the focused cell when
+        // it holds an expandable complex value.
+        let is_space =
+            keystroke.key.as_str() == "space" || keystroke.key_char.as_deref() == Some(" ");
+        if is_space && !keystroke.modifiers.alt {
+            if self.is_bool_cell(row, col, cx) {
+                self.toggle_bool_cell((row, col), cx);
+                cx.stop_propagation();
+                return;
+            }
+            if let Some((data, path)) = self.selection_complex_target(row, col) {
+                self.toggle_complex_cell(data, col, path, cx);
+                cx.stop_propagation();
+                return;
+            }
+        } else if let Some(is_plus) = plus_minus_key(keystroke)
+            && let Some((data, path)) = self.selection_complex_target(row, col)
+        {
+            let expanded = self.is_complex_expanded_at(data, col, &path);
+            // `+`/`=` expand a collapsed cell, `-` collapses an expanded one.
+            if expanded != is_plus {
+                self.toggle_complex_cell(data, col, path, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
 
         match keystroke.key.as_str() {
             "up" | "down" | "left" | "right" => {
@@ -2013,6 +2042,23 @@ pub(super) enum GridJump {
     Last,
     Next,
     Prev,
+}
+
+/// Whether a key event is DBeaver's LightGrid expand (`+` / `=` / keypad add) or collapse (`-` /
+/// keypad subtract) gesture: `Some(true)` for expand, `Some(false)` for collapse.
+pub(super) fn plus_minus_key(keystroke: &Keystroke) -> Option<bool> {
+    let key = keystroke.key.as_str();
+    let ch = keystroke
+        .key_char
+        .as_deref()
+        .and_then(|text| text.chars().next());
+    if matches!(ch, Some('+') | Some('=')) || matches!(key, "+" | "=" | "plus" | "kp_add" | "add") {
+        Some(true)
+    } else if matches!(ch, Some('-')) || matches!(key, "-" | "minus" | "kp_subtract" | "subtract") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Where `jump` takes the cursor at `(row, col)` in a `rows` x `cols` grid, paging by `page` rows.

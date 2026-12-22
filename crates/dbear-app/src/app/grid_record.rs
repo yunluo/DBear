@@ -9,8 +9,12 @@
 //! clicked are transposed.
 
 use super::grid::filtered_row_origin;
+use super::grid_complex::{
+    ComplexChild, ComplexPath, ComplexValue, MAX_COMPLEX_DEPTH, column_complex_type,
+    complex_cell_view,
+};
 use super::grid_input::GridJump;
-use super::grid_view::scrolling_column_group;
+use super::grid_view::{scrolling_column_group, source_cell};
 use super::*;
 use gpui::HitboxBehavior;
 
@@ -30,6 +34,9 @@ pub(super) struct RecordView {
     /// Cached per-record color-rule results (see [`RecordRuleColorsCache`]); `None` until the
     /// first render.
     rule_colors_cache: Option<RecordRuleColorsCache>,
+    /// DBeaver's record-mode complex expansion: `(field display column, nested path)` ->
+    /// expanded record column indexes (each record column expands independently).
+    pub(super) complex_expanded: BTreeMap<(usize, ComplexPath), BTreeSet<usize>>,
 }
 
 /// Everything the per-record color-rule evaluation reads, kept alongside its result so scrolling,
@@ -145,24 +152,25 @@ fn compute_record_rule_colors(
 }
 
 /// Translate a record-view selection into logical grid ranges: each selected record column
-/// becomes one logical row range over the selected field span, so non-contiguous selected
-/// records keep their exact cells.
-pub(super) fn logical_ranges_for(
+/// becomes logical row ranges over the selected top-level field span. Expanded complex child
+/// rows are display-only and contribute no logical cells (their `row_fields` entry is `None`), so
+/// a range is split into consecutive field runs around them.
+pub(super) fn logical_ranges_for_rows(
     records: &[usize],
     selection: &CellSelection,
-    visible_columns: usize,
+    row_fields: &[Option<usize>],
     display_rows: usize,
 ) -> Vec<CellRange> {
     let mut ranges = Vec::new();
-    if visible_columns == 0 {
+    if row_fields.is_empty() {
         return ranges;
     }
     for range in &selection.ranges {
-        let (field_start, field_end) = range.rows();
-        if field_start >= visible_columns {
+        let (row_start, row_end) = range.rows();
+        if row_start >= row_fields.len() {
             continue;
         }
-        let field_end = field_end.min(visible_columns - 1);
+        let row_end = row_end.min(row_fields.len() - 1);
         let (record_start, record_end) = range.cols();
         for record in record_start..=record_end {
             let Some(&row) = records.get(record) else {
@@ -171,13 +179,133 @@ pub(super) fn logical_ranges_for(
             if row >= display_rows {
                 continue;
             }
-            ranges.push(CellRange {
-                anchor: (row, field_start),
-                cursor: (row, field_end),
-            });
+            let mut run: Option<(usize, usize)> = None;
+            for layout_row in row_start..=row_end {
+                match row_fields.get(layout_row).copied().flatten() {
+                    Some(field) => match run {
+                        Some((start, last)) if last + 1 == field => run = Some((start, field)),
+                        Some((start, last)) => {
+                            ranges.push(CellRange {
+                                anchor: (row, start),
+                                cursor: (row, last),
+                            });
+                            run = Some((field, field));
+                        }
+                        None => run = Some((field, field)),
+                    },
+                    None => {
+                        if let Some((start, last)) = run.take() {
+                            ranges.push(CellRange {
+                                anchor: (row, start),
+                                cursor: (row, last),
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some((start, last)) = run {
+                ranges.push(CellRange {
+                    anchor: (row, start),
+                    cursor: (row, last),
+                });
+            }
         }
     }
     ranges
+}
+
+/// [`logical_ranges_for_rows`] for an unexpanded record view (row `i` is field `i`).
+#[cfg(test)]
+pub(super) fn logical_ranges_for(
+    records: &[usize],
+    selection: &CellSelection,
+    visible_columns: usize,
+    display_rows: usize,
+) -> Vec<CellRange> {
+    let row_fields: Vec<Option<usize>> = (0..visible_columns).map(Some).collect();
+    logical_ranges_for_rows(records, selection, &row_fields, display_rows)
+}
+
+/// One row of the record view: either a top-level field (`path` empty) or a child row under an
+/// expanded complex field (DBeaver's record-mode `GridRowNested`). Fields are rows, selected
+/// records are columns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecordDisplayRow {
+    pub field: usize,
+    pub path: ComplexPath,
+    /// Row-header label: the field name for top-level and composite-field rows, the 1-based array
+    /// index for array element rows (DBeaver `GridLabelProvider.getText`).
+    pub label: String,
+    pub is_array_item: bool,
+}
+
+/// Whether `(field, path)` is expanded for record column `record`.
+pub(super) fn record_cell_expanded(
+    expanded: &BTreeMap<(usize, ComplexPath), BTreeSet<usize>>,
+    field: usize,
+    path: &ComplexPath,
+    record: usize,
+) -> bool {
+    expanded
+        .get(&(field, *path))
+        .is_some_and(|records| records.contains(&record))
+}
+
+/// A record-view cell's complex display resolved from snapshots (used inside the render closure).
+pub(super) struct RecordComplexCell {
+    pub display: String,
+    pub is_null: bool,
+    pub expandable: bool,
+    pub expanded: bool,
+}
+
+/// Resolve the complex value of a record-view cell. Returns `None` when the cell is not complex
+/// (caller keeps its normal display), or — for child rows — when the parent cell is not expanded
+/// for this record (the cell renders blank).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_record_complex_cell(
+    complex_enabled: bool,
+    complex_expanded: &BTreeMap<(usize, ComplexPath), BTreeSet<usize>>,
+    complex_cache: &Rc<
+        RefCell<
+            std::collections::HashMap<(usize, usize), (Option<String>, Option<Rc<ComplexValue>>)>,
+        >,
+    >,
+    columns: &[dbear_core::ColumnInfo],
+    rows: &[Vec<CellValue>],
+    column_order: &[usize],
+    edits: &BTreeMap<(usize, usize), Option<String>>,
+    data_row: Option<usize>,
+    field: usize,
+    path: &ComplexPath,
+    record: usize,
+) -> Option<RecordComplexCell> {
+    if !complex_enabled {
+        return None;
+    }
+    if !path.is_empty() && !record_cell_expanded(complex_expanded, field, &path.parent(), record) {
+        return None;
+    }
+    let data = data_row?;
+    let ty = column_complex_type(columns.get(field)?)?;
+    let text = match edits.get(&(data, field)) {
+        Some(edited) => edited.clone(),
+        None => match source_cell(rows, column_order, data, field) {
+            Some(CellValue::Null) | None => None,
+            Some(cell) => Some(cell.as_display()),
+        },
+    }?;
+    let parsed = GridView::parse_complex_cached(complex_cache, (data, field), &text, &ty)?;
+    let (value, _) = parsed.path_value(path)?;
+    let expanded = record_cell_expanded(complex_expanded, field, path, record);
+    let view = complex_cell_view(value, None, expanded);
+    let count = value.child_count();
+    Some(RecordComplexCell {
+        display: view.display,
+        is_null: view.is_null,
+        expandable: count > 0,
+        expanded,
+    })
 }
 
 /// The width of the field-name column: the longest visible field name plus padding.
@@ -206,14 +334,27 @@ impl GridView {
     /// The number of rows the grid scrolls over: page rows normally, visible fields in record view.
     pub(super) fn scroll_row_count(&self) -> usize {
         if self.record_view.is_some() {
-            self.state.visible_columns
+            self.record_row_count()
         } else {
             self.display_row_count()
         }
     }
 
     pub(super) fn record_name_width(&self) -> f32 {
-        record_name_width_for(&self.state.columns, self.state.visible_columns)
+        let base = record_name_width_for(&self.state.columns, self.state.visible_columns);
+        // Room for the complex-row expander slot (GridRowRenderer reserves it for expandable
+        // rows).
+        if self.complex_enabled
+            && self
+                .state
+                .columns
+                .iter()
+                .any(|column| column.complex.is_some() || column.data_type.trim().ends_with("[]"))
+        {
+            base + 16.0
+        } else {
+            base
+        }
     }
 
     /// The table viewport width, falling back to the pane's last measured width on the first
@@ -251,6 +392,424 @@ impl GridView {
         view.scroll.clamp(0.0, self.record_scroll_max())
     }
 
+    /// The flattened record-view rows: every visible field followed by the child rows of its
+    /// expanded complex cells in `LightGrid.collectNestedRows` pre-order. Expansion is per record
+    /// column but the inserted rows are shared (the largest expanded count wins).
+    pub(super) fn record_rows(&self) -> Vec<RecordDisplayRow> {
+        let Some(view) = self.record_view.as_ref() else {
+            return Vec::new();
+        };
+        let fields = self.state.visible_columns.min(self.state.columns.len());
+        let mut rows = Vec::with_capacity(fields);
+        let expanded = self.complex_enabled && !view.complex_expanded.is_empty();
+        for field in 0..fields {
+            rows.push(RecordDisplayRow {
+                field,
+                path: ComplexPath::ROOT,
+                label: self.state.columns[field].name.clone(),
+                is_array_item: false,
+            });
+            if expanded {
+                self.collect_record_rows(view, field, ComplexPath::ROOT, &mut rows);
+            }
+        }
+        rows
+    }
+
+    /// The number of rows the record view paints (fields plus expanded complex child rows).
+    pub(super) fn record_row_count(&self) -> usize {
+        let Some(view) = self.record_view.as_ref() else {
+            return 0;
+        };
+        if !self.complex_enabled || view.complex_expanded.is_empty() {
+            return self.state.visible_columns.min(self.state.columns.len());
+        }
+        let fields = self.state.visible_columns.min(self.state.columns.len());
+        let mut count = fields;
+        for field in 0..fields {
+            self.count_record_rows(view, field, ComplexPath::ROOT, &mut count);
+        }
+        count
+    }
+
+    fn count_record_rows(
+        &self,
+        view: &RecordView,
+        field: usize,
+        parent: ComplexPath,
+        count: &mut usize,
+    ) {
+        if parent.len() >= MAX_COMPLEX_DEPTH {
+            return;
+        }
+        let children = self.record_child_count(view, field, &parent);
+        for index in 0..children {
+            let Some(path) = parent.push(index) else {
+                break;
+            };
+            *count += 1;
+            self.count_record_rows(view, field, path, count);
+        }
+    }
+
+    fn record_display_data_row(&self, display_row: usize) -> Option<usize> {
+        match self.row_at(display_row)? {
+            GridRow::Data(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The parsed complex value of record `record`'s cell in `field`.
+    fn record_parsed_cell(
+        &self,
+        view: &RecordView,
+        field: usize,
+        record: usize,
+    ) -> Option<Rc<ComplexValue>> {
+        if !self.complex_enabled {
+            return None;
+        }
+        let display_row = *view.records.get(record)?;
+        let data = self.record_display_data_row(display_row)?;
+        self.parsed_complex(data, field)
+    }
+
+    fn record_child_count(&self, view: &RecordView, field: usize, path: &ComplexPath) -> usize {
+        let Some(records) = view.complex_expanded.get(&(field, *path)) else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for &record in records {
+            if let Some(parsed) = self.record_parsed_cell(view, field, record)
+                && let Some((value, _)) = parsed.path_value(path)
+            {
+                count = count.max(value.child_count());
+            }
+        }
+        count
+    }
+
+    fn record_child_label(
+        &self,
+        view: &RecordView,
+        field: usize,
+        parent: &ComplexPath,
+        index: usize,
+    ) -> (String, bool) {
+        if let Some(records) = view.complex_expanded.get(&(field, *parent)) {
+            for &record in records {
+                let Some(parsed) = self.record_parsed_cell(view, field, record) else {
+                    continue;
+                };
+                let Some((value, _)) = parsed.path_value(parent) else {
+                    continue;
+                };
+                match value {
+                    ComplexValue::Struct(fields) => {
+                        let name = fields
+                            .get(index)
+                            .map(|(name, _)| name.clone())
+                            .unwrap_or_else(|| format!("f{}", index + 1));
+                        return (name, false);
+                    }
+                    ComplexValue::Array(_) => return ((index + 1).to_string(), true),
+                    _ => {}
+                }
+            }
+        }
+        ((index + 1).to_string(), true)
+    }
+
+    fn collect_record_rows(
+        &self,
+        view: &RecordView,
+        field: usize,
+        parent: ComplexPath,
+        out: &mut Vec<RecordDisplayRow>,
+    ) {
+        if parent.len() >= MAX_COMPLEX_DEPTH {
+            return;
+        }
+        let count = self.record_child_count(view, field, &parent);
+        if count == 0 {
+            return;
+        }
+        for index in 0..count {
+            let Some(path) = parent.push(index) else {
+                break;
+            };
+            let (label, is_array_item) = self.record_child_label(view, field, &parent, index);
+            out.push(RecordDisplayRow {
+                field,
+                path,
+                label,
+                is_array_item,
+            });
+            self.collect_record_rows(view, field, path, out);
+        }
+    }
+
+    /// The child cell of a record-view expanded complex field (for copying), or `None` when the
+    /// cell is blank for this record.
+    pub(super) fn record_child_cell(
+        &self,
+        field: usize,
+        path: &ComplexPath,
+        record: usize,
+    ) -> Option<ComplexChild> {
+        let view = self.record_view.as_ref()?;
+        if path.is_empty()
+            || !record_cell_expanded(&view.complex_expanded, field, &path.parent(), record)
+        {
+            return None;
+        }
+        let parsed = self.record_parsed_cell(view, field, record)?;
+        let (value, _) = parsed.path_value(path)?;
+        let expanded = record_cell_expanded(&view.complex_expanded, field, path, record);
+        Some(complex_cell_view(value, None, expanded))
+    }
+
+    fn record_selection_row_origins(
+        &self,
+    ) -> Option<(
+        Vec<(Option<(usize, ComplexPath)>, Option<(usize, ComplexPath)>)>,
+        usize,
+    )> {
+        let view = self.record_view.as_ref()?;
+        let selection = view.selection.as_ref()?;
+        let layout = self.record_rows();
+        let identify = |row: usize| -> Option<(usize, ComplexPath)> {
+            layout.get(row).map(|entry| (entry.field, entry.path))
+        };
+        Some((
+            selection
+                .ranges
+                .iter()
+                .map(|range| (identify(range.anchor.0), identify(range.cursor.0)))
+                .collect(),
+            selection.active,
+        ))
+    }
+
+    fn record_restore_selection_rows(
+        &mut self,
+        snapshot: Option<(
+            Vec<(Option<(usize, ComplexPath)>, Option<(usize, ComplexPath)>)>,
+            usize,
+        )>,
+    ) {
+        let Some((origins, active)) = snapshot else {
+            return;
+        };
+        let layout = self.record_rows();
+        let find = |origin: Option<(usize, ComplexPath)>| -> Option<usize> {
+            let (field, mut path) = origin?;
+            loop {
+                if let Some(index) = layout
+                    .iter()
+                    .position(|entry| entry.field == field && entry.path == path)
+                {
+                    return Some(index);
+                }
+                if path.is_empty() {
+                    return None;
+                }
+                path = path.parent();
+            }
+        };
+        let mapped: Vec<Option<(usize, usize)>> = origins
+            .iter()
+            .map(|(anchor, cursor)| Some((find(*anchor)?, find(*cursor)?)))
+            .collect();
+        let row_count = layout.len();
+        let Some(view) = self.record_view.as_mut() else {
+            return;
+        };
+        let Some(selection) = view.selection.as_mut() else {
+            return;
+        };
+        let mut ranges = Vec::with_capacity(selection.ranges.len());
+        for (range, mapped) in selection.ranges.iter().zip(mapped) {
+            let Some((anchor, cursor)) = mapped else {
+                continue;
+            };
+            if anchor >= row_count || cursor >= row_count {
+                continue;
+            }
+            let mut range = range.clone();
+            range.anchor.0 = anchor;
+            range.cursor.0 = cursor;
+            ranges.push(range);
+        }
+        selection.ranges = ranges;
+        if selection.ranges.is_empty() {
+            view.selection = None;
+        } else {
+            selection.active = active.min(selection.ranges.len() - 1);
+        }
+    }
+
+    /// Toggle one record-view cell's complex expansion `(field, path, record)`.
+    pub(super) fn toggle_record_complex_cell(
+        &mut self,
+        field: usize,
+        path: ComplexPath,
+        record: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.complex_enabled {
+            return;
+        }
+        let child_count = {
+            let Some(view) = self.record_view.as_ref() else {
+                return;
+            };
+            if !path.is_empty()
+                && !record_cell_expanded(&view.complex_expanded, field, &path.parent(), record)
+            {
+                return;
+            }
+            let Some(parsed) = self.record_parsed_cell(view, field, record) else {
+                return;
+            };
+            let Some((value, _)) = parsed.path_value(&path) else {
+                return;
+            };
+            value.child_count()
+        };
+        let expanded = self
+            .record_view
+            .as_ref()
+            .is_some_and(|view| record_cell_expanded(&view.complex_expanded, field, &path, record));
+        if child_count == 0 && !expanded {
+            return;
+        }
+        let snapshot = self.record_selection_row_origins();
+        if let Some(view) = self.record_view.as_mut() {
+            if expanded {
+                let now_empty = if let Some(records) = view.complex_expanded.get_mut(&(field, path))
+                {
+                    records.remove(&record);
+                    records.is_empty()
+                } else {
+                    false
+                };
+                if now_empty {
+                    view.complex_expanded.remove(&(field, path));
+                }
+            } else {
+                view.complex_expanded
+                    .entry((field, path))
+                    .or_default()
+                    .insert(record);
+            }
+        }
+        self.record_restore_selection_rows(snapshot);
+        cx.notify();
+    }
+
+    /// The expandable record columns of a record-view row and their expanded state.
+    fn record_row_expandable_columns(
+        &self,
+        field: usize,
+        path: &ComplexPath,
+    ) -> Vec<(usize, bool)> {
+        if !self.complex_enabled {
+            return Vec::new();
+        }
+        let Some(view) = self.record_view.as_ref() else {
+            return Vec::new();
+        };
+        let mut result = Vec::new();
+        for record in 0..view.records.len() {
+            if !path.is_empty()
+                && !record_cell_expanded(&view.complex_expanded, field, &path.parent(), record)
+            {
+                continue;
+            }
+            let Some(parsed) = self.record_parsed_cell(view, field, record) else {
+                continue;
+            };
+            let Some((value, _)) = parsed.path_value(path) else {
+                continue;
+            };
+            if value.child_count() == 0 {
+                continue;
+            }
+            result.push((
+                record,
+                record_cell_expanded(&view.complex_expanded, field, path, record),
+            ));
+        }
+        result
+    }
+
+    /// DBeaver's row-header expander in record mode (`toggleRowExpand(row, null)`): expand every
+    /// record column's expandable cell of the row, or collapse them all when all are expanded.
+    pub(super) fn toggle_record_row(
+        &mut self,
+        field: usize,
+        path: ComplexPath,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.complex_enabled {
+            return;
+        }
+        let columns = self.record_row_expandable_columns(field, &path);
+        if columns.is_empty() {
+            return;
+        }
+        let collapse_all = columns.iter().all(|(_, expanded)| *expanded);
+        let snapshot = self.record_selection_row_origins();
+        if let Some(view) = self.record_view.as_mut() {
+            for (record, expanded) in columns {
+                if collapse_all {
+                    let now_empty =
+                        if let Some(records) = view.complex_expanded.get_mut(&(field, path)) {
+                            records.remove(&record);
+                            records.is_empty()
+                        } else {
+                            false
+                        };
+                    if now_empty {
+                        view.complex_expanded.remove(&(field, path));
+                    }
+                } else if !expanded {
+                    view.complex_expanded
+                        .entry((field, path))
+                        .or_default()
+                        .insert(record);
+                }
+            }
+        }
+        self.record_restore_selection_rows(snapshot);
+        cx.notify();
+    }
+
+    /// The focused record-view cell as an expandable complex target `(field, path, record)`.
+    fn record_selection_complex_target(&self) -> Option<(usize, ComplexPath, usize)> {
+        if !self.complex_enabled {
+            return None;
+        }
+        let view = self.record_view.as_ref()?;
+        let (row, record) = view.selection.as_ref()?.active_cursor();
+        let layout = self.record_rows();
+        let entry = layout.get(row)?;
+        if !entry.path.is_empty()
+            && !record_cell_expanded(
+                &view.complex_expanded,
+                entry.field,
+                &entry.path.parent(),
+                record,
+            )
+        {
+            return None;
+        }
+        let parsed = self.record_parsed_cell(view, entry.field, record)?;
+        let (value, _) = parsed.path_value(&entry.path)?;
+        (value.child_count() > 0).then_some((entry.field, entry.path, record))
+    }
+
     /// Keep record view consistent with the page after a reload, a field layout change or a
     /// save: drop records/selection cells that no longer exist and clamp the pan.
     pub(super) fn sync_record_view(&mut self) {
@@ -265,15 +824,29 @@ impl GridView {
         }
         let table_width = self.record_table_width();
         let name_width = record_name_width_for(&self.state.columns, cols);
+        if let Some(view) = self.record_view.as_mut() {
+            let mut seen = std::collections::HashSet::new();
+            let mut removed = false;
+            view.records.retain(|row| {
+                let keep = *row < rows && seen.insert(*row);
+                if !keep {
+                    removed = true;
+                }
+                keep
+            });
+            if removed {
+                // Record column indexes shifted; expansion state addresses record columns.
+                view.complex_expanded.clear();
+            }
+            if view.records.is_empty() {
+                view.records.push(0);
+                view.complex_expanded.clear();
+            }
+        }
+        let max_field = self.record_row_count().saturating_sub(1);
         let Some(view) = self.record_view.as_mut() else {
             return;
         };
-        let mut seen = std::collections::HashSet::new();
-        view.records.retain(|row| *row < rows && seen.insert(*row));
-        if view.records.is_empty() {
-            view.records.push(0);
-        }
-        let max_field = cols - 1;
         let max_record = view.records.len() - 1;
         match view.selection.as_mut() {
             Some(selection) => {
@@ -301,12 +874,18 @@ impl GridView {
     /// grid's own selection; in record view each selected record column becomes a logical row
     /// range over the selected field span.
     pub(super) fn effective_logical_selection(&self) -> Option<CellSelection> {
-        if let Some(view) = self.record_view.as_ref() {
+        if self.record_view.is_some() {
+            let row_fields: Vec<Option<usize>> = self
+                .record_rows()
+                .iter()
+                .map(|entry| entry.path.is_empty().then_some(entry.field))
+                .collect();
+            let view = self.record_view.as_ref()?;
             let selection = view.selection.as_ref()?;
-            let ranges = logical_ranges_for(
+            let ranges = logical_ranges_for_rows(
                 &view.records,
                 selection,
-                self.state.visible_columns,
+                &row_fields,
                 self.display_row_count(),
             );
             if ranges.is_empty() {
@@ -360,10 +939,15 @@ impl GridView {
     /// column), whichever view is active.
     pub(super) fn selection_cursor_logical(&self) -> Option<(usize, usize)> {
         if let Some(view) = self.record_view.as_ref() {
-            let (field, record) = view.selection.as_ref()?.active_cursor();
+            let (layout_row, record) = view.selection.as_ref()?.active_cursor();
+            let layout = self.record_rows();
+            let entry = layout.get(layout_row)?;
+            if !entry.path.is_empty() {
+                return None;
+            }
             let row = *view.records.get(record)?;
-            (field < self.state.visible_columns && row < self.display_row_count())
-                .then_some((row, field))
+            (entry.field < self.state.visible_columns && row < self.display_row_count())
+                .then_some((row, entry.field))
         } else {
             let (row, col) = self.state.selection.as_ref()?.active_cursor();
             (row < self.display_row_count() && col < self.state.visible_columns)
@@ -371,12 +955,18 @@ impl GridView {
         }
     }
 
-    /// A record-view cell as a logical grid cell (display row, display column).
-    fn record_logical_cell(&self, field: usize, record: usize) -> Option<(usize, usize)> {
+    /// A record-view cell (layout row, record column) as a logical grid cell (display row,
+    /// display column). Expanded complex child rows are display-only and yield `None`.
+    fn record_logical_cell(&self, layout_row: usize, record: usize) -> Option<(usize, usize)> {
         let view = self.record_view.as_ref()?;
+        let layout = self.record_rows();
+        let entry = layout.get(layout_row)?;
+        if !entry.path.is_empty() {
+            return None;
+        }
         let row = *view.records.get(record)?;
-        (row < self.display_row_count() && field < self.state.visible_columns)
-            .then_some((row, field))
+        (row < self.display_row_count() && entry.field < self.state.visible_columns)
+            .then_some((row, entry.field))
     }
 
     /// Toggle DBeaver's Grid/Record view: enter on the selected rows (or the active row), leave
@@ -401,8 +991,9 @@ impl GridView {
             self.save_value_editor(window, cx);
         }
         // Complex child rows exist only in the spreadsheet view; record view addresses base
-        // records (DBeaver's record mode expands complex values per field instead).
-        self.clear_complex_expansion();
+        // records (DBeaver's record mode expands complex values per field instead). A selected
+        // child row collapses onto its owning data row.
+        self.clear_complex_expansion_preserving_selection();
         let rows = self.display_row_count();
         let active = self
             .state
@@ -438,6 +1029,7 @@ impl GridView {
             scroll: 0.0,
             saved_hscroll_x,
             rule_colors_cache: None,
+            complex_expanded: BTreeMap::new(),
         });
         self.selecting_cells = false;
         self.select_pointer = None;
@@ -458,6 +1050,8 @@ impl GridView {
         if self.cell_editor.is_some() {
             self.commit_editor(cx);
         }
+        let layout_fields: Vec<usize> =
+            self.record_rows().iter().map(|entry| entry.field).collect();
         let Some(view) = self.record_view.take() else {
             return;
         };
@@ -478,7 +1072,12 @@ impl GridView {
                 && let Some(&row) = view.records.get(record)
                 && row < self.display_row_count()
             {
-                let col = field.min(cols - 1);
+                // A child row's cursor lands on its owning field's grid column.
+                let col = layout_fields
+                    .get(field)
+                    .copied()
+                    .unwrap_or(field)
+                    .min(cols - 1);
                 self.state.selection = Some(CellSelection::new(row, col));
                 self.list_scroll
                     .scroll_to_item(row, ScrollStrategy::Nearest);
@@ -523,7 +1122,7 @@ impl GridView {
         record: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        let fields = self.state.visible_columns;
+        let fields = self.record_row_count();
         let Some(view) = self.record_view.as_mut() else {
             return;
         };
@@ -544,7 +1143,7 @@ impl GridView {
         anchor: Option<(usize, usize)>,
         cx: &mut Context<'_, Self>,
     ) {
-        let field = field.min(self.state.visible_columns.saturating_sub(1));
+        let field = field.min(self.record_row_count().saturating_sub(1));
         let record = {
             let count = self
                 .record_view
@@ -567,7 +1166,7 @@ impl GridView {
 
     /// Select every visible record-view cell (Ctrl+A).
     pub(super) fn record_select_all(&mut self, cx: &mut Context<'_, Self>) {
-        let fields = self.state.visible_columns;
+        let fields = self.record_row_count();
         let Some(view) = self.record_view.as_mut() else {
             return;
         };
@@ -596,13 +1195,46 @@ impl GridView {
         else {
             return;
         };
-        let field_count = self.state.visible_columns;
+        let field_count = self.record_row_count();
         let record_count = self
             .record_view
             .as_ref()
             .map(|view| view.records.len())
             .unwrap_or(0);
         if field_count == 0 || record_count == 0 {
+            return;
+        }
+        // DBeaver's LightGrid key handler in record mode: Space toggles a boolean cell or
+        // expands/collapses a complex cell; `+`/`-` expand/collapse the focused complex cell.
+        let is_space =
+            keystroke.key.as_str() == "space" || keystroke.key_char.as_deref() == Some(" ");
+        if is_space && !keystroke.modifiers.alt {
+            if let Some((row, col)) = self.record_logical_cell(field, record)
+                && self.is_bool_cell(row, col, cx)
+            {
+                self.toggle_bool_cell((row, col), cx);
+                cx.stop_propagation();
+                return;
+            }
+            if let Some((expand_field, path, expand_record)) =
+                self.record_selection_complex_target()
+            {
+                self.toggle_record_complex_cell(expand_field, path, expand_record, cx);
+                cx.stop_propagation();
+                return;
+            }
+        } else if let Some(is_plus) = super::grid_input::plus_minus_key(keystroke)
+            && let Some((expand_field, path, expand_record)) =
+                self.record_selection_complex_target()
+        {
+            let expanded = self.record_view.as_ref().is_some_and(|view| {
+                record_cell_expanded(&view.complex_expanded, expand_field, &path, expand_record)
+            });
+            // `+`/`=` expand a collapsed cell, `-` collapses an expanded one.
+            if expanded != is_plus {
+                self.toggle_record_complex_cell(expand_field, path, expand_record, cx);
+            }
+            cx.stop_propagation();
             return;
         }
         match keystroke.key.as_str() {
@@ -663,10 +1295,10 @@ impl GridView {
 
     /// Keyboard jumps (Tab, Page Up/Down, Home/End, ...) over the transposed dimensions.
     pub(super) fn record_jump(&mut self, jump: GridJump, extend: bool, cx: &mut Context<'_, Self>) {
+        let fields = self.record_row_count();
         let Some(view) = self.record_view.as_ref() else {
             return;
         };
-        let fields = self.state.visible_columns;
         let records = view.records.len();
         if fields == 0 || records == 0 {
             return;
@@ -692,7 +1324,11 @@ impl GridView {
             .records
             .iter()
             .position(|candidate| *candidate == row)?;
-        Some((col, record))
+        let layout = self.record_rows();
+        let layout_row = layout
+            .iter()
+            .position(|entry| entry.path.is_empty() && entry.field == col)?;
+        Some((layout_row, record))
     }
 
     /// Tab inside a record-view cell editor: stage the value and select the next/previous visual
@@ -708,7 +1344,7 @@ impl GridView {
         let Some((field, record)) = self.record_editor_visual(row, col) else {
             return;
         };
-        let fields = self.state.visible_columns;
+        let fields = self.record_row_count();
         let records = self
             .record_view
             .as_ref()
@@ -741,7 +1377,7 @@ impl GridView {
         let Some((field, record)) = self.record_editor_visual(row, col) else {
             return;
         };
-        let fields = self.state.visible_columns;
+        let fields = self.record_row_count();
         let records = self
             .record_view
             .as_ref()
@@ -780,7 +1416,7 @@ impl GridView {
             return None;
         }
         let field = (local_y / GRID_ROW_HEIGHT).floor() as usize;
-        if field >= self.state.visible_columns {
+        if field >= self.record_row_count() {
             return None;
         }
         let name_width = self.record_name_width();
@@ -837,7 +1473,7 @@ impl GridView {
             cx.notify();
             return;
         };
-        let field_count = self.state.visible_columns;
+        let field_count = self.record_row_count();
         let record_count = self
             .record_view
             .as_ref()
@@ -888,17 +1524,24 @@ impl GridView {
                     self.cell_press = None;
                     self.record_add_or_remove_range(field, record, field, record);
                 } else {
-                    self.cell_press_reselect = self.record_view.as_ref().is_some_and(|view| {
-                        view.selection.as_ref().is_some_and(|selection| {
-                            selection.ranges.len() == 1
-                                && selection.active().anchor == (field, record)
-                                && selection.active().cursor == (field, record)
-                        })
-                    });
+                    // Expanded complex child rows are display-only: selecting one never starts
+                    // an editor or a boolean toggle.
+                    let is_child = self
+                        .record_rows()
+                        .get(field)
+                        .is_some_and(|entry| !entry.path.is_empty());
+                    self.cell_press_reselect = !is_child
+                        && self.record_view.as_ref().is_some_and(|view| {
+                            view.selection.as_ref().is_some_and(|selection| {
+                                selection.ranges.len() == 1
+                                    && selection.active().anchor == (field, record)
+                                    && selection.active().cursor == (field, record)
+                            })
+                        });
                     if let Some(view) = self.record_view.as_mut() {
                         view.selection = Some(CellSelection::new(field, record));
                     }
-                    self.cell_press = Some((field, record));
+                    self.cell_press = (!is_child).then_some((field, record));
                 }
             }
         }
@@ -1124,8 +1767,8 @@ impl GridView {
             return;
         };
         let records = view.records.clone();
-        let fields = self.state.visible_columns;
-        if fields == 0 || records.is_empty() {
+        let layout = self.record_rows();
+        if layout.is_empty() || records.is_empty() {
             return;
         }
         let mut action = Vec::new();
@@ -1134,8 +1777,8 @@ impl GridView {
             && block.first().is_some_and(|row| row.len() == 1);
         if single_fill {
             let value = &block[0][0];
-            for (field, record) in selection.cells() {
-                if let Some((row, col)) = self.record_logical_cell(field, record) {
+            for (layout_row, record) in selection.cells() {
+                if let Some((row, col)) = self.record_logical_cell(layout_row, record) {
                     self.stage_paste_cell(row, col, value, &mut action);
                 }
             }
@@ -1144,9 +1787,12 @@ impl GridView {
             let start_field = range.rows().0;
             let start_record = range.cols().0;
             for (offset_row, values) in block.iter().enumerate() {
-                let field = start_field + offset_row;
-                if field >= fields {
+                let layout_row = start_field + offset_row;
+                let Some(entry) = layout.get(layout_row) else {
                     break;
+                };
+                if !entry.path.is_empty() {
+                    continue;
                 }
                 for (offset_col, value) in values.iter().enumerate() {
                     let record = start_record + offset_col;
@@ -1156,7 +1802,7 @@ impl GridView {
                     if row >= self.display_row_count() {
                         continue;
                     }
-                    self.stage_paste_cell(row, field, value, &mut action);
+                    self.stage_paste_cell(row, entry.field, value, &mut action);
                 }
             }
         }
@@ -1182,13 +1828,18 @@ impl GridView {
             .iter()
             .position(|row| *row == logical_row)
             .unwrap_or(0);
+        let layout_row = self
+            .record_rows()
+            .iter()
+            .position(|entry| entry.path.is_empty() && entry.field == field)
+            .unwrap_or(field);
         let name_width = self.record_name_width();
         let col_width = self.record_col_width();
         let scroll = self.record_scroll();
         let handle = self.list_scroll.0.borrow().base_handle.clone();
         let offset_y = f32::from(handle.offset().y);
         let left = (name_width + record as f32 * col_width - scroll).max(0.0);
-        let top = GRID_ROW_HEIGHT + field as f32 * GRID_ROW_HEIGHT + offset_y;
+        let top = GRID_ROW_HEIGHT + layout_row as f32 * GRID_ROW_HEIGHT + offset_y;
         (left, top, col_width)
     }
 
@@ -1220,6 +1871,40 @@ impl GridView {
         let header_height = GRID_ROW_HEIGHT;
         let name_width = self.record_name_width();
         let col_width = self.record_col_width();
+        // The flattened record rows (fields plus expanded complex child rows) and each row's
+        // row-header expander state (`LightGrid.getRowState`).
+        let layout = Arc::new(self.record_rows());
+        let row_count = layout.len();
+        let complex_enabled = self.complex_enabled;
+        let complex_expanded = self
+            .record_view
+            .as_ref()
+            .map(|view| view.complex_expanded.clone())
+            .unwrap_or_default();
+        let complex_cache = Rc::clone(&self.complex_cache);
+        let row_expanders: Arc<Vec<(bool, bool)>> = Arc::new(
+            layout
+                .iter()
+                .map(|entry| {
+                    let columns = if complex_enabled {
+                        self.record_row_expandable_columns(entry.field, &entry.path)
+                    } else {
+                        Vec::new()
+                    };
+                    let has = !columns.is_empty();
+                    let all = has && columns.iter().all(|(_, expanded)| *expanded);
+                    (has, all)
+                })
+                .collect(),
+        );
+        let has_complex_rows = row_expanders.iter().any(|(has, _)| *has);
+        let complex_hint_expand = SharedString::from(t!("grid.complex.expand_hint").to_string());
+        let complex_hint_collapse =
+            SharedString::from(t!("grid.complex.collapse_hint").to_string());
+        let complex_row_hint_expand =
+            SharedString::from(t!("grid.complex.row_expand_hint").to_string());
+        let complex_row_hint_collapse =
+            SharedString::from(t!("grid.complex.row_collapse_hint").to_string());
 
         // The top header: an empty corner over the field-name column, then one "Row #N" header
         // per selected record (DBeaver's record-mode column headers). Only the panned-in window
@@ -1429,10 +2114,14 @@ impl GridView {
         let quick_filter = self.find_quick_filter.clone();
         let list = uniform_list(
             SharedString::from(format!("grid-record-rows-{grid_id}")),
-            field_count,
+            row_count,
             move |range, _window, _cx| {
                 range
-                    .map(|field| {
+                    .map(|layout_row| {
+                        let entry = layout[layout_row].clone();
+                        let field = entry.field;
+                        let is_child = !entry.path.is_empty();
+                        let depth = entry.path.len();
                         let column = &columns[field];
                         let align = column_aligns
                             .get(field)
@@ -1442,28 +2131,30 @@ impl GridView {
                         let row_selected = selection.as_ref().as_ref().is_some_and(|selection| {
                             let (start_row, end_row) = selection.rows();
                             let (start_col, end_col) = selection.cols();
-                            field >= start_row
-                                && field <= end_row
+                            layout_row >= start_row
+                                && layout_row <= end_row
                                 && start_col == 0
                                 && end_col + 1 == record_columns.len()
                         });
-                        let mut tip = column.name.clone();
-                        if !column.data_type.is_empty() {
-                            tip.push_str(&format!(" · {}", column.data_type));
-                        }
-                        if !column.comment.is_empty() {
-                            tip.push_str(&format!("\n{}", column.comment));
+                        let mut tip = entry.label.clone();
+                        if !is_child {
+                            if !column.data_type.is_empty() {
+                                tip.push_str(&format!(" · {}", column.data_type));
+                            }
+                            if !column.comment.is_empty() {
+                                tip.push_str(&format!("\n{}", column.comment));
+                            }
                         }
                         let mut name_cell = div()
                             .id(SharedString::from(format!(
-                                "grid-record-name-{grid_id}-{field}"
+                                "grid-record-name-{grid_id}-{layout_row}"
                             )))
                             .flex()
                             .items_center()
                             .h(px(GRID_ROW_HEIGHT))
                             .w(px(name_width))
                             .flex_none()
-                            .pl(px(8.0))
+                            .pl(px(if has_complex_rows { 4.0 } else { 8.0 }))
                             .pr(px(6.0))
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -1476,21 +2167,108 @@ impl GridView {
                                 theme.header_bg
                             }))
                             .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(if is_child {
+                                FontWeight::NORMAL
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .text_color(rgb(if row_selected {
                                 theme.grid_selection_text
+                            } else if is_child && entry.is_array_item {
+                                theme.text_muted
                             } else {
                                 theme.text
-                            }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .child(column.name.clone()),
-                            );
+                            }));
+                        if has_complex_rows {
+                            let (has_expander, all_expanded) = row_expanders
+                                .get(layout_row)
+                                .copied()
+                                .unwrap_or((false, false));
+                            if has_expander {
+                                let toggle_weak = action_weak.clone();
+                                let target_field = entry.field;
+                                let target_path = entry.path;
+                                let (icon, hint) = if all_expanded {
+                                    ("icons/chevron-down.svg", complex_row_hint_collapse.clone())
+                                } else {
+                                    ("icons/chevron-right.svg", complex_row_hint_expand.clone())
+                                };
+                                name_cell = name_cell.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "grid-record-row-ex-{grid_id}-{layout_row}"
+                                        )))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_none()
+                                        .w(px(grid_complex::COMPLEX_EXPANDER_WIDTH))
+                                        .h(px(15.0))
+                                        .rounded(px(2.0))
+                                        .cursor_pointer()
+                                        .tooltip(ui::text_tooltip(hint))
+                                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            move |_event: &MouseDownEvent, _window, cx| {
+                                                cx.stop_propagation();
+                                                let _ = toggle_weak.update(cx, |grid, cx| {
+                                                    grid.toggle_record_row(
+                                                        target_field,
+                                                        target_path,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        )
+                                        .on_click(|_event, _window, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(
+                                            svg()
+                                                .path(icon)
+                                                .w(px(10.0))
+                                                .h(px(10.0))
+                                                .flex_none()
+                                                .text_color(rgb(theme.text_muted)),
+                                        ),
+                                );
+                            } else {
+                                name_cell = name_cell.child(
+                                    div()
+                                        .w(px(grid_complex::COMPLEX_EXPANDER_WIDTH))
+                                        .h(px(15.0))
+                                        .flex_none(),
+                                );
+                            }
+                        }
+                        let label_indent = if is_child { depth as f32 * 10.0 } else { 0.0 };
+                        name_cell = name_cell.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .when(label_indent > 0.0, |label| label.pl(px(label_indent)))
+                                .child(entry.label.clone()),
+                        );
                         if row_selected {
                             name_cell = name_cell.text_color(rgb(theme.grid_selection_text));
+                        }
+                        if has_complex_rows
+                            && row_expanders.get(layout_row).is_some_and(|(has, _)| *has)
+                        {
+                            let toggle_weak = action_weak.clone();
+                            let target_field = entry.field;
+                            let target_path = entry.path;
+                            name_cell =
+                                name_cell.on_click(move |event: &ClickEvent, _window, cx| {
+                                    if event.click_count() >= 2 {
+                                        cx.stop_propagation();
+                                        let _ = toggle_weak.update(cx, |grid, cx| {
+                                            grid.toggle_record_row(target_field, target_path, cx);
+                                        });
+                                    }
+                                });
                         }
                         name_cell = name_cell.tooltip(ui::text_tooltip(tip));
 
@@ -1515,18 +2293,28 @@ impl GridView {
                                 }
                                 _ => None,
                             };
-                            let row_deleted = data_row.is_some_and(|data| deletes.contains(&data));
+                            let row_deleted =
+                                !is_child && data_row.is_some_and(|data| deletes.contains(&data));
                             let selected = selection
                                 .as_ref()
                                 .as_ref()
-                                .is_some_and(|selection| selection.contains(field, record));
-                            let staged = insert.and_then(|values| values.get(&field));
-                            let edited = data_row.and_then(|data| edits.get(&(data, field)));
-                            let editing_here = matches!(
-                                &editing_cell,
-                                Some((row, col, _)) if *row == display_row && *col == field
-                            );
-                            let pressing_here = !dragged && pressed == Some((field, record));
+                                .is_some_and(|selection| selection.contains(layout_row, record));
+                            let staged = if is_child {
+                                None
+                            } else {
+                                insert.and_then(|values| values.get(&field))
+                            };
+                            let edited = if is_child {
+                                None
+                            } else {
+                                data_row.and_then(|data| edits.get(&(data, field)))
+                            };
+                            let editing_here = !is_child
+                                && matches!(
+                                    &editing_cell,
+                                    Some((row, col, _)) if *row == display_row && *col == field
+                                );
+                            let pressing_here = !dragged && pressed == Some((layout_row, record));
                             let base_background = if row_deleted {
                                 theme.row_delete_bg
                             } else if insert.is_some() {
@@ -1556,45 +2344,82 @@ impl GridView {
                             } else {
                                 base_background
                             };
-                            let is_null = if insert.is_some() {
-                                !matches!(staged, Some(Some(_)))
-                            } else {
-                                match edited {
-                                    Some(Some(_)) => false,
-                                    Some(None) => true,
-                                    None => rows
-                                        .get(data_row.unwrap_or(usize::MAX))
-                                        .and_then(|values| values.get(source))
-                                        .is_none_or(|cell| matches!(cell, CellValue::Null)),
+                            // DBeaver's record-mode complex cells: top-level arrays/composites and
+                            // their expanded child rows render through the same value view as the
+                            // spreadsheet (empty array blank, expanded array `[N]`, composite
+                            // literal); child rows are blank unless the parent cell is expanded
+                            // for this record column.
+                            let complex_cell = resolve_record_complex_cell(
+                                complex_enabled,
+                                &complex_expanded,
+                                &complex_cache,
+                                &columns,
+                                &rows,
+                                &column_order,
+                                &edits,
+                                data_row,
+                                field,
+                                &entry.path,
+                                record,
+                            );
+                            let (is_null, display, complex_flags) = if is_child {
+                                match complex_cell {
+                                    Some(cell) => (
+                                        cell.is_null,
+                                        cell.display,
+                                        Some((cell.expandable, cell.expanded)),
+                                    ),
+                                    None => (true, String::new(), None),
                                 }
-                            };
-                            let display = if insert.is_some() {
-                                match staged {
-                                    Some(Some(value)) => value.clone(),
-                                    Some(None) => String::new(),
-                                    None => new_row_hints
-                                        .as_ref()
-                                        .and_then(|hints| hints.get(&column.name))
-                                        .map(|column| column.hint.clone())
-                                        .unwrap_or_else(|| "(Null)".to_string()),
-                                }
                             } else {
-                                match edited {
-                                    Some(Some(value)) => value.clone(),
-                                    Some(None) => String::new(),
-                                    None => {
-                                        if is_null {
-                                            String::new()
-                                        } else {
-                                            data_row
-                                                .and_then(|data| {
-                                                    rows.get(data)
-                                                        .and_then(|values| values.get(source))
-                                                })
-                                                .map(|cell| cell.as_display())
-                                                .unwrap_or_default()
+                                let plain_null = if insert.is_some() {
+                                    !matches!(staged, Some(Some(_)))
+                                } else {
+                                    match edited {
+                                        Some(Some(_)) => false,
+                                        Some(None) => true,
+                                        None => rows
+                                            .get(data_row.unwrap_or(usize::MAX))
+                                            .and_then(|values| values.get(source))
+                                            .is_none_or(|cell| matches!(cell, CellValue::Null)),
+                                    }
+                                };
+                                let plain_display = if insert.is_some() {
+                                    match staged {
+                                        Some(Some(value)) => value.clone(),
+                                        Some(None) => String::new(),
+                                        None => new_row_hints
+                                            .as_ref()
+                                            .and_then(|hints| hints.get(&column.name))
+                                            .map(|column| column.hint.clone())
+                                            .unwrap_or_else(|| "(Null)".to_string()),
+                                    }
+                                } else {
+                                    match edited {
+                                        Some(Some(value)) => value.clone(),
+                                        Some(None) => String::new(),
+                                        None => {
+                                            if plain_null {
+                                                String::new()
+                                            } else {
+                                                data_row
+                                                    .and_then(|data| {
+                                                        rows.get(data)
+                                                            .and_then(|values| values.get(source))
+                                                    })
+                                                    .map(|cell| cell.as_display())
+                                                    .unwrap_or_default()
+                                            }
                                         }
                                     }
+                                };
+                                match complex_cell {
+                                    Some(cell) => (
+                                        cell.is_null,
+                                        cell.display,
+                                        Some((cell.expandable, cell.expanded)),
+                                    ),
+                                    None => (plain_null, plain_display, None),
                                 }
                             };
                             let display = if display.contains(['\r', '\n', '\t']) {
@@ -1602,7 +2427,8 @@ impl GridView {
                             } else {
                                 display
                             };
-                            let bool_glyph = prefs.show_boolean_as_checkbox
+                            let bool_glyph = !is_child
+                                && prefs.show_boolean_as_checkbox
                                 && matches!(align, GridColumnAlign::Center)
                                 && !editing_here
                                 && !pressing_here
@@ -1614,13 +2440,69 @@ impl GridView {
                                 .w(px(col_width))
                                 .flex_none()
                                 .px(px(6.0))
+                                .when(is_child && matches!(align, GridColumnAlign::Left), |cell| {
+                                    cell.pl(px(6.0 + depth as f32 * 5.0))
+                                })
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .border_r_1()
                                 .border_b_1()
                                 .border_color(rgb(theme.grid_line))
                                 .bg(rgb(cell_background));
-                            if editing_temporal == Some((display_row, field)) {
+                            if let Some((expandable, expanded)) = complex_flags
+                                && expandable
+                                && !editing_here
+                                && !pressing_here
+                            {
+                                let toggle_weak = action_weak.clone();
+                                let target_field = field;
+                                let target_path = entry.path;
+                                let (icon, hint) = if expanded {
+                                    ("icons/chevron-down.svg", complex_hint_collapse.clone())
+                                } else {
+                                    ("icons/chevron-right.svg", complex_hint_expand.clone())
+                                };
+                                cell_element = cell_element.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "grid-record-ex-{grid_id}-{layout_row}-{record}"
+                                        )))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_none()
+                                        .w(px(13.0))
+                                        .h(px(13.0))
+                                        .mr(px(2.0))
+                                        .rounded(px(2.0))
+                                        .cursor_pointer()
+                                        .tooltip(ui::text_tooltip(hint))
+                                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            move |_event: &MouseDownEvent, _window, cx| {
+                                                cx.stop_propagation();
+                                                let _ = toggle_weak.update(cx, |grid, cx| {
+                                                    grid.toggle_record_complex_cell(
+                                                        target_field,
+                                                        target_path,
+                                                        record,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        )
+                                        .child(
+                                            svg()
+                                                .path(icon)
+                                                .w(px(10.0))
+                                                .h(px(10.0))
+                                                .flex_none()
+                                                .text_color(rgb(theme.text_muted)),
+                                        ),
+                                );
+                            }
+                            if !is_child && editing_temporal == Some((display_row, field)) {
                                 let toggle_weak = action_weak.clone();
                                 cell_element = cell_element.relative().pr(px(22.0)).child(
                                     div()
@@ -1655,7 +2537,7 @@ impl GridView {
                                         .child("…"),
                                 );
                             }
-                            if editing_enum == Some((display_row, field)) {
+                            if !is_child && editing_enum == Some((display_row, field)) {
                                 let toggle_weak = action_weak.clone();
                                 cell_element = cell_element.relative().pr(px(22.0)).child(
                                     div()
@@ -1745,7 +2627,9 @@ impl GridView {
                                     });
                             }
                             match &editing_cell {
-                                Some((row, col, input)) if *row == display_row && *col == field => {
+                                Some((row, col, input))
+                                    if !is_child && *row == display_row && *col == field =>
+                                {
                                     cell_element = cell_element.child(input.clone());
                                 }
                                 _ => {
@@ -2212,6 +3096,138 @@ mod tests {
                 anchor: (1, 0),
                 cursor: (1, 2)
             }]
+        );
+    }
+
+    #[test]
+    fn record_selection_rows_split_around_complex_child_rows() {
+        // Layout: field 0, an expanded complex child row, field 1, field 2.
+        let row_fields = vec![Some(0), None, Some(1), Some(2)];
+        let selection = CellSelection::single((0, 0), (3, 0));
+        let ranges = logical_ranges_for_rows(&[5], &selection, &row_fields, 10);
+        assert_eq!(
+            ranges,
+            vec![
+                CellRange {
+                    anchor: (5, 0),
+                    cursor: (5, 0)
+                },
+                CellRange {
+                    anchor: (5, 1),
+                    cursor: (5, 2)
+                },
+            ]
+        );
+        // A selection confined to display-only child rows has no logical cells.
+        let child = CellSelection::single((1, 0), (1, 0));
+        assert!(logical_ranges_for_rows(&[5], &child, &row_fields, 10).is_empty());
+    }
+
+    #[test]
+    fn record_complex_cell_resolves_nested_paths_and_parent_expansion() {
+        let column = |name: &str, ty: &str| dbear_core::ColumnInfo {
+            name: name.into(),
+            data_type: ty.into(),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            generated: false,
+            comment: String::new(),
+            complex: None,
+        };
+        let columns = vec![column("tags", "integer[]")];
+        let rows = vec![vec![CellValue::Text("{10,20}".into())]];
+        let column_order = vec![0usize];
+        let edits = BTreeMap::new();
+        let cache = Rc::new(RefCell::new(std::collections::HashMap::new()));
+        let root = ComplexPath::ROOT;
+        let mut expanded = BTreeMap::new();
+        expanded.insert((0usize, root), BTreeSet::from([0usize]));
+        // Expanded top-level array for record 0 renders `[N]` with the collapse icon.
+        let top = resolve_record_complex_cell(
+            true,
+            &expanded,
+            &cache,
+            &columns,
+            &rows,
+            &column_order,
+            &edits,
+            Some(0),
+            0,
+            &root,
+            0,
+        )
+        .unwrap();
+        assert_eq!(top.display, "[2]");
+        assert!(top.expandable && top.expanded && !top.is_null);
+        // A child row under the expanded cell resolves its element value.
+        let child_path = root.push(1).unwrap();
+        let child = resolve_record_complex_cell(
+            true,
+            &expanded,
+            &cache,
+            &columns,
+            &rows,
+            &column_order,
+            &edits,
+            Some(0),
+            0,
+            &child_path,
+            0,
+        )
+        .unwrap();
+        assert_eq!(child.display, "20");
+        assert!(!child.expandable && !child.expanded);
+        // Out-of-range elements and records whose parent cell is not expanded stay blank.
+        let missing = root.push(2).unwrap();
+        assert!(
+            resolve_record_complex_cell(
+                true,
+                &expanded,
+                &cache,
+                &columns,
+                &rows,
+                &column_order,
+                &edits,
+                Some(0),
+                0,
+                &missing,
+                0,
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_record_complex_cell(
+                true,
+                &expanded,
+                &cache,
+                &columns,
+                &rows,
+                &column_order,
+                &edits,
+                Some(0),
+                0,
+                &child_path,
+                1,
+            )
+            .is_none()
+        );
+        // Turning complex visualization off suppresses the complex cell view.
+        assert!(
+            resolve_record_complex_cell(
+                false,
+                &expanded,
+                &cache,
+                &columns,
+                &rows,
+                &column_order,
+                &edits,
+                Some(0),
+                0,
+                &root,
+                0,
+            )
+            .is_none()
         );
     }
 

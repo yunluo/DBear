@@ -35,11 +35,31 @@ impl GridView {
             return 0.0;
         }
         let mut digits = self.display_row_count().max(1).to_string().len();
-        // Expanded complex child rows are numbered `parent.child` (`2.1`), two extra glyphs.
-        if !self.complex_expanded.is_empty() {
-            digits += 2;
+        // Expanded complex child rows are numbered `parent.child[.grandchild]` (e.g. `2.1.3`):
+        // two extra glyphs per nesting level.
+        let depth = self
+            .complex_expanded
+            .values()
+            .flat_map(|columns| columns.iter())
+            .map(|(_, path)| path.len().max(1))
+            .max()
+            .unwrap_or(0);
+        if self.complex_enabled && depth > 0 {
+            digits += 2 * depth;
         }
-        (GRID_GUTTER_WIDTH + digits as f32 * 7.0).max(GRID_GUTTER_WIDTH)
+        let mut width = (GRID_GUTTER_WIDTH + digits as f32 * 7.0).max(GRID_GUTTER_WIDTH);
+        // DBeaver's row header reserves the expander icon's column for expandable rows
+        // (`GridRowRenderer.computeHeaderWidth`).
+        if self.complex_enabled
+            && self
+                .state
+                .columns
+                .iter()
+                .any(|column| column.complex.is_some() || column.data_type.trim().ends_with("[]"))
+        {
+            width += grid_complex::COMPLEX_EXPANDER_WIDTH;
+        }
+        width
     }
 
     /// A string/ReJSON key uses the page's text editor instead of the field/member table.

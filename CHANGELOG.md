@@ -16,11 +16,18 @@ Russian ones.
 
 - Data grid: DBeaver's "Visualize complex columns" expansion — PostgreSQL array and composite
   columns (and columns typed `type[]`) show an expand/collapse icon; expanding reveals child rows
-  (`1.1`, `1.2`, …) with array elements or composite fields (prefixed with their field names),
-  shared across expanded columns of the same row, and compatible with the Find All quick filter.
-  Child values can be selected and copied; Alt+Space (DBeaver's Open link) toggles booleans,
-  expands/collapses complex cells and opens URLs. The PostgreSQL driver resolves array/composite
-  type metadata from `pg_type`.
+  (`1.1`, `1.2`, `1.1.1`, …) with array elements or composite fields (prefixed with their field
+  names), shared across expanded columns of the same row, and compatible with the Find All quick
+  filter. Expansion is tracked per row path, so multi-dimensional arrays, arrays of composites
+  and composites containing arrays/composites expand recursively; rows with expandable cells get
+  a row-header expander (click toggles every expandable column of the row, double-clicking the
+  row number toggles too), Space toggles booleans/complex cells and `+`/`=`/`-` expand or
+  collapse the focused complex cell. Record view also expands array/composite fields per record
+  column with field-name/array-index row labels. Child values (grid and record view) can be
+  selected and copied; Alt+Space (DBeaver's Open link) toggles booleans, expands/collapses
+  complex cells and opens URLs. The PostgreSQL driver resolves array/composite type metadata from
+  `pg_type`. The new Options → 表格 → 可视化复杂列 switch (`grid_visualize_complex_columns`,
+  default on, settings version 31) turns complex visualization off so raw literals are shown.
 - Properties pane bottom bar: the search trigger (live name filter with DBeaver's LIKE masks),
   Filter settings dialog (enable + include/exclude masks), Configure columns dialog (column
   visibility with the required `#` column and Reset to defaults, persisted as
