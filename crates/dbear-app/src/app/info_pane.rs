@@ -510,13 +510,16 @@ impl SidebarHost {
 
 impl Render for SidebarHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let (theme, _tree, search) = match self.app.upgrade() {
+        let (theme, _tree, search, header_height) = match self.app.upgrade() {
             Some(app) => {
                 let app = app.read(cx);
                 (
                     app.theme,
                     app.tree_pane.clone(),
                     app.tree_search_input.clone(),
+                    // The navigator heading shares its row with the editor tab strip, so its
+                    // border lines up with the tabs' bottom edge in both layouts.
+                    app.main_tab_bar_height(),
                 )
             }
             None => return div().into_any_element(),
@@ -569,7 +572,7 @@ impl Render for SidebarHost {
                             .items_center()
                             .gap_1()
                             .w_full()
-                            .h(px(28.0))
+                            .h(px(header_height))
                             .px_2()
                             .bg(rgb(theme.toolbar_bg))
                             .border_b_1()
