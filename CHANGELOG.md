@@ -15,6 +15,7 @@ Russian ones.
 ### Fixed
 
 - Oracle: an unsorted table page no longer adds `ORDER BY <primary key>`. Matching DBeaver's default `OrderingPolicy.DEFAULT`, the first page stays in Oracle's natural order instead of sorting the whole table before `FETCH NEXT` returns it, which could trip the connection call timeout on a large table.
+- PostgreSQL and MySQL/MariaDB unsorted table pages also keep the engine's natural order instead of adding `ORDER BY <primary key>`, and SQL Server uses the constant `ORDER BY (SELECT NULL)` required by `OFFSET … FETCH` (matching the ODBC path) rather than ordering by the primary key. Like the Oracle fix, this follows DBeaver's default `OrderingPolicy.DEFAULT` and avoids sorting large or partitioned tables when opening them.
 
 ## [0.1.28] - 2026-12-22
 

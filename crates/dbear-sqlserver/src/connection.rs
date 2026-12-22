@@ -625,20 +625,11 @@ impl Connection for SqlServerConnection {
             .and_then(|value| value.parse::<u64>().ok())
         };
 
-        let order = if page.order_by.is_empty() {
-            let primary_keys: Vec<String> = columns
-                .iter()
-                .filter(|column| column.primary_key)
-                .map(|column| quote_identifier(&column.name))
-                .collect();
-            if primary_keys.is_empty() {
-                " ORDER BY (SELECT NULL)".to_string()
-            } else {
-                format!(" ORDER BY {}", primary_keys.join(", "))
-            }
-        } else {
-            order_clause(&page)
-        };
+        // `OFFSET ... FETCH` requires an `ORDER BY`. An unsorted page uses a constant order so
+        // SQL Server does not sort the table before taking the first page (DBeaver's default
+        // `OrderingPolicy.DEFAULT`; ODBC SQL Server uses the same trick). Ordering by the
+        // primary key could force a sort on a large or partitioned table.
+        let order = page_order(&page);
 
         let sql = format!(
             "SELECT * FROM {qualified}{where_clause}{order} \
@@ -3487,9 +3478,33 @@ pub(crate) fn privilege_set(
         .collect()
 }
 
+/// `OFFSET`/`FETCH` requires an `ORDER BY`. An unsorted page uses a constant order so SQL Server
+/// does not sort the table before taking the first page (DBeaver's default
+/// `OrderingPolicy.DEFAULT`); a user-requested sort keeps its explicit columns.
+fn page_order(page: &PageRequest) -> String {
+    if page.order_by.is_empty() {
+        " ORDER BY (SELECT NULL)".to_string()
+    } else {
+        order_clause(page)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsorted_page_uses_a_constant_order() {
+        assert_eq!(
+            page_order(&PageRequest::new(0, 100)),
+            " ORDER BY (SELECT NULL)"
+        );
+        let sorted = PageRequest::new(0, 100).with_order_by(vec![dbear_core::SortColumn {
+            column: "name".to_string(),
+            descending: true,
+        }]);
+        assert_eq!(page_order(&sorted), " ORDER BY [name] DESC");
+    }
 
     #[test]
     fn creates_a_table_mapped_from_mysql() {

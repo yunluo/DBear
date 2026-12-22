@@ -978,14 +978,11 @@ impl Connection for MysqlConnection {
             .ok()
         };
 
-        // A page with no sort of its own is ordered by the primary key: MySQL does not promise
-        // any order without `ORDER BY`, and a reload after a write (or a new row's insert) then
-        // shows the same rows in a different order — "the sorting got shuffled".
-        let order = if page.order_by.is_empty() {
-            default_order_clause(&columns)
-        } else {
-            order_clause(&page)
-        };
+        // An unsorted page keeps the engine's natural order, matching DBeaver's default
+        // `OrderingPolicy.DEFAULT` (no ORDER BY until the user sorts). A default
+        // `ORDER BY <primary key>` can make a large or partitioned table sort before `LIMIT`
+        // takes the first page instead of streaming it from the clustered index.
+        let order = order_clause(&page);
         // StarRocks rejects a bound parameter in LIMIT/OFFSET ("using parameter(?) as limit or
         // offset not supported"). The values are internal page numbers, never user SQL, so write
         // them into the statement for that engine; MySQL/MariaDB keep the prepared form.
@@ -3790,22 +3787,6 @@ pub(crate) fn text_statement(sql: &str, binds: &[BoundValue<'_>]) -> String {
     out
 }
 
-/// Order an unsorted page by its primary key, so paging and the reload after a write are stable.
-/// MySQL does not guarantee row order without `ORDER BY`; a table with no primary key keeps the
-/// engine's natural order.
-fn default_order_clause(columns: &[ColumnInfo]) -> String {
-    let keys: Vec<String> = columns
-        .iter()
-        .filter(|column| column.primary_key)
-        .map(|column| quote_identifier(&column.name))
-        .collect();
-    if keys.is_empty() {
-        String::new()
-    } else {
-        format!(" ORDER BY {}", keys.join(", "))
-    }
-}
-
 /// Build the ` ORDER BY ...` fragment for a page request, or an empty string when unsorted.
 fn order_clause(page: &PageRequest) -> String {
     if page.order_by.is_empty() {
@@ -4646,14 +4627,14 @@ mod foreign_key_rule_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellKind, Engine, column_sql, default_order_clause, filter_clause, format_default,
-        index_sql, is_fractional_type, order_clause, parse_show_column_type, returns_result_set,
-        schema_sql, split_statements, table_options_sql, trigger_sql,
+        CellKind, Engine, column_sql, filter_clause, format_default, index_sql, is_fractional_type,
+        order_clause, parse_show_column_type, returns_result_set, schema_sql, split_statements,
+        table_options_sql, trigger_sql,
     };
     use dbear_core::{
-        CheckDef, ColumnDef, ColumnInfo, FilterCondition, FilterConjunction, FilterGroup,
-        FilterNode, FilterOperator, IndexColumnDef, IndexDef, PageRequest, SortColumn,
-        TableOptions, TableSchema, TriggerDef,
+        CheckDef, ColumnDef, FilterCondition, FilterConjunction, FilterGroup, FilterNode,
+        FilterOperator, IndexColumnDef, IndexDef, PageRequest, SortColumn, TableOptions,
+        TableSchema, TriggerDef,
     };
 
     #[test]
@@ -5252,31 +5233,6 @@ mod tests {
     #[test]
     fn order_by_is_empty_when_unsorted() {
         assert_eq!(order_clause(&PageRequest::new(0, 10)), "");
-    }
-
-    #[test]
-    fn an_unsorted_page_orders_by_its_primary_key() {
-        let column = |name: &str, primary_key: bool| ColumnInfo {
-            name: name.to_string(),
-            data_type: "int".to_string(),
-            nullable: false,
-            primary_key,
-            auto_increment: false,
-            generated: false,
-            comment: String::new(),
-            complex: None,
-        };
-        assert_eq!(
-            default_order_clause(&[column("id", true), column("name", false)]),
-            " ORDER BY `id`"
-        );
-        // A composite key keeps every part, in column order.
-        assert_eq!(
-            default_order_clause(&[column("tenant", true), column("id", true)]),
-            " ORDER BY `tenant`, `id`"
-        );
-        // Without a primary key the engine's natural order is left alone.
-        assert_eq!(default_order_clause(&[column("name", false)]), "");
     }
 
     #[test]

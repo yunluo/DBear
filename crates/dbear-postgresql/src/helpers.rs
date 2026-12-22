@@ -354,23 +354,11 @@ pub(crate) fn build_fetch_page_sql(
             .join(", ")
     };
 
-    // With no sort of the user's, page by the primary key (index-backed). A table without a key
-    // and a view keep the engine's natural order: `ORDER BY ctid` would sort the whole large
-    // table before `LIMIT` takes the first page, which is what times out when opening it.
-    let order = if !page.order_by.is_empty() {
-        order_clause(page, Some(TABLE_ALIAS))
-    } else {
-        let primary: Vec<String> = columns
-            .iter()
-            .filter(|column| column.primary_key)
-            .map(|column| format!("{TABLE_ALIAS}.{}", quote_identifier(&column.name)))
-            .collect();
-        if primary.is_empty() {
-            String::new()
-        } else {
-            format!(" ORDER BY {}", primary.join(", "))
-        }
-    };
+    // With no sort of the user's, keep PostgreSQL's natural order, matching DBeaver's default
+    // `OrderingPolicy.DEFAULT` (no ORDER BY until the user sorts). Adding a default
+    // `ORDER BY <primary key>` can sort a whole large or partitioned table before `LIMIT` takes
+    // the first page whenever the planner does not pick the key's index scan.
+    let order = order_clause(page, Some(TABLE_ALIAS));
 
     format!(
         "SELECT {projection} FROM {qualified} AS {TABLE_ALIAS}{where_clause}{order} LIMIT {} OFFSET {}",
@@ -970,24 +958,23 @@ mod tests {
         );
         assert!(sql.contains("LIMIT 25 OFFSET 25"));
 
-        // 4. Default sort with primary key: when page.order_by is empty, the primary key column
-        // must also be qualified with _rg_t so default initial page loading doesn't sort by text.
+        // 4. An unsorted initial page keeps the engine's natural order even when the table has a
+        // primary key (DBeaver's default `OrderingPolicy.DEFAULT`): sorting a whole large table
+        // before LIMIT takes its first page is what times out when opening it.
         let page_default = PageRequest::new(0, 100);
-        let sql = build_fetch_page_sql("\"public\".\"users\"", &columns, &page_default, "");
-        assert!(
-            sql.contains("ORDER BY _rg_t.\"id\""),
-            "Expected primary key qualified order, got: {sql}"
-        );
-
-        // 5. Default page without a primary key keeps natural order: sorting a whole table by
-        // ctid just to take its first page is what timed out on a large table.
-        let mut non_pk_cols = columns.clone();
-        non_pk_cols[0].primary_key = false;
-        let sql = build_fetch_page_sql("\"public\".\"logs\"", &non_pk_cols, &page_default, "");
-        assert!(
-            !sql.contains("ORDER BY"),
-            "Expected no ORDER BY without a primary key, got: {sql}"
-        );
+        for sql in [
+            build_fetch_page_sql("\"public\".\"users\"", &columns, &page_default, ""),
+            {
+                let mut non_pk_cols = columns.clone();
+                non_pk_cols[0].primary_key = false;
+                build_fetch_page_sql("\"public\".\"logs\"", &non_pk_cols, &page_default, "")
+            },
+        ] {
+            assert!(
+                !sql.contains("ORDER BY"),
+                "Expected no ORDER BY for an unsorted page, got: {sql}"
+            );
+        }
     }
 
     #[test]
