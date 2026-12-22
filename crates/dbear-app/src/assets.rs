@@ -407,6 +407,20 @@ impl AssetSource for Assets {
             "icons/run.svg" => Some(include_bytes!("../assets/icons/run.svg")),
             "icons/activity.svg" => Some(include_bytes!("../assets/icons/activity.svg")),
             "icons/lock.svg" => Some(include_bytes!("../assets/icons/lock.svg")),
+            "icons/sql_commit.svg" => Some(include_bytes!("../assets/icons/sql_commit.svg")),
+            "icons/sql_rollback.svg" => Some(include_bytes!("../assets/icons/sql_rollback.svg")),
+            "icons/txn_auto.svg" => Some(include_bytes!("../assets/icons/txn_auto.svg")),
+            "icons/txn_log.svg" => Some(include_bytes!("../assets/icons/txn_log.svg")),
+            "icons/sql_readonly.svg" => Some(include_bytes!("../assets/icons/sql_readonly.svg")),
+            "icons/tree_unlocked.svg" => Some(include_bytes!("../assets/icons/tree_unlocked.svg")),
+            "icons/script.svg" => Some(include_bytes!("../assets/icons/script.svg")),
+            "icons/sql_script_recent.svg" => {
+                Some(include_bytes!("../assets/icons/sql_script_recent.svg"))
+            }
+            "icons/sql_script_create.svg" => {
+                Some(include_bytes!("../assets/icons/sql_script_create.svg"))
+            }
+            "icons/sql_console.svg" => Some(include_bytes!("../assets/icons/sql_console.svg")),
             "icons/zap.svg" => Some(include_bytes!("../assets/icons/zap.svg")),
             _ => None,
         };

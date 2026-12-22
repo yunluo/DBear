@@ -256,6 +256,9 @@ impl AppView {
                     session: None,
                 }),
                 busy: false,
+                execute_count: 0,
+                update_count: 0,
+                started: Some(std::time::Instant::now()),
             });
         }
         let tx = tab.tx.as_mut()?;
@@ -272,6 +275,8 @@ impl AppView {
         &mut self,
         index: usize,
         session: Box<dyn ScriptSession>,
+        executed: u32,
+        succeeded: u32,
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(tab) = self.queries.get_mut(index)
@@ -282,6 +287,8 @@ impl AppView {
                 session: None,
             });
             guard.restore(session);
+            tx.execute_count = tx.execute_count.saturating_add(executed);
+            tx.update_count = tx.update_count.saturating_add(succeeded);
             cx.notify();
             return;
         }

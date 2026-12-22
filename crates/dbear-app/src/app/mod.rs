@@ -30,12 +30,12 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Corners,
     CursorStyle, DismissEvent, DispatchPhase, Div, DragMoveEvent, Entity, ExternalPaths,
     FocusHandle, FontWeight, HighlightStyle, ImageSource, KeyBinding, KeyDownEvent, Keystroke,
-    ListHorizontalSizingBehavior, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta,
-    ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription,
-    Svg, TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size,
-    svg, uniform_list,
+    ListHorizontalSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta, ScrollEvent,
+    ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription, Svg,
+    TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle, WindowId,
+    WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size, svg,
+    uniform_list,
 };
 
 use self::user::UserScope;
@@ -55,11 +55,10 @@ use crate::theme::{ConnectionColor, Theme, UserTheme};
 // The in-place date/time picker is built from gpui-kit: the calendar supplies the date half
 // (day/month/year views, navigation, selection and localization) and the `TimeField` the time
 // half (segmented hours/minutes/seconds with keyboard editing).
-use gpui_kit::component::GlobalState;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::calendar::CalendarState;
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::menu::{AppMenuBar, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState, TimePrecision};
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
@@ -188,7 +187,16 @@ gpui::actions!(
         DisconnectAll,
         OpenSettings,
         OpenAbout,
-        FormatSql
+        FormatSql,
+        OpenFileMenu,
+        OpenEditMenu,
+        OpenNavigateMenu,
+        OpenSearchMenu,
+        OpenSqlEditorMenu,
+        OpenDatabaseMenu,
+        OpenWindowMenu,
+        OpenHelpMenu,
+        OpenMetadataSearch
     ]
 );
 
@@ -3035,10 +3043,13 @@ pub struct AppView {
     session_signature_saved: u64,
     session_save_pending: bool,
     runtime: Arc<Runtime>,
-    /// The DBeaver-style menu bar rendered under the titlebar. Its items are gpui actions read
-    /// from `set_menus`; the handlers live in `AppView::new` (app level) and in the root
-    /// `on_action` (view level, for the ones needing the window).
-    menu_bar: Entity<AppMenuBar>,
+    /// The DBeaver-style menu bar rendered under the titlebar: the menu currently open (if any),
+    /// its kit popup entity + dismiss subscription, and the title buttons' bottom-left anchors
+    /// recorded by prepaint so the popup opens directly beneath the right title.
+    app_menu: Option<menu_bar::AppMenu>,
+    app_menu_view: Option<Entity<PopupMenu>>,
+    app_menu_sub: Option<Subscription>,
+    app_menu_anchors: Rc<RefCell<Vec<Point<Pixels>>>>,
     /// Each table grid's sub-tab (数据/属性/DDL) and the lazily-loaded pages behind 属性 and DDL,
     /// keyed by grid id. DBeaver's table-editor layout without touching the grid itself.
     grid_sub_tabs: std::collections::HashMap<u64, GridSubTab>,
@@ -3330,6 +3341,13 @@ pub struct AppView {
     /// Whether the New Connection engine dropdown is open, and where its button sits.
     connect_menu_open: bool,
     connect_menu_anchor: Rc<RefCell<Point<Pixels>>>,
+    /// The main toolbar's connection / schema selector popup: the kit menu entity, its dismiss
+    /// subscription, the anchor point it opened under, and the two selector buttons' bounds.
+    toolbar_scope_popup_view: Option<Entity<PopupMenu>>,
+    toolbar_scope_popup_sub: Option<Subscription>,
+    toolbar_scope_popup_position: Option<Point<Pixels>>,
+    toolbar_connection_anchor: Rc<RefCell<Point<Pixels>>>,
+    toolbar_schema_anchor: Rc<RefCell<Point<Pixels>>>,
     object_pane: Option<Entity<ObjectPane>>,
     tab_bar: Entity<TabBar>,
     tree_pane: Entity<TreePane>,
@@ -4027,6 +4045,7 @@ mod info_pane;
 mod keymap;
 pub(crate) mod line_edit;
 mod list_ops;
+mod menu_bar;
 mod metadata_search;
 mod objects;
 mod optimize;
@@ -4391,11 +4410,13 @@ impl AppView {
             (**cx).on_action(move |_: &OpenAbout, cx: &mut App| {
                 let _ = weak.update(cx, |view, cx| view.open_about(cx));
             });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &OpenMetadataSearch, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.start_metadata_search(cx));
+            });
         }
         let app = cx.weak_entity();
         let app_entity = cx.entity();
-        // The menu bar reads the app's menus (`set_menus`) and only needs the App-level cx.
-        let menu_bar = AppMenuBar::new(&mut **cx);
         let tree_pane = cx.new(|cx| TreePane::new(app.clone(), cx));
         let sidebar_host = cx.new(|cx| SidebarHost::new(app.clone(), &app_entity, cx));
         let info_pane = cx.new(|cx| InfoPane::new(app.clone(), &app_entity, &tree_pane, cx));
@@ -4419,7 +4440,10 @@ impl AppView {
             session_signature_saved: 0,
             session_save_pending: false,
             runtime,
-            menu_bar,
+            app_menu: None,
+            app_menu_view: None,
+            app_menu_sub: None,
+            app_menu_anchors: Rc::new(RefCell::new(Vec::new())),
             grid_sub_tabs: std::collections::HashMap::new(),
             grid_ddl: std::collections::HashMap::new(),
             grid_ddl_editors: std::collections::HashMap::new(),
@@ -4634,6 +4658,11 @@ impl AppView {
             theme_menu_anchor: Rc::new(RefCell::new(Point::default())),
             connect_menu_open: false,
             connect_menu_anchor: Rc::new(RefCell::new(Point::default())),
+            toolbar_scope_popup_view: None,
+            toolbar_scope_popup_sub: None,
+            toolbar_scope_popup_position: None,
+            toolbar_connection_anchor: Rc::new(RefCell::new(Point::default())),
+            toolbar_schema_anchor: Rc::new(RefCell::new(Point::default())),
             object_pane: None,
             tab_bar: cx.new(|_| TabBar::new(app.clone())),
             tree_pane,
@@ -5236,10 +5265,9 @@ impl AppView {
         }
         self.language = language;
         rust_i18n::set_locale(language.locale());
-        // The menu bar bakes its labels at `set_menus` time, so it follows the locale like the
-        // rest of the baked text above.
-        install_app_menus(&mut **cx);
-        self.menu_bar.update(cx, |bar, cx| bar.reload(cx));
+        // The menu bar resolves its labels when a menu opens, so an open popup is rebuilt (closed)
+        // to pick up the new language at once.
+        self.close_app_menu(cx);
         self.sync_search_placeholders(cx);
         self.schedule_settings_save(cx);
         self.notify_object_pane(cx);
@@ -6938,53 +6966,6 @@ fn vscode_style(color: u32) -> gpui_kit::component::highlighter::ThemeStyle {
 /// editor highlight theme. The wrapped SQL editor (gpui-kit's `Editor`) takes these from the global
 /// `highlight_theme`. The SQL syntax colors are intentionally left at gpui-kit's default palette so
 /// the editor matches the table info pane's DDL view, which renders with that same palette.
-/// The DBeaver-style top menu bar's menus (数据库 / 编辑 / 查询 / 窗口 / 帮助). Labels resolve
-/// through `t!` at build time, so a language change rebuilds (see `set_language`) and reloads
-/// the bar's entities. Every item dispatches an existing action; the handlers live at app level
-/// in `AppView::new` and at view level on the root div (`FormatSql`).
-fn app_menus() -> Vec<Menu> {
-    vec![
-        Menu::new(t!("menu.database")).items([
-            MenuItem::action(t!("main.new_connection"), NewConnection),
-            MenuItem::action(t!("menu.disconnect_all"), DisconnectAll),
-            MenuItem::separator(),
-            MenuItem::action(t!("menu.refresh"), RefreshPage),
-        ]),
-        Menu::new(t!("menu.edit")).items([
-            MenuItem::action(t!("menu.format_sql"), FormatSql),
-            MenuItem::action(t!("query.run_selected"), RunSelectedQuery),
-        ]),
-        Menu::new(t!("menu.query")).items([
-            MenuItem::action(t!("main.new_query"), NewQueryTab),
-            MenuItem::action(t!("query.run"), RunQuery),
-            MenuItem::action(t!("query.run_script"), RunScript),
-            MenuItem::action(t!("query.explain"), ExplainQuery),
-            MenuItem::action(t!("query.save"), SaveQuery),
-        ]),
-        Menu::new(t!("menu.window")).items([
-            MenuItem::action(t!("tab.close"), CloseActiveTab),
-            MenuItem::action(t!("tab.close_other"), CloseOtherTabs),
-            MenuItem::action(t!("tab.close_all"), CloseAllTabs),
-            MenuItem::separator(),
-            MenuItem::action(t!("menu.next_tab"), NextTab),
-            MenuItem::action(t!("menu.prev_tab"), PrevTab),
-            MenuItem::separator(),
-            MenuItem::action(t!("menu.options"), OpenSettings),
-        ]),
-        Menu::new(t!("menu.help")).items([MenuItem::action(t!("menu.about"), OpenAbout)]),
-    ]
-}
-
-/// Install the menu bar's menus into both stores that read them: gpui's platform state (native
-/// integration) and gpui-kit's `GlobalState`, which the `AppMenuBar` actually renders from —
-/// `cx.set_menus` never touches the latter.
-pub(crate) fn install_app_menus(cx: &mut App) {
-    cx.set_menus(app_menus());
-    GlobalState::init(cx);
-    let owned = app_menus().into_iter().map(|menu| menu.owned()).collect();
-    GlobalState::global_mut(cx).set_app_menus(owned);
-}
-
 fn install_editor_highlight_theme(theme: Theme, cx: &mut App) {
     use gpui::Hsla;
     use gpui_kit::component::ThemeMode;
@@ -7425,17 +7406,36 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
                 this.format_query(window, cx);
             }))
+            // Alt+letter menu mnemonics (DBeaver's File/Edit/Navigate/Search/SQL Editor/Database/
+            // Window/Help accelerators). Bound through keymap.rs like every other shortcut.
+            .on_action(cx.listener(|this, _: &OpenFileMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::File, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenEditMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::Edit, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenNavigateMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::Navigate, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSearchMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::Search, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSqlEditorMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::SqlEditor, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDatabaseMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::Database, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenWindowMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::Window, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenHelpMenu, window, cx| {
+                this.open_menu_from_shortcut(menu_bar::AppMenu::Help, window, cx);
+            }))
             // The titlebar must stay the root's first child — it owns the top drag/inset area of
-            // the kit's client-side frame; the menu bar renders under it, DBeaver-style. The bar
-            // itself renders `size_full`, so it is clamped to a fixed menu-strip height here —
-            // otherwise its full-size div would swallow the whole column's layout.
+            // the kit's client-side frame; the menu bar renders under it, DBeaver-style.
             .child(self.render_titlebar(cx))
-            .child(
-                div()
-                    .h(px(24.0))
-                    .overflow_hidden()
-                    .child(self.menu_bar.clone()),
-            )
+            .child(self.render_menu_bar(cx))
             .child(self.render_main_toolbar(cx))
             .child(body)
             .child(self.render_status_bar(window_radii, cx));
@@ -7450,6 +7450,17 @@ impl Render for AppView {
 
         if self.connect_menu_open {
             root = root.child(self.render_connect_menu(cx));
+        }
+
+        if let Some(view) = self.app_menu_view.clone() {
+            root = root.child(ui::popup_menu_layer(view, self.app_menu_position()));
+        }
+
+        if let (Some(view), Some(position)) = (
+            self.toolbar_scope_popup_view.clone(),
+            self.toolbar_scope_popup_position,
+        ) {
+            root = root.child(ui::popup_menu_layer(view, position));
         }
 
         if let (Some(menu), Some(view)) =

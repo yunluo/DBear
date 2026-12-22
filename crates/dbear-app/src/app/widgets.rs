@@ -3344,7 +3344,7 @@ impl AppView {
 
     /// Like [`Self::grid_menu_action`], for grid actions that also take the window (editing a
     /// value, adding or duplicating a row, switching the record/calc view).
-    fn grid_window_menu_action(
+    pub(super) fn grid_window_menu_action(
         grid: &Entity<GridView>,
         action: impl Fn(&mut GridView, &mut Window, &mut Context<'_, GridView>) + 'static,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {

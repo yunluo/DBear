@@ -37,7 +37,7 @@ use gpui::{
 };
 use gpui_kit::component::TitleBar;
 
-use crate::app::{AppView, install_app_menus};
+use crate::app::AppView;
 use crate::assets::Assets;
 use crate::runtime::Runtime;
 
@@ -84,10 +84,6 @@ fn main() {
         #[cfg(target_os = "macos")]
         dock_icon::install();
         gpui_kit::init(cx);
-        // The DBeaver-style menu bar: `gpui_kit::init` already registered the menu bar's keys
-        // (menu::init), so only the menus themselves are needed here. Re-run on a language
-        // change (see `AppView::set_language`).
-        install_app_menus(cx);
         // The kit's client-side window frame takes its corner radii from the theme, which defaults
         // to a square frame. A server-decorated window (Windows, macOS) stays square, and a tiled
         // or maximized window drops the radii, so this only rounds a client-decorated window's own

@@ -14,6 +14,19 @@ Russian ones.
 
 ### Added
 
+- Menu bar and main toolbar aligned with DBeaver 26.0.2: the top menus are now File, Edit,
+  Navigate, Search, SQL Editor, Database, Window and Help with Alt+F/E/N/A/S/D/W/H mnemonics,
+  icons, shortcut hints, submenus, checked/disabled states, hover switching and click-outside
+  dismissal. Menu items follow DBeaver's plugin.xml and live menus (Recent editors / New / Save /
+  Save As / Save All / Close / Refresh / Import / Export / Properties / Exit; Edit operations,
+  Format and data-row commands; Navigate's Data submenu; Search... (Ctrl+H) and DB Metadata;
+  SQL Editor open/execute/explain/save/layout/context; Database connections/transactions/read-only;
+  Window navigation and Preferences; About and Help Contents). The main toolbar follows
+  DBeaver's four coolbar groups: New Connection▾, Connect / Invalidate-Reconnect / Disconnect,
+  SQL▾, Commit▾, Rollback▾, Auto-commit▾, the transaction monitor box (N/A / Auto / None /
+  modifying-statement count, with totals and uptime in its tooltip and click-to-open history),
+  Transaction log, the read-only toggle and the Active Connection▾ / Active Schema-Database▾
+  selectors, using DBeaver's own transaction and SQL icons.
 - Data grid: DBeaver's "Visualize complex columns" expansion — PostgreSQL array and composite
   columns (and columns typed `type[]`) show an expand/collapse icon; expanding reveals child rows
   (`1.1`, `1.2`, `1.1.1`, …) with array elements or composite fields (prefixed with their field

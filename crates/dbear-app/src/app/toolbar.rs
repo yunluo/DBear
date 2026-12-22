@@ -1,4 +1,5 @@
 use super::*;
+use gpui::Focusable as _;
 
 /// Width of one titlebar icon button (theme / repository / settings).
 const TITLEBAR_ICON_BUTTON: f32 = 34.0;
@@ -218,18 +219,58 @@ impl AppView {
             .is_some_and(|query| query.running);
         let tx_ready = tx_open && !tx_busy && !query_running;
         let tx_mode_enabled = tx_supported && !tx_open;
-        let (mode_label, mode_hint) = if tx_manual {
-            (
-                t!("tx.mode_manual").to_string(),
-                t!("tx.mode_manual_hint").to_string(),
-            )
+        let mode_label = if tx_manual {
+            t!("tx.mode_manual").to_string()
         } else {
-            (
-                t!("tx.mode_auto").to_string(),
-                t!("tx.mode_auto_hint").to_string(),
-            )
+            t!("tx.mode_auto").to_string()
         };
         let (connection_label, database_label) = self.toolbar_scope_labels(cx);
+
+        // The connection/schema selectors follow the active SQL editor: DBeaver's DataSource
+        // Selector only lets editors that adapt IDataSourceContainerUpdate switch.
+        let query_scope = self
+            .active_query
+            .and_then(|index| self.queries.get(index))
+            .filter(|tab| tab.batch.is_none());
+        let scope_connection = query_scope.and_then(|tab| tab.connection_index);
+        let scope_supports_schemas = scope_connection
+            .is_some_and(|index| self.driver_supports(index, DriverCapability::Schemas));
+        let can_pick_connection = query_scope.is_some();
+        let can_pick_second = query_scope.is_some()
+            && scope_connection.is_some()
+            && if scope_supports_schemas {
+                query_scope.is_some_and(|tab| tab.database.is_some())
+            } else {
+                true
+            };
+        let scope_kind = if scope_supports_schemas {
+            ScopePopupKind::Schema
+        } else {
+            ScopePopupKind::Database
+        };
+        let scope_tooltip = if scope_supports_schemas {
+            t!("main.scope_schema_tip").to_string()
+        } else {
+            t!("main.scope_database_tip").to_string()
+        };
+
+        let readonly_connection = selected_connections.first().copied();
+        let readonly_name = readonly_connection
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.name.clone());
+        let readonly_on = readonly_connection
+            .and_then(|index| self.connections.get(index))
+            .is_some_and(|node| node.profile.settings.read_only);
+        let readonly_icon = if readonly_on {
+            "icons/sql_readonly.svg"
+        } else {
+            "icons/tree_unlocked.svg"
+        };
+        let readonly_tooltip = match (&readonly_name, readonly_on) {
+            (Some(name), true) => t!("main.readonly_make_writable", name = name).to_string(),
+            (Some(name), false) => t!("main.readonly_make_readonly", name = name).to_string(),
+            (None, _) => t!("main.readonly_connection").to_string(),
+        };
 
         let mut bar = div()
             .flex()
@@ -297,7 +338,7 @@ impl AppView {
             .child(main_separator(theme, separator_height))
             .child(self.main_button(
                 "main-query",
-                "icons/queries.svg",
+                "icons/script.svg",
                 "SQL".to_string(),
                 MainButtonState {
                     active: false,
@@ -309,7 +350,7 @@ impl AppView {
             .child(main_separator(theme, separator_height))
             .child(self.main_button(
                 "main-commit",
-                "icons/check.svg",
+                "icons/sql_commit.svg",
                 t!("tx.commit").to_string(),
                 MainButtonState {
                     active: false,
@@ -320,7 +361,7 @@ impl AppView {
             ))
             .child(self.main_button(
                 "main-rollback",
-                "icons/undo.svg",
+                "icons/sql_rollback.svg",
                 t!("tx.rollback").to_string(),
                 MainButtonState {
                     active: false,
@@ -331,26 +372,58 @@ impl AppView {
             ))
             .child(self.main_icon_button(
                 "main-tx-mode",
-                "icons/transaction.svg",
-                mode_label.clone(),
+                "icons/txn_auto.svg",
+                mode_label,
                 tx_mode_enabled,
                 tx_manual,
                 true,
                 cx.listener(|this, _event, _window, cx| this.tx_toggle_mode(cx)),
             ))
-            .child(self.tx_mode_field(tx_manual, tx_open, tx_mode_enabled, mode_hint, cx))
-            .child(main_separator(theme, separator_height))
-            .child(self.toolbar_scope_field(
-                "main-scope-connection",
-                "icons/connection.svg",
-                connection_label,
-                t!("main.current_connection").to_string(),
+            .child(self.toolbar_tx_monitor_box(cx))
+            .child(self.main_icon_button(
+                "main-tx-log",
+                "icons/txn_log.svg",
+                t!("menu.database.transaction_log").to_string(),
+                true,
+                false,
+                true,
+                cx.listener(|this, _event, _window, cx| this.select_main_tab(MainTab::History, cx)),
             ))
-            .child(self.toolbar_scope_field(
-                "main-scope-database",
-                "icons/database.svg",
-                database_label,
-                t!("main.current_database").to_string(),
+            .child(self.main_icon_button(
+                "main-readonly",
+                readonly_icon,
+                readonly_tooltip,
+                readonly_connection.is_some(),
+                readonly_on,
+                false,
+                cx.listener(|this, _event, _window, cx| this.toggle_connection_readonly(cx)),
+            ))
+            .child(main_separator(theme, separator_height))
+            .child(Self::anchored_toolbar_item(
+                self.toolbar_connection_anchor.clone(),
+                self.toolbar_scope_selector(
+                    "main-scope-connection",
+                    "icons/connection.svg",
+                    connection_label,
+                    t!("main.scope_connection_tip").to_string(),
+                    can_pick_connection,
+                    cx.listener(|this, _event, window, cx| {
+                        this.open_scope_popup(ScopePopupKind::Connection, window, cx)
+                    }),
+                ),
+            ))
+            .child(Self::anchored_toolbar_item(
+                self.toolbar_schema_anchor.clone(),
+                self.toolbar_scope_selector(
+                    "main-scope-database",
+                    "icons/database.svg",
+                    database_label,
+                    scope_tooltip,
+                    can_pick_second,
+                    cx.listener(move |this, _event, window, cx| {
+                        this.open_scope_popup(scope_kind, window, cx)
+                    }),
+                ),
             ))
             .child(main_separator(theme, separator_height));
 
@@ -373,7 +446,7 @@ impl AppView {
 
     /// The connection indices targeted by the toolbar's Connect/Reconnect/Disconnect buttons:
     /// the tree's selected connections, falling back to the active tab's connection.
-    fn toolbar_connection_indexes(&self, cx: &App) -> Vec<usize> {
+    pub(super) fn toolbar_connection_indexes(&self, cx: &App) -> Vec<usize> {
         let selected = self.tree_selection_connection_indexes();
         if !selected.is_empty() {
             return selected;
@@ -445,7 +518,7 @@ impl AppView {
         (connection_label, database_label)
     }
 
-    fn toolbar_connect(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn toolbar_connect(&mut self, cx: &mut Context<'_, Self>) {
         for index in self.toolbar_connection_indexes(cx) {
             if matches!(
                 self.connections.get(index).map(|node| &node.status),
@@ -456,7 +529,7 @@ impl AppView {
         }
     }
 
-    fn toolbar_disconnect(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn toolbar_disconnect(&mut self, cx: &mut Context<'_, Self>) {
         let indexes: Vec<usize> = self
             .toolbar_connection_indexes(cx)
             .into_iter()
@@ -481,7 +554,7 @@ impl AppView {
         self.disconnect_many(indexes, cx);
     }
 
-    fn toolbar_reconnect(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn toolbar_reconnect(&mut self, cx: &mut Context<'_, Self>) {
         for index in self.toolbar_connection_indexes(cx) {
             match self.connections.get(index).map(|node| &node.status) {
                 Some(ConnectionStatus::Connected(_)) => {
@@ -499,51 +572,152 @@ impl AppView {
         }
     }
 
-    /// The bordered transaction-mode monitor box ("Auto" / "Manual") beside the mode button.
-    fn tx_mode_field(
-        &self,
-        manual: bool,
-        open: bool,
-        enabled: bool,
-        hint: String,
-        cx: &mut Context<'_, Self>,
-    ) -> Stateful<Div> {
+    /// Wrap a toolbar control so prepaint records its bottom-left corner, for anchoring a popup
+    /// under it (the connection/schema selectors).
+    fn anchored_toolbar_item(
+        anchor: Rc<RefCell<Point<Pixels>>>,
+        child: impl IntoElement,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_none()
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(first) = bounds.first() {
+                    *anchor.borrow_mut() = Point::new(first.left(), first.bottom());
+                }
+            })
+            .child(child)
+    }
+
+    /// The transaction monitor box (DBeaver's `TransactionMonitorToolbar.MonitorPanel`): a
+    /// bordered, state-coloured box reading N/A / Auto / None / the modifying-statement count,
+    /// whose tooltip carries statement totals and uptime, and whose click opens the query history.
+    fn toolbar_tx_monitor_box(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let state = self.toolbar_tx_monitor(cx);
         let theme = self.theme;
         let height = self.main_toolbar_button_height();
         div()
-            .id("main-tx-mode-field")
+            .id("main-tx-monitor")
             .flex()
             .items_center()
             .justify_center()
             .h(px(height))
-            .w(px(58.0))
+            .w(px(80.0))
             .flex_none()
-            .rounded(px(4.0))
             .border_1()
-            .border_color(rgb(if open { theme.warning } else { theme.border }))
-            .bg(rgb(theme.input_bg))
-            .text_size(px(11.5))
-            .text_color(rgb(if open { theme.warning } else { theme.text }))
-            .when(enabled, |el| el.cursor_pointer())
-            .tooltip(ui::text_tooltip(hint))
-            .when(enabled, |el| {
-                el.on_click(cx.listener(|this, _event, _window, cx| this.tx_toggle_mode(cx)))
-            })
-            .child(if manual { "Manual" } else { "Auto" })
+            .border_color(rgb(theme.border))
+            .bg(rgb(state.background))
+            .text_size(px(12.0))
+            .text_color(rgb(state.text_color))
+            .cursor_pointer()
+            .hover(move |style| style.border_color(rgb(theme.button_default_border)))
+            .tooltip(ui::text_tooltip(state.tooltip))
+            .on_click(
+                cx.listener(|this, _event, _window, cx| this.select_main_tab(MainTab::History, cx)),
+            )
+            .child(state.text)
     }
 
-    /// The read-only connection / schema selector fields at the right of the transaction group.
-    fn toolbar_scope_field(
+    fn toolbar_tx_monitor(&self, cx: &App) -> ToolbarTxMonitor {
+        let theme = self.theme;
+        let has_context = match self.active_query {
+            Some(index) => self.queries.get(index).is_some_and(|tab| {
+                tab.batch.is_none()
+                    && tab
+                        .connection_index
+                        .and_then(|connection| self.connection_arc(connection))
+                        .is_some()
+            }),
+            None => {
+                if self.active_grid.is_some() {
+                    true
+                } else {
+                    self.active_design
+                        .and_then(|index| self.designs.get(index))
+                        .and_then(|design| {
+                            let design = design.read(cx);
+                            self.connection_index_of(&design.connection)
+                                .and_then(|connection| self.connection_arc(connection))
+                        })
+                        .is_some()
+                }
+            }
+        };
+        if !has_context {
+            return ToolbarTxMonitor {
+                text: t!("tx.monitor.not_available").to_string(),
+                tooltip: t!("tx.monitor.not_connected").to_string(),
+                background: theme.input_bg,
+                text_color: theme.text,
+            };
+        }
+        let (tx_supported, tx_manual, _tx_open, _tx_busy) = match self.active_query {
+            Some(index) => self.tx_state(index),
+            None => self.tx_state_without_query(cx),
+        };
+        if !tx_supported || !tx_manual {
+            return ToolbarTxMonitor {
+                text: t!("tx.monitor.auto").to_string(),
+                tooltip: t!("tx.monitor.autocommit_tip").to_string(),
+                background: theme.input_bg,
+                text_color: theme.text,
+            };
+        }
+        let (execute_count, update_count, started) = self
+            .active_query
+            .and_then(|index| self.queries.get(index))
+            .and_then(|tab| tab.tx.as_ref())
+            .map(|tx| (tx.execute_count, tx.update_count, tx.started))
+            .unwrap_or((0, 0, None));
+        let text = if update_count > 0 {
+            update_count.to_string()
+        } else {
+            t!("tx.monitor.none").to_string()
+        };
+        let mut tooltip = format!(
+            "{}\n{}",
+            t!("tx.monitor.total_statements", count = execute_count),
+            t!("tx.monitor.modifying_statements", count = update_count)
+        );
+        if let Some(started) = started {
+            let uptime = started.elapsed().as_secs() + 1;
+            tooltip.push('\n');
+            tooltip.push_str(&t!("tx.monitor.uptime", seconds = uptime));
+        }
+        // DBeaver's monitor shades from the current transaction colour (warning) to the
+        // committed colour (success) as the modifying-statement count grows; blend into the
+        // input background so the 12px text keeps its theme contrast.
+        let committed = blend_u32(theme.input_bg, theme.success, 0.45);
+        let pending = blend_u32(theme.input_bg, theme.warning, 0.55);
+        let background = if update_count > 0 {
+            let ratio = (update_count as f32 / 400.0).min(1.0);
+            blend_u32(committed, pending, ratio)
+        } else {
+            blend_u32(theme.input_bg, theme.warning, 0.35)
+        };
+        ToolbarTxMonitor {
+            text,
+            tooltip,
+            background,
+            text_color: theme.text,
+        }
+    }
+
+    /// The connection / schema selector box: icon, truncated label and a dropdown caret, styled
+    /// like DBeaver's DataSource Selector (`dbeaver-connection-selector`).
+    fn toolbar_scope_selector(
         &self,
         id: &'static str,
         icon: &'static str,
         text: Option<String>,
         tooltip: String,
+        interactive: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let theme = self.theme;
         let height = self.main_toolbar_button_height();
         let empty = text.is_none();
-        let label = text.unwrap_or_else(|| "—".to_string());
+        let label = text.unwrap_or_else(|| t!("main.scope_empty").to_string());
         div()
             .id(id)
             .flex()
@@ -553,29 +727,149 @@ impl AppView {
             .h(px(height))
             .px_1p5()
             .flex_none()
-            .max_w(px(190.0))
-            .overflow_hidden()
+            .max_w(px(210.0))
+            .rounded_sm()
             .tooltip(ui::text_tooltip(tooltip))
+            .when(interactive, |el| {
+                el.cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .on_click(on_click)
+            })
             .child(
-                svg()
-                    .path(icon)
+                img(icon)
                     .w(px(15.0))
                     .h(px(15.0))
                     .flex_none()
-                    .text_color(rgb(if empty {
-                        theme.text_muted
-                    } else {
-                        theme.icon_connection
-                    })),
+                    .opacity(if empty { 0.5 } else { 1.0 }),
             )
             .child(
                 div()
                     .min_w(px(0.0))
-                    .truncate()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(px(12.0))
                     .text_color(rgb(if empty { theme.text_muted } else { theme.text }))
                     .child(label),
             )
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .flex_none()
+                    .text_color(rgb(if interactive {
+                        theme.text_muted
+                    } else {
+                        theme.text_muted
+                    })),
+            )
+    }
+
+    /// Open the connection / schema / database picker under the corresponding toolbar selector.
+    pub(super) fn open_scope_popup(
+        &mut self,
+        kind: ScopePopupKind,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(index) = self.active_query else {
+            return;
+        };
+        let Some(tab) = self.queries.get(index) else {
+            return;
+        };
+        if tab.batch.is_some() {
+            return;
+        }
+        let mut items = Vec::new();
+        match kind {
+            ScopePopupKind::Connection => {
+                let selected = tab.connection_index.map(|value| value.to_string());
+                for (value, label) in self.query_connection_options() {
+                    let checked = selected.as_deref() == Some(value.as_str());
+                    items.push(self.app_check_item(
+                        label,
+                        checked,
+                        true,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.query_connection_selected(&value, cx)
+                        }),
+                    ));
+                }
+            }
+            ScopePopupKind::Database => {
+                let Some(connection) = tab.connection_index else {
+                    return;
+                };
+                let selected = tab.database.clone();
+                for (value, label) in self.query_database_options(connection) {
+                    let checked = selected.as_deref() == Some(value.as_str());
+                    items.push(self.app_check_item(
+                        label,
+                        checked,
+                        true,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.query_database_selected(&value, cx)
+                        }),
+                    ));
+                }
+            }
+            ScopePopupKind::Schema => {
+                let (Some(connection), Some(database)) =
+                    (tab.connection_index, tab.database.clone())
+                else {
+                    return;
+                };
+                let selected = tab.schema.clone();
+                for name in self.query_schema_options(connection, &database) {
+                    let checked = selected.as_deref() == Some(name.as_str());
+                    let value = name.clone();
+                    items.push(self.app_check_item(
+                        name,
+                        checked,
+                        true,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.query_schema_selected(&value, cx)
+                        }),
+                    ));
+                }
+            }
+        }
+        if items.is_empty() {
+            items.push(PopupMenuItem::new(t!("common.empty").to_string()).disabled(true));
+        }
+        let anchor = match kind {
+            ScopePopupKind::Connection => *self.toolbar_connection_anchor.borrow(),
+            ScopePopupKind::Schema | ScopePopupKind::Database => {
+                *self.toolbar_schema_anchor.borrow()
+            }
+        };
+        let position = Point::new(anchor.x, anchor.y + px(2.0));
+        self.toolbar_scope_popup_sub = None;
+        self.toolbar_scope_popup_view = None;
+        let view = PopupMenu::build(window, cx, move |menu, _, _| {
+            let mut menu = menu
+                .min_w(px(190.0))
+                .max_w(px(380.0))
+                .max_h(px(420.0))
+                .scrollable(true);
+            for item in items {
+                menu = menu.item(item);
+            }
+            menu
+        });
+        view.focus_handle(cx).focus(window, cx);
+        let sub = cx.subscribe(&view, |this, _, _: &DismissEvent, cx| {
+            this.toolbar_scope_popup_view = None;
+            this.toolbar_scope_popup_sub = None;
+            this.toolbar_scope_popup_position = None;
+            cx.notify();
+        });
+        self.toolbar_scope_popup_view = Some(view);
+        self.toolbar_scope_popup_sub = Some(sub);
+        self.toolbar_scope_popup_position = Some(position);
+        cx.notify();
     }
 
     /// The New Connection engine dropdown. Registered drivers come from the registry, ordered by
@@ -777,14 +1071,7 @@ impl AppView {
             .when(!enabled, |style| style.opacity(0.45))
             .when(enabled, |this| this.on_click(on_click))
             .tooltip(ui::text_tooltip(tooltip_label))
-            .child(
-                svg()
-                    .path(icon)
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex_none()
-                    .text_color(rgb(text_color)),
-            )
+            .child(img(icon).w(px(16.0)).h(px(16.0)).flex_none())
             .child(div().text_size(px(12.0)).whitespace_nowrap().child(label))
             .when(caret, move |row| {
                 row.child(
@@ -839,14 +1126,7 @@ impl AppView {
             .when(!enabled, |style| style.opacity(0.45))
             .when(enabled, |this| this.on_click(on_click))
             .tooltip(ui::text_tooltip(tooltip))
-            .child(
-                svg()
-                    .path(icon)
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex_none()
-                    .text_color(rgb(text_color)),
-            )
+            .child(img(icon).w(px(16.0)).h(px(16.0)).flex_none())
             .when(caret, move |row| {
                 row.child(
                     svg()
@@ -1141,5 +1421,49 @@ pub(super) fn open_in_browser(url: &str) {
     #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
     {
         let _ = url;
+    }
+}
+
+/// Which selector popup the main toolbar opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScopePopupKind {
+    Connection,
+    Database,
+    Schema,
+}
+
+/// One render of the toolbar transaction-monitor box.
+struct ToolbarTxMonitor {
+    text: String,
+    tooltip: String,
+    background: u32,
+    text_color: u32,
+}
+
+/// Blend two RGB colours channel-wise (`ratio` 0 -> `from`, 1 -> `to`), for the transaction
+/// monitor's update-count gradient.
+fn blend_u32(from: u32, to: u32, ratio: f32) -> u32 {
+    let ratio = ratio.clamp(0.0, 1.0);
+    let mix = |shift: u32| -> u32 {
+        let a = ((from >> shift) & 0xff) as f32;
+        let b = ((to >> shift) & 0xff) as f32;
+        (a + (b - a) * ratio).clamp(0.0, 255.0) as u32
+    };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blend_u32_hits_both_ends_and_midpoint() {
+        assert_eq!(blend_u32(0x102030, 0xA0B0C0, 0.0), 0x102030);
+        assert_eq!(blend_u32(0x102030, 0xA0B0C0, 1.0), 0xA0B0C0);
+        let mid = blend_u32(0x000000, 0xFFFFFF, 0.5);
+        assert_eq!(mid, 0x7F7F7F);
+        // Ratios outside 0..1 stay clamped to the endpoints instead of wrapping channels.
+        assert_eq!(blend_u32(0x112233, 0x445566, -1.0), 0x112233);
+        assert_eq!(blend_u32(0x112233, 0x445566, 2.0), 0x445566);
     }
 }

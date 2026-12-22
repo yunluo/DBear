@@ -634,7 +634,11 @@ impl AppView {
             .into_any_element()
     }
 
-    fn toggle_query_result_maximize(&mut self, query_index: usize, cx: &mut Context<'_, Self>) {
+    pub(super) fn toggle_query_result_maximize(
+        &mut self,
+        query_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(query) = self.queries.get_mut(query_index) {
             query.result_maximized = !query.result_maximized;
             cx.notify();

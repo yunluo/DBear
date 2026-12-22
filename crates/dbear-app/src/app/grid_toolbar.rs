@@ -291,7 +291,7 @@ impl GridView {
 
     /// Open the Import Wizard scoped to this grid's database, defaulting a single source table to
     /// the table the grid is showing. Table grids only (SQL result grids have no import target).
-    fn open_grid_import(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_grid_import(&mut self, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some() || self.state.key_status.is_some() {
             return;
         }

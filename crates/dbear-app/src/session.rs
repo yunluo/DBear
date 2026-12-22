@@ -728,6 +728,12 @@ pub struct TxSession {
     /// A commit/rollback is executing on the session; the toolbar's 提交/回滚 buttons stay
     /// disabled until it settles.
     pub busy: bool,
+    /// Statements executed since the transaction opened (DBeaver's transaction monitor
+    /// `executeCount`), and how many of them succeeded (its `updateCount`).
+    pub execute_count: u32,
+    pub update_count: u32,
+    /// When the transaction began, for the monitor's uptime tooltip line.
+    pub started: Option<std::time::Instant>,
 }
 
 /// An open SQL editor tab. `sql` is the editable document; `caret` and `anchor` are byte

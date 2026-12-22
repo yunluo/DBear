@@ -1417,7 +1417,14 @@ impl AppView {
             if manual {
                 let taken = session.take();
                 if transactional && let Some(active) = taken {
-                    let _ = this.update(cx, |app, cx| app.tx_reattach(index, active, cx));
+                    let executed = outcomes.len() as u32;
+                    let succeeded = outcomes
+                        .iter()
+                        .filter(|(_, _, result)| result.is_ok())
+                        .count() as u32;
+                    let _ = this.update(cx, |app, cx| {
+                        app.tx_reattach(index, active, executed, succeeded, cx)
+                    });
                 } else {
                     let _ = this.update(cx, |app, cx| app.tx_detach(index, taken, cx));
                 }
@@ -3148,7 +3155,7 @@ impl AppView {
 
     /// Overwrite the `.sql` file an already-saved tab is bound to, without prompting. The file keeps
     /// its name and location even if the tab's run-target connection/database were changed since.
-    fn save_query_in_place(
+    pub(super) fn save_query_in_place(
         &mut self,
         tab_index: usize,
         path: std::path::PathBuf,

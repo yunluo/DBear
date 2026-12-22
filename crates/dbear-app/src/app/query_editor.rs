@@ -880,7 +880,7 @@ fn query_info_text(
 
 impl AppView {
     /// Apply a line edit to query tab `index`'s editor (see [`line_edit`]).
-    fn edit_query_lines(
+    pub(super) fn edit_query_lines(
         &mut self,
         index: usize,
         window: &mut Window,
