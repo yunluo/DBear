@@ -69,6 +69,24 @@ fn tab_background(theme: Theme, color: Option<ConnectionColor>, alpha: u32, fall
     }
 }
 
+/// DBeaver's active editor tab highlight: a 2px accent stripe along the tab's top edge
+/// (`swt-selected-tab-highlight`; the editor stack keeps `swt-selected-highlight-top: true`).
+/// A connection-coloured tab takes its own accent, as `DBeaverCTabFolderRenderer` derives the
+/// highlight from the connection colour.
+fn tab_active_highlight(theme: Theme, color: Option<ConnectionColor>) -> impl IntoElement {
+    let accent = match color {
+        Some(color) => color.accent(theme),
+        None => theme.brand,
+    };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(2.0))
+        .bg(rgb(accent))
+}
+
 /// The highlight on the tab a dragged tab hovers: a brand-coloured edge on the side the dragged
 /// tab would land, plus a light fill. Zed's tabs show the drop side the same way. The dragged
 /// tab's own slot gets no highlight, so dropping back where it started reads as a no-op.
@@ -3154,7 +3172,7 @@ impl TabBar {
         let hover_bg = if active {
             active_bg
         } else {
-            rgba(tab_background(theme, color, 0x4d, theme.tree_hover_bg))
+            rgba(tab_background(theme, color, 0x4d, theme.button_hover_bg))
         };
 
         div()
@@ -3171,6 +3189,7 @@ impl TabBar {
             .flex_none()
             .min_w(px(TAB_MIN_WIDTH))
             .max_w(px(TAB_MAX_WIDTH))
+            .relative()
             .overflow_hidden()
             .cursor_pointer()
             .text_size(px(12.0))
@@ -3181,14 +3200,16 @@ impl TabBar {
                     .border_l_1()
                     .border_r_1()
                     .border_color(rgb(theme.border))
+                    .text_color(rgb(theme.text))
             })
             .when(!active, |style| {
                 style
                     .bg(inactive_bg)
                     .border_1()
                     .border_color(rgb(theme.border))
+                    .text_color(rgb(theme.text_muted))
             })
-            .hover(move |style| style.bg(hover_bg))
+            .hover(move |style| style.bg(hover_bg).text_color(rgb(theme.text)))
             .on_drag(
                 DraggedTab {
                     source: target,
@@ -3243,6 +3264,7 @@ impl TabBar {
                     let _ = middle.update(cx, |app, cx| app.close_query(index, cx));
                 }),
             )
+            .when(active, |el| el.child(tab_active_highlight(theme, color)))
             .child(tab_icon(icon, icon_color, false))
             .child(
                 div()
@@ -3317,7 +3339,7 @@ impl TabBar {
         let hover_bg = if active {
             active_bg
         } else {
-            rgba(tab_background(theme, color, 0x4d, theme.tree_hover_bg))
+            rgba(tab_background(theme, color, 0x4d, theme.button_hover_bg))
         };
 
         div()
@@ -3334,6 +3356,7 @@ impl TabBar {
             .flex_none()
             .min_w(px(TAB_MIN_WIDTH))
             .max_w(px(TAB_MAX_WIDTH))
+            .relative()
             .overflow_hidden()
             .cursor_pointer()
             .text_size(px(12.0))
@@ -3344,14 +3367,16 @@ impl TabBar {
                     .border_l_1()
                     .border_r_1()
                     .border_color(rgb(theme.border))
+                    .text_color(rgb(theme.text))
             })
             .when(!active, |style| {
                 style
                     .bg(inactive_bg)
                     .border_1()
                     .border_color(rgb(theme.border))
+                    .text_color(rgb(theme.text_muted))
             })
-            .hover(move |style| style.bg(hover_bg))
+            .hover(move |style| style.bg(hover_bg).text_color(rgb(theme.text)))
             .on_drag(
                 DraggedTab {
                     source: target,
@@ -3406,6 +3431,7 @@ impl TabBar {
                     let _ = middle.update(cx, |app, cx| app.close_grid(index, cx));
                 }),
             )
+            .when(active, |el| el.child(tab_active_highlight(theme, color)))
             .child(tab_icon(icon, icon_color, full_color))
             .child(
                 div()
@@ -3474,7 +3500,7 @@ impl TabBar {
         let hover_bg = if active {
             active_bg
         } else {
-            rgba(tab_background(theme, color, 0x4d, theme.tree_hover_bg))
+            rgba(tab_background(theme, color, 0x4d, theme.button_hover_bg))
         };
 
         div()
@@ -3491,6 +3517,7 @@ impl TabBar {
             .flex_none()
             .min_w(px(TAB_MIN_WIDTH))
             .max_w(px(TAB_MAX_WIDTH))
+            .relative()
             .overflow_hidden()
             .cursor_pointer()
             .text_size(px(12.0))
@@ -3501,14 +3528,16 @@ impl TabBar {
                     .border_l_1()
                     .border_r_1()
                     .border_color(rgb(theme.border))
+                    .text_color(rgb(theme.text))
             })
             .when(!active, |style| {
                 style
                     .bg(inactive_bg)
                     .border_1()
                     .border_color(rgb(theme.border))
+                    .text_color(rgb(theme.text_muted))
             })
-            .hover(move |style| style.bg(hover_bg))
+            .hover(move |style| style.bg(hover_bg).text_color(rgb(theme.text)))
             .on_drag(
                 DraggedTab {
                     source: target,
@@ -3563,6 +3592,7 @@ impl TabBar {
                     let _ = middle.update(cx, |app, cx| app.close_design(index, cx));
                 }),
             )
+            .when(active, |el| el.child(tab_active_highlight(theme, color)))
             .child(tree_icon("icons/design_table.svg", icon_color))
             .child(
                 div()
