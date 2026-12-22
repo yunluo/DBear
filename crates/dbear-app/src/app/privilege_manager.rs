@@ -367,6 +367,24 @@ impl PrivilegeManager {
             .map(|row| &mut row.denied)
     }
 
+    /// The granted privileges of the active account that may be re-granted (`WITH GRANT OPTION`).
+    fn active_grantable(&self) -> BTreeSet<PrivilegeId> {
+        let Some((user, host)) = self.active.as_ref() else {
+            return BTreeSet::new();
+        };
+        self.row_index(user, host)
+            .map(|index| self.rows[index].grantable.clone())
+            .unwrap_or_default()
+    }
+
+    fn active_grantable_mut(&mut self) -> Option<&mut BTreeSet<PrivilegeId>> {
+        let (user, host) = self.active.clone()?;
+        self.rows
+            .iter_mut()
+            .find(|row| row.user == user && row.host == host)
+            .map(|row| &mut row.grantable)
+    }
+
     /// Apply a quick preset (index into `catalog.object_presets`) to the active account.
     fn apply_template(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         let privileges = preset_privileges(&self.catalog.object_presets, index);
@@ -376,6 +394,9 @@ impl PrivilegeManager {
         }
         if let Some(denied) = self.active_denied_mut() {
             denied.clear();
+        }
+        if let Some(grantable) = self.active_grantable_mut() {
+            grantable.clear();
         }
         cx.notify();
     }
@@ -395,6 +416,10 @@ impl PrivilegeManager {
         };
         if granted_now && let Some(denied) = self.active_denied_mut() {
             denied.remove(&privilege);
+        }
+        // A privilege that is no longer granted cannot keep a grant option.
+        if !granted_now && let Some(grantable) = self.active_grantable_mut() {
+            grantable.remove(&privilege);
         }
         self.dirty = true;
         cx.notify();
@@ -416,7 +441,29 @@ impl PrivilegeManager {
         if denied_now && let Some(granted) = self.active_privileges_mut() {
             granted.remove(&privilege);
         }
+        if denied_now && let Some(grantable) = self.active_grantable_mut() {
+            grantable.remove(&privilege);
+        }
         self.dirty = true;
+        cx.notify();
+    }
+
+    /// Toggle `WITH GRANT OPTION` for a granted privilege (engines that support it).
+    fn toggle_privilege_grant_option(
+        &mut self,
+        privilege: PrivilegeId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let granted = self.active_privileges().contains(&privilege);
+        if !granted {
+            return;
+        }
+        if let Some(grantable) = self.active_grantable_mut() {
+            if !grantable.remove(&privilege) {
+                grantable.insert(privilege);
+            }
+            self.dirty = true;
+        }
         cx.notify();
     }
 
@@ -442,6 +489,9 @@ impl PrivilegeManager {
         if let Some(target) = self.active_privileges_mut() {
             if *target == all {
                 target.clear();
+                if let Some(grantable) = self.active_grantable_mut() {
+                    grantable.clear();
+                }
             } else {
                 *target = all;
             }
@@ -1352,6 +1402,7 @@ impl PrivilegeManager {
                 self.render_fine_grained(
                     &privileges,
                     &self.active_denied(),
+                    &self.active_grantable(),
                     self.active_scope(),
                     cx,
                 ),
@@ -1528,6 +1579,7 @@ impl PrivilegeManager {
         &self,
         privileges: &BTreeSet<PrivilegeId>,
         denied: &BTreeSet<PrivilegeId>,
+        grantable: &BTreeSet<PrivilegeId>,
         scope: PrivilegeScope,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -1541,12 +1593,19 @@ impl PrivilegeManager {
             let group_label = catalog_label(&group.label_key, &group.label);
             let group_key = group.id.clone();
             let mut grid = div().flex().flex_row().flex_wrap().w_full();
+            let cell_width = if self.catalog.grant_option_supported {
+                248.0
+            } else {
+                210.0
+            };
             for (position, privilege) in offered.into_iter().enumerate() {
                 let checked = privileges.contains(&privilege);
                 let is_denied = denied.contains(&privilege);
+                let is_grantable = checked && grantable.contains(&privilege);
                 let keyword = privilege.as_str().to_string();
                 let description = privilege_label(&self.catalog, &privilege);
                 let deny_key = privilege.clone();
+                let option_key = privilege.clone();
                 let mut cell = div()
                     .id(SharedString::from(format!(
                         "op-priv-{group_key}-{position}"
@@ -1555,7 +1614,7 @@ impl PrivilegeManager {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .w(px(210.0))
+                    .w(px(cell_width))
                     .h(px(PM_ROW_HEIGHT))
                     .cursor_pointer()
                     .tooltip(move |_, cx| cx.new(|_| PrivilegeTooltip(description.clone())).into())
@@ -1569,6 +1628,33 @@ impl PrivilegeManager {
                             .text_color(rgb(theme.text))
                             .child(keyword),
                     );
+                if self.catalog.grant_option_supported && checked && !is_denied {
+                    let label = t!("user.privilege.grant_option_short").to_string();
+                    cell = cell.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "op-option-{group_key}-{position}"
+                            )))
+                            .flex_none()
+                            .px_1()
+                            .rounded(px(3.0))
+                            .text_size(px(10.0))
+                            .cursor_pointer()
+                            .when(is_grantable, move |style| {
+                                style.bg(rgb(theme.primary)).text_color(rgb(0xffffff))
+                            })
+                            .when(!is_grantable, move |style| {
+                                style
+                                    .text_color(rgb(theme.text_muted))
+                                    .hover(move |style| style.text_color(rgb(theme.primary)))
+                            })
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_privilege_grant_option(option_key.clone(), cx);
+                            }))
+                            .child(label),
+                    );
+                }
                 if self.catalog.deny_supported {
                     let label = t!("user.privilege.deny").to_string();
                     cell = cell.child(

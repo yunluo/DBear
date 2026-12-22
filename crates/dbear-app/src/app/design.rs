@@ -1029,7 +1029,19 @@ pub(super) struct TableDesignView {
     /// The 预览 tab's read-only, syntax-highlighted editor. Kept across renders so its scroll
     /// position and selection survive.
     pub(super) preview_editor: Option<Entity<ui::SqlEditor>>,
+    /// Which script the 预览 tab shows: the change/sync script (ALTER diff, the default) or the
+    /// complete DDL of the design as it stands.
+    pub(super) preview_mode: DesignSqlPreviewMode,
     pub(super) self_weak: WeakEntity<TableDesignView>,
+}
+
+/// The 预览 tab's script choice: the `ALTER` synchronization script DBeaver's designer generates
+/// on persist, or the complete `CREATE` DDL for the working schema.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum DesignSqlPreviewMode {
+    #[default]
+    Changes,
+    Full,
 }
 
 /// A case-insensitive subsequence test used by the type drop-down's search field.
@@ -1367,6 +1379,7 @@ impl TableDesignView {
             field_find: None,
             field_find_query: String::new(),
             preview_editor: None,
+            preview_mode: DesignSqlPreviewMode::Changes,
             self_weak: cx.weak_entity(),
         }
     }
@@ -5817,7 +5830,10 @@ impl TableDesignView {
         self.begin_fk_edit(row, FkColumn::Name, window, cx);
     }
 
-    pub(super) fn preview_sql(&self) -> String {
+    /// The 预览 tab's script for `mode`: the `ALTER` change script that syncing the table would
+    /// run, or the complete `CREATE` DDL for the working schema (what DBeaver's DDL view/preview
+    /// shows for the object being designed).
+    pub(super) fn preview_sql_for(&self, mode: DesignSqlPreviewMode) -> String {
         // A brand-new table has no name until the app asks for one on save, but the columns and
         // indexes the user is already defining are worth previewing, so the statement is built
         // against a placeholder name (`new_table`) — it is not stored anywhere and the preview
@@ -5828,12 +5844,103 @@ impl TableDesignView {
         } else {
             self.table.as_str()
         };
-        self.connection.table_schema_script(
-            &self.database,
-            table,
-            self.original.as_ref(),
-            &self.schema,
-        )
+        let original = match mode {
+            DesignSqlPreviewMode::Changes => self.original.as_ref(),
+            DesignSqlPreviewMode::Full => None,
+        };
+        self.connection
+            .table_schema_script(&self.database, table, original, &self.schema)
+    }
+
+    pub(super) fn set_preview_mode(
+        &mut self,
+        mode: DesignSqlPreviewMode,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.preview_mode != mode {
+            self.preview_mode = mode;
+            cx.notify();
+        }
+    }
+
+    /// Copy the 预览 tab's current script to the clipboard.
+    pub(super) fn copy_preview_sql(&mut self, cx: &mut Context<'_, Self>) {
+        let sql = self.preview_sql_for(self.preview_mode);
+        if sql.trim().is_empty() {
+            return;
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(sql));
+                app.toast(ToastKind::Success, t!("design.sql.copied").to_string(), cx);
+            });
+        }
+    }
+
+    /// Write the 预览 tab's current script to a `.sql` file chosen through the system save
+    /// dialog (the migration export's pattern: rfd's own thread, then a blocking write).
+    pub(super) fn export_preview_sql(&mut self, cx: &mut Context<'_, Self>) {
+        let sql = self.preview_sql_for(self.preview_mode);
+        if sql.trim().is_empty() {
+            return;
+        }
+        let placeholder = t!("design.unnamed_table").to_string();
+        let table = if self.table.is_empty() {
+            placeholder.as_str()
+        } else {
+            self.table.as_str()
+        };
+        let stem: String = table
+            .chars()
+            .map(|character| {
+                if matches!(
+                    character,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                ) {
+                    '_'
+                } else {
+                    character
+                }
+            })
+            .collect();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_file_name(format!("{stem}.sql"))
+                .add_filter("SQL", &["sql"])
+                .save_file()
+                .await
+            else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let written = runtime
+                .spawn_blocking(move || std::fs::write(&path, sql.as_bytes()).map(|()| path))
+                .await;
+            let outcome = match written {
+                Ok(Ok(path)) => Some((
+                    ToastKind::Success,
+                    t!("design.sql.exported", path = path.display().to_string()).to_string(),
+                )),
+                Ok(Err(error)) => Some((
+                    ToastKind::Error,
+                    t!("design.sql.export_failed", error = error.to_string()).to_string(),
+                )),
+                Err(error) => Some((
+                    ToastKind::Error,
+                    t!("design.sql.export_failed", error = error.to_string()).to_string(),
+                )),
+            };
+            let _ = this.update(cx, |view, cx| {
+                if let Some((kind, message)) = outcome
+                    && let Some(app) = view.app.upgrade()
+                {
+                    app.update(cx, |app, cx| app.toast(kind, message, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Save. For an existing table this builds an `ALTER`; for a brand-new table it first asks the

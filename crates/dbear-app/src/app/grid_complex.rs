@@ -747,10 +747,7 @@ impl GridView {
         if !self.complex_enabled || self.complex_expanded.is_empty() {
             return Vec::new();
         }
-        let quick = self
-            .find_quick_filter
-            .as_ref()
-            .map(|filter| filter.data_rows.as_slice());
+        let quick = self.filtered_data_rows_slice();
         let data_rows = self.state.rows.len();
         let mut blocks = Vec::with_capacity(self.complex_expanded.len());
         for &data in self.complex_expanded.keys() {
@@ -867,10 +864,7 @@ impl GridView {
 
     /// The inverse of [`display_row_origin`] for any origin including complex child rows.
     pub(super) fn display_row_of_origin(&self, origin: GridRow) -> Option<usize> {
-        let quick = self
-            .find_quick_filter
-            .as_ref()
-            .map(|filter| filter.data_rows.as_slice());
+        let quick = self.filtered_data_rows_slice();
         let data_rows = self.state.rows.len();
         let blocks = self.complex_blocks();
         let base_origin = match origin {

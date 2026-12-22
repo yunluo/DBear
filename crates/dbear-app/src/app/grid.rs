@@ -312,8 +312,8 @@ impl GridView {
     /// inserts while Find All ("Show matching only") is active, or the whole page otherwise, plus
     /// the child rows of expanded complex cells.
     pub(super) fn display_row_count(&self) -> usize {
-        let base = match self.find_quick_filter.as_ref() {
-            Some(filter) => filter.data_rows.len() + self.inserts.len(),
+        let base = match self.filtered_data_rows.as_ref() {
+            Some(rows) => rows.len() + self.inserts.len(),
             None => self.base_display_row_count(),
         };
         if !self.complex_enabled || self.complex_expanded.is_empty() {
@@ -324,24 +324,27 @@ impl GridView {
     }
 
     /// The displayed row at `row`: a page row, a pending insert, or a child row of an expanded
-    /// complex cell. While the Find All quick filter is active, `row` indexes the filtered
-    /// display (matching page rows, then pending inserts).
+    /// complex cell. While the Find All quick filter or a virtual-column filter is active, `row`
+    /// indexes the filtered display (matching page rows, then pending inserts).
     pub(super) fn row_at(&self, row: usize) -> Option<GridRow> {
-        let quick = self
-            .find_quick_filter
-            .as_ref()
-            .map(|filter| filter.data_rows.as_slice());
+        let filtered = self.filtered_data_rows_slice();
         if !self.complex_enabled || self.complex_expanded.is_empty() {
-            return filtered_row_origin(quick, &self.inserts, self.state.rows.len(), row);
+            return filtered_row_origin(filtered, &self.inserts, self.state.rows.len(), row);
         }
         let blocks = self.complex_blocks();
-        grid_complex::display_row_origin(quick, &self.inserts, self.state.rows.len(), &blocks, row)
+        grid_complex::display_row_origin(
+            filtered,
+            &self.inserts,
+            self.state.rows.len(),
+            &blocks,
+            row,
+        )
     }
 
     /// The display position of pending insert `index` in the current (possibly filtered) view.
     pub(super) fn insert_display_row(&self, index: usize) -> Option<usize> {
-        let base = match self.find_quick_filter.as_ref() {
-            Some(filter) => (index < self.inserts.len()).then(|| filter.data_rows.len() + index)?,
+        let base = match self.filtered_data_rows.as_ref() {
+            Some(rows) => (index < self.inserts.len()).then(|| rows.len() + index)?,
             None => display_of_insert(&self.inserts, self.state.rows.len(), index)?,
         };
         if !self.complex_enabled || self.complex_expanded.is_empty() {
@@ -704,7 +707,7 @@ impl GridView {
                 // not leave a stale "refreshed" confirmation behind.
                 let refreshed = std::mem::take(&mut grid.refresh_feedback);
                 match result {
-                    Ok(page) => {
+                    Ok(mut page) => {
                         let row_count = page.rows.len();
                         let inline_total = page.total_rows;
                         // An empty page past the first means the requested offset is at or beyond
@@ -725,6 +728,14 @@ impl GridView {
                             cx.notify();
                             return;
                         }
+                        // DBeaver's client-side ordering for virtual (custom) attributes: sort the
+                        // fetched page in memory before installing it, once the server ordering
+                        // (if any) has produced the page.
+                        grid.sort_page_by_virtual_columns(
+                            &mut page.rows,
+                            &mut page.row_keys,
+                            &page.columns,
+                        );
                         // The widths carry over by column name when the user has dragged column
                         // edges, so paging/sorting does not snap them back.
                         let previous_columns = grid.state.columns.clone();
@@ -740,6 +751,9 @@ impl GridView {
                         );
                         grid.state
                             .install_page(page.columns, page.rows, widths, page.row_keys);
+                        // The virtual-column value filter is client-side over the loaded page, so
+                        // a new page recomputes which rows it keeps.
+                        grid.refresh_filtered_data_rows();
                         grid.open_requested_new_row(cx);
                         let grouping_rebuilt = grid.sync_grouping_with_base(cx);
                         // An explicit refresh or a post-write reload (no scroll reset) can change
@@ -772,7 +786,7 @@ impl GridView {
                             }
                         }
                         // Drop a kept selection that no longer fits the reloaded page.
-                        let (rows, cols) = (grid.display_row_count(), grid.state.visible_columns);
+                        let (rows, cols) = (grid.display_row_count(), grid.display_column_count());
                         if grid.state.selection.as_ref().is_some_and(|selection| {
                             selection.rows().1 >= rows || selection.cols().1 >= cols
                         }) {
@@ -1661,6 +1675,7 @@ impl GridView {
                 self.load_page(cx);
             }
             GridNav::HeaderSort(rules) => self.apply_sort_rules_now(rules, cx),
+            GridNav::VirtualSort(rules) => self.apply_virtual_sort_rules_now(rules, cx),
             GridNav::ValueFilter(nodes) => self.apply_filter_nodes_now(nodes, cx),
             GridNav::SetFilters(filters) => self.apply_reference_filter_now(filters, cx),
             GridNav::FilterExpression(expression) => {

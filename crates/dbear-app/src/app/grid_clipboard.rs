@@ -518,13 +518,7 @@ impl GridView {
             return;
         }
         let headers: Vec<String> = (start_col..=end_col)
-            .map(|col| {
-                self.state
-                    .columns
-                    .get(col)
-                    .map(|column| column.name.clone())
-                    .unwrap_or_default()
-            })
+            .map(|col| self.display_column_name(col))
             .collect();
         let row_numbers: Vec<usize> = (start_row..=end_row).map(|row| row + 1).collect();
         let mut block = Vec::with_capacity(end_row - start_row + 1);
@@ -540,12 +534,7 @@ impl GridView {
                     None
                 };
                 if selected {
-                    let data_type = self
-                        .state
-                        .columns
-                        .get(col)
-                        .map(|column| column.data_type.as_str())
-                        .unwrap_or("");
+                    let data_type = self.display_column_type(col);
                     formatted_values.push(format_copy_value(
                         value.as_deref(),
                         data_type,

@@ -681,6 +681,9 @@ pub struct ObjectPrivilegeRow {
     /// Privileges explicitly denied (`DENY` in SQL Server, which overrides a grant). Engines
     /// without a deny concept leave it empty.
     pub denied: BTreeSet<PrivilegeId>,
+    /// Granted privileges the account may re-grant (`WITH GRANT OPTION` in PostgreSQL, SQL Server
+    /// and Oracle). Always a subset of [`Self::privileges`].
+    pub grantable: BTreeSet<PrivilegeId>,
 }
 
 impl ObjectPrivilegeRow {
@@ -690,6 +693,7 @@ impl ObjectPrivilegeRow {
             host: host.into(),
             privileges: BTreeSet::new(),
             denied: BTreeSet::new(),
+            grantable: BTreeSet::new(),
         }
     }
 

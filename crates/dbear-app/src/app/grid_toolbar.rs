@@ -1417,6 +1417,16 @@ impl GridView {
     /// insert wins over the loaded row, so the sum tracks in-flight typing. `None` for `NULL`,
     /// text, binary and boolean cells.
     fn numeric_cell(&self, row: usize, col: usize) -> Option<NumericCell> {
+        if let Some((vindex, _)) = self.virtual_column_at(col) {
+            let value = self.evaluate_virtual_cell_at_row(row, vindex);
+            return match value {
+                CellValue::Int(value) => Some(NumericCell::Int(i128::from(value))),
+                CellValue::Uint(value) => Some(NumericCell::Int(i128::from(value))),
+                CellValue::Float(value) if value.is_finite() => Some(NumericCell::Float(value)),
+                CellValue::Text(text) => parse_numeric_text(&text),
+                _ => None,
+            };
+        }
         if let Some(staged) = self.staged_value(row, col) {
             return staged.as_deref().and_then(parse_numeric_text);
         }
@@ -1482,6 +1492,17 @@ impl GridView {
         self.state.visible_columns.hash(&mut hasher);
         self.state.edits.hash(&mut hasher);
         self.inserts.hash(&mut hasher);
+        match &self.filtered_data_rows {
+            Some(rows) => {
+                true.hash(&mut hasher);
+                (Arc::as_ptr(rows) as usize).hash(&mut hasher);
+            }
+            None => false.hash(&mut hasher),
+        }
+        for column in &self.virtual_structure.columns {
+            column.name.hash(&mut hasher);
+            column.expression.hash(&mut hasher);
+        }
         hasher.finish()
     }
 

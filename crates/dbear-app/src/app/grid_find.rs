@@ -336,25 +336,58 @@ impl GridView {
         let mut matching = Vec::new();
         let mut scratch = String::new();
         for (data, values) in self.state.rows.iter().enumerate() {
-            if row_matches_quick_filter(
+            let mut matched = row_matches_quick_filter(
                 &self.state.edits,
                 data,
                 values,
                 &sources,
                 &regex,
                 &mut scratch,
-            ) {
+            );
+            if !matched && !self.virtual_structure.columns.is_empty() {
+                let scratch_text = &mut scratch;
+                for vindex in 0..self.virtual_structure.columns.len() {
+                    let value = self.evaluate_virtual_on_data_row(data, vindex);
+                    if matches!(value, CellValue::Null) {
+                        continue;
+                    }
+                    scratch_text.clear();
+                    scratch_text.push_str(&value.as_display());
+                    if !scratch_text.is_empty() && regex.is_match(scratch_text) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if matched {
                 matching.push(data);
             }
         }
-        let new_count = matching.len() + self.inserts.len();
-        let old = self.find_quick_filter.clone();
-        let old_rows = old.as_ref().map(|filter| filter.data_rows.as_slice());
+        // A virtual-column value filter may already be narrowing the page: the new quick filter
+        // composes with it rather than replacing it.
+        let virtual_rows = self
+            .virtual_filter
+            .clone()
+            .map(|filter| self.virtual_filter_matching_rows(&filter));
+        let combined: Vec<usize> = match virtual_rows {
+            Some(rows) => {
+                let passing: std::collections::BTreeSet<usize> = rows.into_iter().collect();
+                matching
+                    .iter()
+                    .copied()
+                    .filter(|row| passing.contains(row))
+                    .collect()
+            }
+            None => matching.clone(),
+        };
+        let new_count = combined.len() + self.inserts.len();
+        let old = self.filtered_data_rows.clone();
+        let old_rows = old.as_deref().map(Vec::as_slice);
         let inserts = &self.inserts;
         self.state.selection = remap_selection_rows(
             self.state.selection.as_ref(),
             old_rows,
-            Some(&matching),
+            Some(&combined),
             inserts,
             data_rows,
             new_count,
@@ -362,7 +395,7 @@ impl GridView {
         if let Some((first, last)) = self.find_scoped {
             self.find_scoped = Some(remap_row_span(
                 old_rows,
-                Some(&matching),
+                Some(&combined),
                 inserts,
                 data_rows,
                 new_count,
@@ -374,7 +407,7 @@ impl GridView {
             self.find_origin = map_filter_row(
                 row,
                 old_rows,
-                Some(&matching),
+                Some(&combined),
                 inserts,
                 data_rows,
                 new_count,
@@ -384,6 +417,7 @@ impl GridView {
         self.find_quick_filter = Some(Arc::new(QuickFilter {
             data_rows: matching,
         }));
+        self.filtered_data_rows = Some(Arc::new(combined));
         cx.notify();
         true
     }
@@ -401,40 +435,45 @@ impl GridView {
     /// Remove the quick filter without notifying, mapping the selection, find scope and find
     /// origin back to the unfiltered display by row identity.
     fn drop_quick_filter(&mut self) {
-        let Some(old) = self.find_quick_filter.take() else {
+        if self.find_quick_filter.take().is_none() {
             return;
-        };
+        }
         self.complex_expanded.clear();
         self.complex_cache.borrow_mut().clear();
+        let virtual_rows = self
+            .virtual_filter
+            .clone()
+            .map(|filter| self.virtual_filter_matching_rows(&filter));
+        let new_count = virtual_rows
+            .as_ref()
+            .map_or(self.base_display_row_count(), |rows| {
+                rows.len() + self.inserts.len()
+            });
         let inserts = &self.inserts;
         let data_rows = self.state.rows.len();
-        let new_count = self.base_display_row_count();
         let cols = self.state.visible_columns;
-        let old_rows = old.data_rows.as_slice();
+        let old = self.filtered_data_rows.clone();
+        let old_rows = old.as_deref().map(Vec::as_slice);
+        let new_rows = virtual_rows.as_deref();
         self.state.selection = remap_selection_rows(
             self.state.selection.as_ref(),
-            Some(old_rows),
-            None,
+            old_rows,
+            new_rows,
             inserts,
             data_rows,
             new_count,
         );
         if let Some((first, last)) = self.find_scoped {
             self.find_scoped = Some(remap_row_span(
-                Some(old_rows),
-                None,
-                inserts,
-                data_rows,
-                new_count,
-                first,
-                last,
+                old_rows, new_rows, inserts, data_rows, new_count, first, last,
             ));
         }
         if let Some((row, col)) = self.find_origin {
             self.find_origin =
-                map_filter_row(row, Some(old_rows), None, inserts, data_rows, new_count)
+                map_filter_row(row, old_rows, new_rows, inserts, data_rows, new_count)
                     .map(|row| (row, col.min(cols.saturating_sub(1))));
         }
+        self.filtered_data_rows = virtual_rows.map(Arc::new);
     }
 
     /// Right-click on the Find All button: open the interactive-filter configuration menu

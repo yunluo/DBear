@@ -31,6 +31,25 @@ fn combined_workbook(wizard: &ExportWizard) -> bool {
 }
 
 impl AppView {
+    /// The virtual columns configured for an exported table (empty when none/unknown).
+    fn export_virtual_columns(
+        &self,
+        connection_index: Option<usize>,
+        database: &str,
+        table: &str,
+    ) -> Vec<dbear_config::VirtualColumn> {
+        let Some(connection_id) = connection_index
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.id.as_str())
+        else {
+            return Vec::new();
+        };
+        super::grid_virtual::virtual_structure_key(connection_id, database, table)
+            .and_then(|key| self.grid_virtual_structures.get(&key))
+            .map(|structure| structure.columns.clone())
+            .unwrap_or_default()
+    }
+
     // ----- Opening -----------------------------------------------------------------------------
 
     /// Open the export wizard for an open database. Every object of the database is listed on P2
@@ -590,9 +609,11 @@ impl AppView {
         let fields: BTreeMap<String, ExportFields> = sources
             .iter()
             .map(|source| {
+                let virtual_columns =
+                    self.export_virtual_columns(connection_index, &database, &source.name);
                 (
                     source.name.clone(),
-                    ExportFields::all(source.columns.clone()),
+                    ExportFields::all(source.columns.clone(), virtual_columns),
                 )
             })
             .collect();
@@ -884,7 +905,7 @@ impl AppView {
             if let Some(error) = &fields.error {
                 return Some(error.clone());
             }
-            if fields.selected_columns().is_empty() {
+            if fields.selected_columns(wizard.format).is_empty() {
                 return Some(t!("export.no_fields").to_string());
             }
         }
@@ -1149,42 +1170,64 @@ impl AppView {
                         data_types: Vec::new(),
                         selected: Vec::new(),
                         primary_key: Vec::new(),
+                        virtual_columns: Vec::new(),
                         loading: true,
                         error: None,
                     },
                 );
             }
         }
+        let connection_id = connection_index
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.id.clone());
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             for name in pending {
                 let connection = connection.clone();
                 let database = database.clone();
                 let table = name.clone();
+                let field_database = database.clone();
+                let field_connection_id = connection_id.clone();
                 let result = runtime
                     .spawn(async move { connection.columns(&database, &table).await })
                     .await;
                 let _ = this.update(cx, |app, cx| {
+                    let fields = match result {
+                        Ok(Ok(columns)) => {
+                            let virtual_columns = field_connection_id
+                                .as_deref()
+                                .and_then(|id| {
+                                    super::grid_virtual::virtual_structure_key(
+                                        id,
+                                        &field_database,
+                                        &name,
+                                    )
+                                })
+                                .and_then(|key| app.grid_virtual_structures.get(&key))
+                                .map(|structure| structure.columns.clone())
+                                .unwrap_or_default();
+                            ExportFields::all(columns, virtual_columns)
+                        }
+                        Ok(Err(error)) => ExportFields {
+                            columns: Vec::new(),
+                            data_types: Vec::new(),
+                            selected: Vec::new(),
+                            primary_key: Vec::new(),
+                            virtual_columns: Vec::new(),
+                            loading: false,
+                            error: Some(error.to_string()),
+                        },
+                        Err(error) => ExportFields {
+                            columns: Vec::new(),
+                            data_types: Vec::new(),
+                            selected: Vec::new(),
+                            primary_key: Vec::new(),
+                            virtual_columns: Vec::new(),
+                            loading: false,
+                            error: Some(error.to_string()),
+                        },
+                    };
                     if let Some(wizard) = app.export_wizard.as_mut() {
-                        let fields = match result {
-                            Ok(Ok(columns)) => ExportFields::all(columns),
-                            Ok(Err(error)) => ExportFields {
-                                columns: Vec::new(),
-                                data_types: Vec::new(),
-                                selected: Vec::new(),
-                                primary_key: Vec::new(),
-                                loading: false,
-                                error: Some(error.to_string()),
-                            },
-                            Err(error) => ExportFields {
-                                columns: Vec::new(),
-                                data_types: Vec::new(),
-                                selected: Vec::new(),
-                                primary_key: Vec::new(),
-                                loading: false,
-                                error: Some(error.to_string()),
-                            },
-                        };
                         wizard.fields.insert(name, fields);
                     }
                     cx.notify();
@@ -1289,11 +1332,12 @@ impl AppView {
             .filter(|table| table.selected)
             .map(|table| {
                 let fields = wizard.fields.get(&table.name);
+                let format = wizard.format;
                 let columns = fields
-                    .map(ExportFields::selected_columns)
+                    .map(|fields| fields.selected_columns(format))
                     .unwrap_or_default();
                 let column_types = fields
-                    .map(ExportFields::selected_column_types)
+                    .map(|fields| fields.selected_column_types(format))
                     .unwrap_or_default();
                 let order_by = export_plan_order(&table.name, fields, &wizard.table_orders);
                 let filter = wizard
@@ -1301,6 +1345,15 @@ impl AppView {
                     .get(&table.name)
                     .cloned()
                     .unwrap_or_default();
+                let virtual_columns = fields
+                    .map(|fields| fields.virtual_columns.clone())
+                    .unwrap_or_else(|| {
+                        self.export_virtual_columns(
+                            wizard.connection_index,
+                            &wizard.database,
+                            &table.name,
+                        )
+                    });
                 ExportPlan {
                     name: table.name.clone(),
                     path: table.path.clone(),
@@ -1308,6 +1361,7 @@ impl AppView {
                     column_types,
                     order_by,
                     filter,
+                    virtual_columns,
                     snapshot: wizard.snapshots.get(&table.name).cloned(),
                 }
             })
@@ -1414,6 +1468,7 @@ impl AppView {
                         columns,
                         column_types,
                         snapshot,
+                        virtual_columns,
                         ..
                     } = plan;
                     let Some(snapshot) = snapshot else {
@@ -1431,53 +1486,36 @@ impl AppView {
                         }
                         continue;
                     };
-                    let mut indices = Vec::with_capacity(columns.len());
-                    let mut missing = None;
-                    for column in &columns {
-                        match snapshot
-                            .columns
-                            .iter()
-                            .position(|info| &info.name == column)
-                        {
-                            Some(index) => indices.push(index),
-                            None => {
-                                missing = Some(column.clone());
+                    let projection = match build_export_projection(
+                        &snapshot.columns,
+                        &columns,
+                        &virtual_columns,
+                    ) {
+                        Ok(projection) => projection,
+                        Err(error) => {
+                            let message = t!(
+                                "export.log.table_failed",
+                                name = name.clone(),
+                                error = error
+                            )
+                            .to_string();
+                            let _ = this.update(cx, |app, cx| app.export_log(message, cx));
+                            failed += 1;
+                            if !continue_on_error {
+                                stop = true;
                                 break;
                             }
+                            continue;
                         }
-                    }
-                    if let Some(column) = missing {
-                        let message = t!(
-                            "export.log.table_failed",
-                            name = name.clone(),
-                            error = format!("column `{column}` is missing")
-                        )
-                        .to_string();
-                        let _ = this.update(cx, |app, cx| app.export_log(message, cx));
-                        failed += 1;
-                        if !continue_on_error {
-                            stop = true;
-                            break;
-                        }
-                        continue;
-                    }
-                    let identity = indices.len() == snapshot.columns.len()
-                        && indices
-                            .iter()
-                            .enumerate()
-                            .all(|(position, index)| position == *index);
+                    };
+                    let identity = projection_is_identity(&projection, snapshot.columns.len());
                     let rows: Vec<Vec<CellValue>> = if identity {
                         snapshot.rows.as_ref().clone()
                     } else {
                         snapshot
                             .rows
                             .iter()
-                            .map(|row| {
-                                indices
-                                    .iter()
-                                    .filter_map(|index| row.get(*index).cloned())
-                                    .collect()
-                            })
+                            .map(|row| project_export_row(row, &snapshot.columns, &projection))
                             .collect()
                     };
                     let written = rows.len();
@@ -1542,6 +1580,7 @@ impl AppView {
                         column_types,
                         order_by,
                         filter,
+                        virtual_columns,
                         snapshot,
                     } = plan;
                     let created = TableWriter::create(
@@ -1576,54 +1615,38 @@ impl AppView {
                     if let Some(snapshot) = snapshot {
                         // In-memory source: write exactly the rows the grid showed (filtered, sorted,
                         // current page) or the query result set.
-                        let mut indices = Vec::with_capacity(columns.len());
-                        for column in &columns {
-                            match snapshot
-                                .columns
-                                .iter()
-                                .position(|info| &info.name == column)
-                            {
-                                Some(index) => indices.push(index),
-                                None => {
-                                    error = Some(format!("column `{column}` is missing"));
-                                    break;
+                        match build_export_projection(&snapshot.columns, &columns, &virtual_columns)
+                        {
+                            Err(missing) => error = Some(missing),
+                            Ok(projection) => {
+                                let total = snapshot.rows.len();
+                                let identity =
+                                    projection_is_identity(&projection, snapshot.columns.len());
+                                let write = if identity {
+                                    writer.write_rows(&snapshot.rows)
+                                } else {
+                                    let rows: Vec<Vec<CellValue>> = snapshot
+                                        .rows
+                                        .iter()
+                                        .map(|row| {
+                                            project_export_row(row, &snapshot.columns, &projection)
+                                        })
+                                        .collect();
+                                    writer.write_rows(&rows)
+                                };
+                                match write {
+                                    Ok(()) => {
+                                        table_rows = total;
+                                        let _ = this.update(cx, |app, cx| {
+                                            if let Some(wizard) = app.export_wizard.as_mut() {
+                                                wizard.rows_done += total;
+                                                wizard.log_scroll.scroll_to_bottom();
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
+                                    Err(write_error) => error = Some(write_error.to_string()),
                                 }
-                            }
-                        }
-                        if error.is_none() {
-                            let total = snapshot.rows.len();
-                            let identity = indices.len() == snapshot.columns.len()
-                                && indices
-                                    .iter()
-                                    .enumerate()
-                                    .all(|(position, index)| position == *index);
-                            let write = if identity {
-                                writer.write_rows(&snapshot.rows)
-                            } else {
-                                let rows: Vec<Vec<CellValue>> = snapshot
-                                    .rows
-                                    .iter()
-                                    .map(|row| {
-                                        indices
-                                            .iter()
-                                            .filter_map(|index| row.get(*index).cloned())
-                                            .collect()
-                                    })
-                                    .collect();
-                                writer.write_rows(&rows)
-                            };
-                            match write {
-                                Ok(()) => {
-                                    table_rows = total;
-                                    let _ = this.update(cx, |app, cx| {
-                                        if let Some(wizard) = app.export_wizard.as_mut() {
-                                            wizard.rows_done += total;
-                                            wizard.log_scroll.scroll_to_bottom();
-                                        }
-                                        cx.notify();
-                                    });
-                                }
-                                Err(write_error) => error = Some(write_error.to_string()),
                             }
                         }
                     } else {
@@ -1643,7 +1666,7 @@ impl AppView {
                             continue;
                         };
                         let mut page_index = 0u64;
-                        let mut projection: Option<Vec<usize>> = None;
+                        let mut projection: Option<Vec<ExportColumnSource>> = None;
                         let mut identity = false;
                         loop {
                             if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1685,37 +1708,27 @@ impl AppView {
                                 });
                             }
                             if projection.is_none() {
-                                let mut indices = Vec::with_capacity(columns.len());
-                                for column in &columns {
-                                    match page.columns.iter().position(|info| &info.name == column)
-                                    {
-                                        Some(index) => indices.push(index),
-                                        None => {
-                                            error = Some(format!("column `{column}` is missing"));
-                                            break;
-                                        }
+                                match build_export_projection(
+                                    &page.columns,
+                                    &columns,
+                                    &virtual_columns,
+                                ) {
+                                    Ok(built) => {
+                                        identity =
+                                            projection_is_identity(&built, page.columns.len());
+                                        projection = Some(built);
+                                    }
+                                    Err(missing) => {
+                                        error = Some(missing);
+                                        break;
                                     }
                                 }
-                                if error.is_some() {
-                                    break;
-                                }
-                                identity = indices.len() == page.columns.len()
-                                    && indices
-                                        .iter()
-                                        .enumerate()
-                                        .all(|(position, index)| position == *index);
-                                projection = Some(indices);
                             }
                             let rows = match (&projection, identity) {
-                                (Some(indices), false) => page
+                                (Some(projection), false) => page
                                     .rows
-                                    .into_iter()
-                                    .map(|row| {
-                                        indices
-                                            .iter()
-                                            .filter_map(|index| row.get(*index).cloned())
-                                            .collect()
-                                    })
+                                    .iter()
+                                    .map(|row| project_export_row(row, &page.columns, projection))
                                     .collect(),
                                 _ => page.rows,
                             };
@@ -2801,6 +2814,77 @@ fn export_plan_order(
         .collect()
 }
 
+/// Where one exported column's cell comes from: a real source column by index, or a virtual
+/// (expression) column evaluated per row.
+enum ExportColumnSource {
+    Real(usize),
+    Virtual(Option<super::grid_expr::VirtualExpr>),
+}
+
+/// Resolve the selected export columns against a source's columns and the table's virtual
+/// columns. Returns the missing column name on failure.
+fn build_export_projection(
+    source_columns: &[ColumnInfo],
+    selected: &[String],
+    virtual_columns: &[dbear_config::VirtualColumn],
+) -> Result<Vec<ExportColumnSource>, String> {
+    let mut projection = Vec::with_capacity(selected.len());
+    for column in selected {
+        if let Some(index) = source_columns.iter().position(|info| &info.name == column) {
+            projection.push(ExportColumnSource::Real(index));
+        } else if let Some(virtual_column) =
+            virtual_columns.iter().find(|info| &info.name == column)
+        {
+            projection.push(ExportColumnSource::Virtual(
+                super::grid_expr::VirtualExpr::parse(&virtual_column.expression).ok(),
+            ));
+        } else {
+            return Err(format!("column `{column}` is missing"));
+        }
+    }
+    Ok(projection)
+}
+
+/// Whether the projection is every real source column in order (no virtual columns, no
+/// reordering), so a whole row can be written without rebuilding it.
+fn projection_is_identity(projection: &[ExportColumnSource], source_column_count: usize) -> bool {
+    projection.len() == source_column_count
+        && projection
+            .iter()
+            .enumerate()
+            .all(|(position, source)| matches!(source, ExportColumnSource::Real(index) if *index == position))
+}
+
+/// Project one source row into the export's selected columns, evaluating any virtual column
+/// expression against the full source row.
+fn project_export_row(
+    row: &[CellValue],
+    source_columns: &[ColumnInfo],
+    projection: &[ExportColumnSource],
+) -> Vec<CellValue> {
+    projection
+        .iter()
+        .map(|source| match source {
+            ExportColumnSource::Real(index) => row.get(*index).cloned().unwrap_or(CellValue::Null),
+            ExportColumnSource::Virtual(expr) => expr
+                .as_ref()
+                .map(|expr| {
+                    expr.eval(&|name| {
+                        Some(
+                            source_columns
+                                .iter()
+                                .position(|column| column.name.eq_ignore_ascii_case(name))
+                                .and_then(|position| row.get(position))
+                                .cloned()
+                                .unwrap_or(CellValue::Null),
+                        )
+                    })
+                })
+                .unwrap_or(CellValue::Null),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2811,9 +2895,61 @@ mod tests {
             data_types: vec![String::new(); primary_key.len()],
             selected: vec![true; primary_key.len()],
             primary_key: primary_key.iter().map(|name| name.to_string()).collect(),
+            virtual_columns: Vec::new(),
             loading: false,
             error: None,
         }
+    }
+
+    #[test]
+    fn export_projection_appends_evaluated_virtual_columns() {
+        let columns: Vec<ColumnInfo> = ["id", "price"]
+            .iter()
+            .map(|name| ColumnInfo {
+                name: name.to_string(),
+                data_type: "int".to_string(),
+                nullable: true,
+                primary_key: false,
+                auto_increment: false,
+                generated: false,
+                comment: String::new(),
+                complex: None,
+            })
+            .collect();
+        let virtual_columns = vec![dbear_config::VirtualColumn {
+            name: "double_price".to_string(),
+            expression: "price * 2".to_string(),
+        }];
+        let selected = vec![
+            "id".to_string(),
+            "price".to_string(),
+            "double_price".to_string(),
+        ];
+        let projection =
+            build_export_projection(&columns, &selected, &virtual_columns).expect("projection");
+        assert!(!projection_is_identity(&projection, columns.len()));
+        let row = vec![CellValue::Int(1), CellValue::Float(2.5)];
+        let projected = project_export_row(&row, &columns, &projection);
+        assert_eq!(projected.len(), 3);
+        assert_eq!(projected[0].as_display(), "1");
+        assert_eq!(projected[2].as_display(), "5");
+
+        // A real column keeps precedence over a same-named virtual column.
+        let real = build_export_projection(&columns, &["id".to_string()], &virtual_columns)
+            .expect("real projection");
+        assert!(projection_is_identity(
+            &build_export_projection(
+                &columns,
+                &["id".to_string(), "price".to_string()],
+                &virtual_columns
+            )
+            .expect("identity projection"),
+            columns.len()
+        ));
+        assert!(real.len() == 1);
+        assert!(
+            build_export_projection(&columns, &["missing".to_string()], &virtual_columns).is_err()
+        );
     }
 
     #[test]

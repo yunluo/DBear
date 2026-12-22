@@ -36,6 +36,12 @@ impl GridView {
             return self.record_scroll_max();
         }
         let split = self.frozen_split();
+        let virtual_widths: f32 =
+            if self.virtual_column_widths.len() == self.virtual_structure.columns.len() {
+                self.virtual_column_widths.iter().sum()
+            } else {
+                self.virtual_structure.columns.len() as f32 * GRID_COLUMN_WIDTH
+            };
         let total: f32 = self
             .state
             .column_widths
@@ -43,11 +49,7 @@ impl GridView {
             .take(self.state.visible_columns)
             .skip(split)
             .sum::<f32>()
-            + self
-                .column_derivatives
-                .as_ref()
-                .map(|cached| cached.virtual_columns_width())
-                .unwrap_or(0.0);
+            + virtual_widths;
         (total - self.grid_scroll_viewport()).max(0.0)
     }
 

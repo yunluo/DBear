@@ -440,6 +440,387 @@ impl GridView {
     }
 }
 
+/// A virtual-column value filter: rows whose evaluated column value is in `values` stay visible.
+/// Client-side, like DBeaver's handling of custom attributes (they have no server column to put
+/// in a `WHERE` clause).
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct VirtualColumnFilter {
+    pub(super) column: String,
+    pub(super) values: std::collections::BTreeSet<String>,
+}
+
+impl GridView {
+    /// Every display column, real ones first and the table's virtual (expression) columns after
+    /// them (hidden real fields are not counted, matching the render loop).
+    pub(super) fn display_column_count(&self) -> usize {
+        self.state.visible_columns.min(self.state.columns.len())
+            + self.virtual_structure.columns.len()
+    }
+
+    /// The virtual column at display index `col`, when `col` lies past the real columns.
+    pub(super) fn virtual_column_at(
+        &self,
+        col: usize,
+    ) -> Option<(usize, &dbear_config::VirtualColumn)> {
+        let visible = self.state.visible_columns.min(self.state.columns.len());
+        col.checked_sub(visible).and_then(|index| {
+            self.virtual_structure
+                .columns
+                .get(index)
+                .map(|column| (index, column))
+        })
+    }
+
+    /// The header name of display column `col`, real or virtual (empty for an unknown index).
+    pub(super) fn display_column_name(&self, col: usize) -> String {
+        if let Some(column) = self.state.columns.get(col) {
+            return column.name.clone();
+        }
+        self.virtual_column_at(col)
+            .map(|(_, column)| column.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// The engine type of display column `col` (virtual columns have no engine type).
+    pub(super) fn display_column_type(&self, col: usize) -> &str {
+        self.state
+            .columns
+            .get(col)
+            .map(|column| column.data_type.as_str())
+            .unwrap_or("")
+    }
+
+    /// The parsed expression of virtual column `index`, preferring the grid's cached parse.
+    pub(super) fn virtual_expr_at(&self, index: usize) -> Option<super::grid_expr::VirtualExpr> {
+        let column = self.virtual_structure.columns.get(index)?;
+        if let Some(cached) = self.column_derivatives.as_ref()
+            && cached.matches_structure(&self.virtual_structure)
+            && let Some(expr) = cached.virtual_expr(index)
+        {
+            return Some(expr.clone());
+        }
+        super::grid_expr::VirtualExpr::parse(&column.expression).ok()
+    }
+
+    /// Evaluate `expr` against a grid row's live values (staged edits and pending inserts win, so
+    /// copy, Calc, sorting and filtering follow what the cell paints).
+    fn evaluate_virtual_on_grid_row(
+        &self,
+        expr: &super::grid_expr::VirtualExpr,
+        origin: GridRow,
+    ) -> CellValue {
+        let lookup = |name: &str| -> Option<CellValue> {
+            let position = self
+                .state
+                .columns
+                .iter()
+                .position(|column| column.name.eq_ignore_ascii_case(name))?;
+            match origin {
+                GridRow::Data(data) => {
+                    if let Some(edited) = self.state.edits.get(&(data, position)) {
+                        return Some(match edited {
+                            Some(value) => CellValue::Text(value.clone()),
+                            None => CellValue::Null,
+                        });
+                    }
+                    Some(
+                        self.state
+                            .rows
+                            .get(data)
+                            .and_then(|cells| cells.get(self.state.source_col(position)))
+                            .cloned()
+                            .unwrap_or(CellValue::Null),
+                    )
+                }
+                GridRow::Insert(index) => Some(
+                    match self
+                        .inserts
+                        .get(index)
+                        .and_then(|insert| insert.values.get(&position))
+                    {
+                        Some(Some(value)) => CellValue::Text(value.clone()),
+                        Some(None) | None => CellValue::Null,
+                    },
+                ),
+                GridRow::ComplexChild { .. } => Some(CellValue::Null),
+            }
+        };
+        expr.eval(&lookup)
+    }
+
+    /// Evaluate virtual column `vindex` on display row `row` (data row, pending insert or complex
+    /// child).
+    pub(super) fn evaluate_virtual_cell_at_row(&self, row: usize, vindex: usize) -> CellValue {
+        let Some(expr) = self.virtual_expr_at(vindex) else {
+            return CellValue::Null;
+        };
+        let Some(origin) = self.row_at(row) else {
+            return CellValue::Null;
+        };
+        self.evaluate_virtual_on_grid_row(&expr, origin)
+    }
+
+    /// Evaluate virtual column `vindex` on one page data row (ignoring display filters).
+    pub(super) fn evaluate_virtual_on_data_row(&self, data: usize, vindex: usize) -> CellValue {
+        let Some(expr) = self.virtual_expr_at(vindex) else {
+            return CellValue::Null;
+        };
+        self.evaluate_virtual_on_grid_row(&expr, GridRow::Data(data))
+    }
+
+    /// The page data rows whose value in `filter`'s virtual column is one of its checked values.
+    pub(super) fn virtual_filter_matching_rows(&self, filter: &VirtualColumnFilter) -> Vec<usize> {
+        let Some(vindex) = self
+            .virtual_structure
+            .columns
+            .iter()
+            .position(|column| column.name == filter.column)
+        else {
+            return Vec::new();
+        };
+        let Some(expr) = self.virtual_expr_at(vindex) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        for data in 0..self.state.rows.len() {
+            let value = self.evaluate_virtual_on_grid_row(&expr, GridRow::Data(data));
+            if filter.values.contains(&value.as_display()) {
+                rows.push(data);
+            }
+        }
+        rows
+    }
+
+    /// Recompute [`Self::filtered_data_rows`] from the Find All quick filter and the virtual-column
+    /// filter. The combined order is the ascending data-row order of whichever filters are active.
+    pub(super) fn refresh_filtered_data_rows(&mut self) {
+        if self.virtual_filter.as_ref().is_some_and(|filter| {
+            !self
+                .virtual_structure
+                .columns
+                .iter()
+                .any(|column| column.name == filter.column)
+        }) {
+            self.virtual_filter = None;
+        }
+        let virtual_rows = self
+            .virtual_filter
+            .clone()
+            .map(|filter| self.virtual_filter_matching_rows(&filter));
+        let combined: Option<Vec<usize>> = match (&self.find_quick_filter, virtual_rows) {
+            (None, None) => None,
+            (Some(quick), None) => Some(quick.data_rows.clone()),
+            (None, Some(rows)) => Some(rows),
+            (Some(quick), Some(rows)) => {
+                let passing: std::collections::BTreeSet<usize> = rows.into_iter().collect();
+                Some(
+                    quick
+                        .data_rows
+                        .iter()
+                        .copied()
+                        .filter(|row| passing.contains(row))
+                        .collect(),
+                )
+            }
+        };
+        self.filtered_data_rows = combined.map(std::sync::Arc::new);
+    }
+
+    /// The data-row mapping the grid displays, or `None` for the unfiltered whole page.
+    pub(super) fn filtered_data_rows_slice(&self) -> Option<&[usize]> {
+        self.filtered_data_rows.as_deref().map(Vec::as_slice)
+    }
+
+    /// Install (or clear, with an empty `values`) the virtual column's value filter.
+    pub(super) fn apply_virtual_filter(
+        &mut self,
+        column: &str,
+        values: std::collections::BTreeSet<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.virtual_filter = if values.is_empty() {
+            None
+        } else {
+            Some(VirtualColumnFilter {
+                column: column.to_string(),
+                values,
+            })
+        };
+        // The filter changes which rows are displayed, so row-indexed expansion state and the
+        // selection no longer describe the visible rows.
+        self.complex_expanded.clear();
+        self.complex_cache.borrow_mut().clear();
+        self.state.selection = None;
+        self.cell_press = None;
+        self.refresh_filtered_data_rows();
+        cx.notify();
+    }
+
+    /// A virtual-column header sort click: mirrors DBeaver's `toggleSortOrder` (append ASC, flip
+    /// to DESC, drop on the third click; Ctrl/Alt force the direction).
+    pub(super) fn toggle_virtual_sort(
+        &mut self,
+        column: String,
+        force_descending: Option<bool>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut rules = self.virtual_sort_rules.clone();
+        match rules.iter().position(|(name, _)| name == &column) {
+            None => rules.push((column, force_descending.unwrap_or(false))),
+            Some(index) => match force_descending {
+                Some(descending) => rules[index].1 = descending,
+                None => {
+                    if !rules[index].1 {
+                        rules[index].1 = true;
+                    } else {
+                        rules.remove(index);
+                    }
+                }
+            },
+        }
+        if rules == self.virtual_sort_rules {
+            return;
+        }
+        if self.guard_pending(GridNav::VirtualSort(rules.clone()), cx) {
+            return;
+        }
+        self.apply_virtual_sort_rules_now(rules, cx);
+    }
+
+    /// Install new client-side virtual sort rules and reload the page so the fetch applies them
+    /// (pending edits are confirmed away first, like DBeaver's local reorder).
+    pub(super) fn apply_virtual_sort_rules_now(
+        &mut self,
+        rules: Vec<(String, bool)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.virtual_sort_rules = rules;
+        self.state.page_index = 0;
+        self.sync_page_input(cx);
+        self.load_page(cx);
+    }
+
+    /// Ensure the trailing virtual column widths cover the current virtual columns.
+    pub(super) fn ensure_virtual_widths(&mut self) {
+        let count = self.virtual_structure.columns.len();
+        if self.virtual_column_widths.len() != count {
+            self.virtual_column_widths.resize(count, GRID_COLUMN_WIDTH);
+        }
+    }
+
+    /// Sort one fetched page's rows (and their driver row keys) by the virtual sort rules, before
+    /// the page is installed. Ties keep the server's order (stable sort).
+    pub(super) fn sort_page_by_virtual_columns(
+        &self,
+        rows: &mut Vec<Vec<CellValue>>,
+        row_keys: &mut Vec<Vec<(String, Option<String>)>>,
+        columns: &[ColumnInfo],
+    ) {
+        if self.virtual_sort_rules.is_empty() || rows.is_empty() {
+            return;
+        }
+        let mut rules: Vec<(Option<super::grid_expr::VirtualExpr>, bool)> = Vec::new();
+        for (name, descending) in &self.virtual_sort_rules {
+            let Some(index) = self
+                .virtual_structure
+                .columns
+                .iter()
+                .position(|column| &column.name == name)
+            else {
+                continue;
+            };
+            let expr = super::grid_expr::VirtualExpr::parse(
+                &self.virtual_structure.columns[index].expression,
+            )
+            .ok();
+            rules.push((expr, *descending));
+        }
+        if rules.is_empty() {
+            return;
+        }
+        let keys: Vec<Vec<CellValue>> = rows
+            .iter()
+            .map(|row| {
+                rules
+                    .iter()
+                    .map(|(expr, _)| match expr {
+                        Some(expr) => expr.eval(&|name| {
+                            Some(
+                                columns
+                                    .iter()
+                                    .position(|column| column.name.eq_ignore_ascii_case(name))
+                                    .and_then(|position| row.get(position))
+                                    .cloned()
+                                    .unwrap_or(CellValue::Null),
+                            )
+                        }),
+                        None => CellValue::Null,
+                    })
+                    .collect()
+            })
+            .collect();
+        let descending: Vec<bool> = rules.iter().map(|(_, descending)| *descending).collect();
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by(|&left, &right| {
+            for (index, descending) in descending.iter().enumerate() {
+                let mut ordering =
+                    compare_virtual_sort_values(&keys[left][index], &keys[right][index]);
+                if *descending {
+                    ordering = ordering.reverse();
+                }
+                if ordering != std::cmp::Ordering::Equal {
+                    return ordering;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+        let old_rows = std::mem::take(rows);
+        let mut slots: Vec<Option<Vec<CellValue>>> = old_rows.into_iter().map(Some).collect();
+        for index in &order {
+            if let Some(row) = slots[*index].take() {
+                rows.push(row);
+            }
+        }
+        if row_keys.len() == order.len() {
+            let old_keys = std::mem::take(row_keys);
+            let mut key_slots: Vec<Option<Vec<(String, Option<String>)>>> =
+                old_keys.into_iter().map(Some).collect();
+            for index in order {
+                if let Some(key) = key_slots[index].take() {
+                    row_keys.push(key);
+                }
+            }
+        }
+    }
+}
+
+/// DBeaver's `DBUtils.compareDataValues`: NULL sorts after non-NULL values ascending, numbers
+/// compare numerically, everything else case-insensitively as text.
+fn compare_virtual_sort_values(left: &CellValue, right: &CellValue) -> std::cmp::Ordering {
+    let left_null = matches!(left, CellValue::Null);
+    let right_null = matches!(right, CellValue::Null);
+    if left_null && right_null {
+        return std::cmp::Ordering::Equal;
+    }
+    if left_null {
+        return std::cmp::Ordering::Greater;
+    }
+    if right_null {
+        return std::cmp::Ordering::Less;
+    }
+    let left_text = left.as_display();
+    let right_text = right.as_display();
+    if let (Ok(left_number), Ok(right_number)) = (
+        left_text.trim().parse::<f64>(),
+        right_text.trim().parse::<f64>(),
+    ) {
+        return left_number
+            .partial_cmp(&right_number)
+            .unwrap_or(std::cmp::Ordering::Equal);
+    }
+    left_text.to_lowercase().cmp(&right_text.to_lowercase())
+}
+
 impl AppView {
     /// The virtual structure remembered for a grid's table (empty when none is configured).
     pub(super) fn virtual_structure_for_state(&self, state: &GridState) -> GridVirtualStructure {
@@ -2153,6 +2534,31 @@ mod tests {
         assert!(
             validate_virtual_columns(&[vcolumn("a", "1"), vcolumn("b", "2")]).is_ok(),
             "distinct names pass"
+        );
+    }
+
+    #[test]
+    fn virtual_sort_values_follow_dbeaver_comparison() {
+        use std::cmp::Ordering;
+        // NULL sorts after non-NULL values ascending (DBeaver DBUtils.compareDataValues).
+        assert_eq!(
+            compare_virtual_sort_values(&CellValue::Null, &CellValue::Text("a".into())),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_virtual_sort_values(&CellValue::Float(2.0), &CellValue::Text("10".into())),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_virtual_sort_values(
+                &CellValue::Text("Apple".into()),
+                &CellValue::Text("banana".into())
+            ),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_virtual_sort_values(&CellValue::Null, &CellValue::Null),
+            Ordering::Equal
         );
     }
 

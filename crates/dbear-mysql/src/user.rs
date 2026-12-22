@@ -1312,8 +1312,9 @@ pub(crate) async fn object_privilege_matrix(
             user,
             host,
             privileges,
-            // MySQL has no DENY concept.
+            // MySQL has no DENY concept and encodes GRANT OPTION as a privilege entry.
             denied: BTreeSet::new(),
+            grantable: BTreeSet::new(),
         })
         .collect())
 }
@@ -1477,6 +1478,7 @@ mod tests {
             host: host.to_string(),
             privileges: privileges.iter().cloned().collect(),
             denied: BTreeSet::new(),
+            grantable: BTreeSet::new(),
         }
     }
 

@@ -558,13 +558,84 @@ impl TableDesignView {
     /// window's Ctrl+C never reaches it, because nothing inside it holds focus.
     fn render_sql(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let sql = self.preview_sql();
-        if sql.trim().is_empty() {
+        let mode = self.preview_mode;
+        let sql = self.preview_sql_for(mode);
+        let has_sql = !sql.trim().is_empty();
+        let mode_button =
+            |id: &'static str, label: String, active: bool, target: DesignSqlPreviewMode| {
+                ui::button(
+                    id,
+                    label,
+                    if active {
+                        ButtonKind::Default
+                    } else {
+                        ButtonKind::Normal
+                    },
+                    theme,
+                    cx.listener(move |this, _event, _window, cx| this.set_preview_mode(target, cx)),
+                )
+            };
+        let bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(28.0))
+            .flex_none()
+            .px_2()
+            .bg(rgb(theme.toolbar_bg))
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(mode_button(
+                "design-sql-mode-changes",
+                t!("design.sql.changes").to_string(),
+                mode == DesignSqlPreviewMode::Changes,
+                DesignSqlPreviewMode::Changes,
+            ))
+            .child(mode_button(
+                "design-sql-mode-full",
+                t!("design.sql.full").to_string(),
+                mode == DesignSqlPreviewMode::Full,
+                DesignSqlPreviewMode::Full,
+            ))
+            .child(div().flex_1())
+            .child(ui::toolbar_item(
+                "design-sql-copy",
+                "icons/copy.svg",
+                t!("design.sql.copy").to_string(),
+                has_sql,
+                theme,
+                cx.listener(|this, _event, _window, cx| this.copy_preview_sql(cx)),
+            ))
+            .child(ui::toolbar_item(
+                "design-sql-export",
+                "icons/save.svg",
+                t!("design.sql.export").to_string(),
+                has_sql,
+                theme,
+                cx.listener(|this, _event, _window, cx| this.export_preview_sql(cx)),
+            ));
+        if !has_sql {
             return div()
-                .p_3()
-                .text_size(px(12.0))
-                .text_color(rgb(theme.text_muted))
-                .child(t!("design.no_changes").to_string())
+                .id("design-sql")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .bg(rgb(theme.editor_bg))
+                .child(bar)
+                .child(
+                    div()
+                        .p_3()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(if mode == DesignSqlPreviewMode::Full {
+                            t!("design.sql.empty_full").to_string()
+                        } else {
+                            t!("design.no_changes").to_string()
+                        }),
+                )
                 .into_any_element();
         }
         let editor = self
@@ -591,6 +662,7 @@ impl TableDesignView {
             .min_h(px(0.0))
             .overflow_hidden()
             .bg(rgb(theme.editor_bg))
+            .child(bar)
             .child(editor)
             .into_any_element()
     }

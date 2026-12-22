@@ -52,9 +52,9 @@ pub(super) struct RecordRuleColorsCache {
     records: Vec<usize>,
     edits: BTreeMap<(usize, usize), Option<String>>,
     inserts: Vec<PendingInsert>,
-    /// The Find All quick filter the evaluation resolved records through (pointer identity covers
-    /// filter changes).
-    quick_filter: Option<Arc<grid_find::QuickFilter>>,
+    /// The combined display row filter (Find All quick filter and/or virtual-column filter) the
+    /// evaluation resolved records through (pointer identity covers filter changes).
+    quick_filter: Option<Arc<Vec<usize>>>,
     new_row_hints: Option<Arc<BTreeMap<String, grid::NewRowColumn>>>,
     /// Display column names the rules were evaluated against (field layout changes invalidate).
     columns_key: Vec<String>,
@@ -2019,7 +2019,7 @@ impl GridView {
                 && cache.records.as_slice() == records.as_slice()
                 && cache.edits == edits
                 && cache.inserts == inserts
-                && match (&cache.quick_filter, &self.find_quick_filter) {
+                && match (&cache.quick_filter, &self.filtered_data_rows) {
                     (None, None) => true,
                     (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                     _ => false,
@@ -2042,9 +2042,7 @@ impl GridView {
                     &records,
                     &inserts,
                     &rows,
-                    self.find_quick_filter
-                        .as_ref()
-                        .map(|filter| filter.data_rows.as_slice()),
+                    self.filtered_data_rows_slice(),
                     &edits,
                     &columns,
                     &column_order,
@@ -2061,7 +2059,7 @@ impl GridView {
                         records: records.clone(),
                         edits: edits.clone(),
                         inserts: inserts.clone(),
-                        quick_filter: self.find_quick_filter.clone(),
+                        quick_filter: self.filtered_data_rows.clone(),
                         new_row_hints: new_row_hints.clone(),
                         columns_key: self.state.columns
                             [..field_count.min(self.state.columns.len())]
@@ -2115,7 +2113,7 @@ impl GridView {
                 .collect(),
         );
         let data_rows = rows.len();
-        let quick_filter = self.find_quick_filter.clone();
+        let quick_filter = self.filtered_data_rows.clone();
         let list = uniform_list(
             SharedString::from(format!("grid-record-rows-{grid_id}")),
             row_count,
@@ -2280,9 +2278,7 @@ impl GridView {
                             Vec::with_capacity(record_columns.len());
                         for (record, &display_row) in record_columns.iter().enumerate() {
                             let origin = filtered_row_origin(
-                                quick_filter
-                                    .as_ref()
-                                    .map(|filter| filter.data_rows.as_slice()),
+                                quick_filter.as_ref().map(|rows| rows.as_slice()),
                                 &inserts,
                                 data_rows,
                                 display_row,

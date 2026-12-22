@@ -139,10 +139,14 @@ pub(super) struct ColumnDerivatives {
 }
 
 impl ColumnDerivatives {
-    /// The total width of the trailing virtual (expression) columns, each at its fixed default
-    /// width. Part of the pan range, or the virtual columns could never be scrolled into view.
-    pub(super) fn virtual_columns_width(&self) -> f32 {
-        self.vcolumns.len() as f32 * GRID_COLUMN_WIDTH
+    /// The parsed expression of virtual column `index` when it parsed cleanly.
+    pub(super) fn virtual_expr(&self, index: usize) -> Option<&super::grid_expr::VirtualExpr> {
+        self.exprs.get(index)?.as_ref()
+    }
+
+    /// Whether this derivative cache was built for the given virtual structure.
+    pub(super) fn matches_structure(&self, structure: &GridVirtualStructure) -> bool {
+        self.virtual_structure == *structure
     }
 
     /// Whether display column `col` carries a foreign key (its cells reserve room for the
@@ -293,6 +297,10 @@ impl GridView {
             record_view: None,
             foreign_keys: None,
             virtual_structure: GridVirtualStructure::default(),
+            virtual_sort_rules: Vec::new(),
+            virtual_filter: None,
+            virtual_column_widths: Vec::new(),
+            filtered_data_rows: None,
             column_derivatives: None,
             cell_dragged: false,
             cell_editor: None,
@@ -403,6 +411,8 @@ impl GridView {
             let virtual_structure = app.read(cx).virtual_structure_for_state(&self.state);
             if virtual_structure != self.virtual_structure {
                 self.virtual_structure = virtual_structure;
+                self.ensure_virtual_widths();
+                self.refresh_filtered_data_rows();
             }
         }
         if self.cell_editor_focus_pending {
@@ -535,6 +545,19 @@ impl GridView {
     /// same-value highlight (staged edits and pending inserts participate, like the cells' own
     /// values in the render pre-pass).
     fn cell_mark_value(&self, row: usize, col: usize) -> Option<(bool, String)> {
+        if let Some((vindex, _)) = self.virtual_column_at(col) {
+            let value = self.evaluate_virtual_cell_at_row(row, vindex);
+            let (is_null, text) = match value {
+                CellValue::Null => (true, String::new()),
+                other => (false, other.as_display()),
+            };
+            let text = if text.contains(['\r', '\n', '\t']) {
+                single_line(&text)
+            } else {
+                text
+            };
+            return Some((is_null, text));
+        }
         match self.row_at(row)? {
             GridRow::Data(data) => {
                 let edited = self.state.edits.get(&(data, col));
@@ -780,6 +803,7 @@ impl Render for GridView {
             .map(|cached| Arc::clone(&cached.complex))
             .unwrap_or_default();
         let vcol_count = vcolumns.len();
+        self.ensure_virtual_widths();
         // DBeaver's 显示列位置 widens the auto-fitted columns so the appended "(n)" never cuts
         // the field name; the user's manual widths are left alone.
         if show_position
@@ -824,7 +848,10 @@ impl Render for GridView {
             } else {
                 vec![GRID_COLUMN_WIDTH; visible_count]
             };
-            widths.resize(visible_count + vcol_count, GRID_COLUMN_WIDTH);
+            widths.extend(self.virtual_column_widths.iter().take(vcol_count).copied());
+            if widths.len() < visible_count + vcol_count {
+                widths.resize(visible_count + vcol_count, GRID_COLUMN_WIDTH);
+            }
             if !self.state.manual_column_widths && available_width > 0.0 {
                 cap_fat_columns(
                     &mut widths[..visible_count],
@@ -1193,9 +1220,8 @@ impl Render for GridView {
             }
         }
         // The table's virtual (expression) columns trail the real ones: a function glyph, the
-        // name, and the expression as the tooltip. They are display-only — no sort badge, filter
-        // funnel, header drag or resize — and `grid_hit` never returns them, so clicks fall
-        // through harmlessly.
+        // name, and the expression as the tooltip. They sort (client-side, like DBeaver's custom
+        // attributes), filter by value, resize and select like a real column, but stay read-only.
         for (vindex, vcolumn) in vcolumns.iter().enumerate() {
             let index = visible_count + vindex;
             let width = widths.get(index).copied().unwrap_or(GRID_COLUMN_WIDTH);
@@ -1204,13 +1230,116 @@ impl Render for GridView {
             } else {
                 format!("{} = {}", vcolumn.name, vcolumn.expression)
             };
-            let cell = div()
+            let sort_descending = self
+                .virtual_sort_rules
+                .iter()
+                .find(|(name, _)| name == &vcolumn.name)
+                .map(|(_, descending)| *descending);
+            let selected_column = self.state.selection.as_ref().is_some_and(|selection| {
+                selection
+                    .ranges
+                    .iter()
+                    .any(|range| index >= range.cols().0 && index <= range.cols().1)
+            });
+            let focus_column = active_cursor.is_some_and(|(_, col)| col == index);
+            let hovered = self.sort_hover == Some(index);
+            let revealed = hovered || selected_column || focus_column;
+            let show_badge = !key_page
+                && self.state.sql.is_none()
+                && (show_ordering || revealed || sort_descending.is_some());
+            let (sort_icon, sort_color, sort_opacity) = match sort_descending {
+                Some(true) => (IconName::SortDescending, theme.primary, 1.0),
+                Some(false) => (IconName::SortAscending, theme.primary, 1.0),
+                None => (IconName::ChevronsUpDown, theme.text_muted, 0.5),
+            };
+            let sort_name = vcolumn.name.clone();
+            let filter_column = vcolumn.name.clone();
+            let mut slot = div()
+                .id(ui::grid_element_id(
+                    b"gvst",
+                    self.state.id,
+                    vindex as u32,
+                    0,
+                ))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(13.0))
+                .h(px(13.0))
+                .ml_1()
+                .flex_none();
+            if show_badge {
+                slot = slot
+                    .cursor_pointer()
+                    .rounded_sm()
+                    .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        let modifiers = event.modifiers();
+                        let force_descending = if modifiers.control || modifiers.platform {
+                            Some(false)
+                        } else if modifiers.alt {
+                            Some(true)
+                        } else {
+                            None
+                        };
+                        this.toggle_virtual_sort(sort_name.clone(), force_descending, cx);
+                    }))
+                    .child(
+                        Icon::new(sort_icon)
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .flex_none()
+                            .text_color(rgb(sort_color))
+                            .opacity(sort_opacity),
+                    );
+            }
+            let has_filter = self
+                .virtual_filter
+                .as_ref()
+                .is_some_and(|filter| filter.column == vcolumn.name);
+            let funnel_color = if has_filter {
+                theme.primary
+            } else {
+                theme.text_muted
+            };
+            let mut funnel = div()
+                .id(ui::grid_element_id(b"gvfl", self.state.id, index as u32, 0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(13.0))
+                .h(px(13.0))
+                .ml_0p5()
+                .flex_none();
+            if self.state.sql.is_none() && self.state.key_status.is_none() {
+                funnel = funnel
+                    .cursor_pointer()
+                    .rounded_sm()
+                    .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
+                    .tooltip(ui::text_tooltip(filter_column.clone()))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_value_filter(index, cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/filter.svg")
+                            .w(px(11.0))
+                            .h(px(11.0))
+                            .flex_none()
+                            .text_color(rgb(funnel_color))
+                            .opacity(if has_filter { 1.0 } else { 0.55 }),
+                    );
+            }
+            let inner = div()
                 .id(ui::grid_element_id(
                     b"gvhd",
                     self.state.id,
                     vindex as u32,
                     0,
                 ))
+                .relative()
                 .flex()
                 .items_center()
                 .h(px(header_height))
@@ -1219,24 +1348,102 @@ impl Render for GridView {
                 .px(px(6.0))
                 .whitespace_nowrap()
                 .overflow_hidden()
+                .when(selected_column || focus_column, |head| {
+                    head.bg(rgb(theme.tree_selected_bg))
+                })
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
+                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                    this.set_sort_hover(index, *hovered, cx);
+                }))
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    let rows = this.display_row_count();
+                    if rows > 0 && index < this.display_column_count() {
+                        this.state.selection =
+                            Some(CellSelection::single((rows - 1, index), (0, index)));
+                    }
+                    this.selecting_cells = false;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.grid_header_right_mouse_down(index, event.position, window, cx);
+                    }),
+                )
                 .border_r_1()
                 .border_color(rgb(theme.grid_line))
-                .child(
-                    img("icons/function.svg")
-                        .w(px(13.0))
-                        .h(px(13.0))
-                        .flex_none()
-                        .mr_1(),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.text_muted))
-                        .child(vcolumn.name.clone()),
-                )
+                .when(!key_page, |head| {
+                    head.child(
+                        img("icons/function.svg")
+                            .w(px(13.0))
+                            .h(px(13.0))
+                            .flex_none()
+                            .mr_1(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.text_muted))
+                            .child(vcolumn.name.clone()),
+                    )
+                    .child(slot)
+                    .child(funnel)
+                    .child(
+                        div()
+                            .id(ui::grid_element_id(b"grsz", self.state.id, index as u32, 0))
+                            .absolute()
+                            .right(px(0.0))
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .w(px(5.0))
+                            .cursor(CursorStyle::ResizeColumn)
+                            .when(
+                                self.column_resize.is_some_and(|resize| resize.col == index),
+                                |handle| handle.bg(rgb(theme.primary)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    if event.click_count >= 2 {
+                                        this.auto_fit_column(index, cx);
+                                    } else {
+                                        this.begin_column_resize(index, event.position.x, cx);
+                                    }
+                                }),
+                            ),
+                    )
+                })
+                .when(focus_column, |head| {
+                    head.child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .right(px(0.0))
+                            .bottom(px(0.0))
+                            .border_1()
+                            .border_color(rgb(theme.text_null)),
+                    )
+                })
                 .tooltip(ui::text_tooltip(tooltip));
+            let anchors = self.value_filter_anchors.clone();
+            let cell = div()
+                .flex_none()
+                .w(px(width))
+                .h(px(header_height))
+                .child(inner)
+                .on_children_prepainted(move |bounds, _window, _cx| {
+                    if let Some(rect) = bounds.first() {
+                        anchors.borrow_mut().insert(index, *rect);
+                    }
+                });
             scrolling_cells.push(cell.into_any_element());
         }
         header = header.children(fixed_cells);
@@ -1386,7 +1593,7 @@ impl Render for GridView {
                     editor.value.clone(),
                 )
             });
-        let quick_filter = self.find_quick_filter.clone();
+        let filtered_rows = self.filtered_data_rows.clone();
         let complex_blocks = Arc::new(self.complex_blocks());
         let complex_expanded = self.complex_expanded.clone();
         let complex_enabled = self.complex_enabled;
@@ -1415,9 +1622,7 @@ impl Render for GridView {
                         // of an expanded complex cell. The Find All quick filter renumbers the
                         // base rows (matching page rows, then inserts).
                         let origin = display_row_origin(
-                            quick_filter
-                                .as_ref()
-                                .map(|filter| filter.data_rows.as_slice()),
+                            filtered_rows.as_ref().map(|rows| rows.as_slice()),
                             &inserts,
                             data_rows,
                             &complex_blocks,
@@ -1793,9 +1998,7 @@ impl Render for GridView {
                                 // number (`<parent>.<child>`, e.g. `2.1`); other rows keep their
                                 // base display number so expanding a row does not renumber the
                                 // page rows below it.
-                                let quick_rows = quick_filter
-                                    .as_ref()
-                                    .map(|filter| filter.data_rows.as_slice());
+                                let quick_rows = filtered_rows.as_ref().map(|rows| rows.as_slice());
                                 let base_row_number = |origin: Option<GridRow>| -> Option<usize> {
                                     match origin? {
                                         GridRow::Data(data) => identity_display_row(

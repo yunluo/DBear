@@ -81,35 +81,61 @@ impl GridView {
             self.close_value_filter(cx);
             return;
         }
-        let Some(column) = self.state.columns.get(index) else {
-            return;
-        };
-        let name = column.name.clone();
-        let source = self.state.source_col(index);
-        // Distinct display values of the column across the rows the grid holds, in first-seen
-        // order. NULL renders as the same placeholder the cells use, so it filters like a value.
-        let mut seen: Vec<String> = Vec::new();
-        for row in self.state.rows.iter() {
-            if let Some(cell) = row.get(source) {
-                let text = cell.as_display().to_string();
+        let visible = self.state.visible_columns.min(self.state.columns.len());
+        let (name, existing_values, seen) = if let Some(vindex) = index.checked_sub(visible) {
+            // A virtual (expression) column: filter client-side over its evaluated values.
+            let Some(vcolumn) = self.virtual_structure.columns.get(vindex) else {
+                return;
+            };
+            let name = vcolumn.name.clone();
+            let mut seen: Vec<String> = Vec::new();
+            for row in 0..self.display_row_count() {
+                if matches!(self.row_at(row), Some(GridRow::ComplexChild { .. })) {
+                    continue;
+                }
+                let value = self.evaluate_virtual_cell_at_row(row, vindex);
+                let text = value.as_display();
                 if !seen.contains(&text) {
                     seen.push(text);
                 }
             }
-        }
-        // Values an existing IN filter keeps but the current page no longer shows: listing them
-        // is how the user can un-check them.
-        let existing = self.column_in_list_values(&name).unwrap_or_default();
-        for value in existing {
-            if !seen.contains(&value) {
-                seen.push(value);
+            let existing_values: Vec<String> = self
+                .virtual_filter
+                .as_ref()
+                .filter(|filter| filter.column == name)
+                .map(|filter| filter.values.iter().cloned().collect())
+                .unwrap_or_default();
+            (name, existing_values, seen)
+        } else {
+            let Some(column) = self.state.columns.get(index) else {
+                return;
+            };
+            let name = column.name.clone();
+            let source = self.state.source_col(index);
+            // Distinct display values of the column across the rows the grid holds, in first-seen
+            // order. NULL renders as the same placeholder the cells use, so it filters like a value.
+            let mut seen: Vec<String> = Vec::new();
+            for row in self.state.rows.iter() {
+                if let Some(cell) = row.get(source) {
+                    let text = cell.as_display().to_string();
+                    if !seen.contains(&text) {
+                        seen.push(text);
+                    }
+                }
+            }
+            let existing_values = self.column_in_list_values(&name).unwrap_or_default();
+            (name, existing_values, seen)
+        };
+        let mut seen = seen;
+        // Values an existing filter keeps but the current page no longer shows: listing them is
+        // how the user can un-check them.
+        for value in &existing_values {
+            if !seen.contains(value) {
+                seen.push(value.clone());
             }
         }
         self.value_list_all = seen;
-        self.value_filter_checked = self
-            .column_in_list_values(&name)
-            .map(|values| values.into_iter().collect())
-            .unwrap_or_default();
+        self.value_filter_checked = existing_values.into_iter().collect();
         self.value_filter_column = name;
         self.value_filter_column_index = Some(index);
         self.value_filter_search.clear();
@@ -172,7 +198,8 @@ impl GridView {
         cx.notify();
     }
 
-    /// 确定: install the checked draft as the column's `IN` condition and reload.
+    /// 确定: install the checked draft as the column's `IN` condition (real columns, server-side)
+    /// or its client-side virtual-column filter, then close.
     pub(super) fn value_filter_apply(&mut self, cx: &mut Context<'_, Self>) {
         let values = self
             .value_filter_checked
@@ -180,14 +207,28 @@ impl GridView {
             .cloned()
             .collect::<Vec<_>>();
         let column = self.value_filter_column.clone();
-        self.apply_column_list_values(&column, values, cx);
+        let virtual_column = self
+            .value_filter_column_index
+            .is_some_and(|index| index >= self.state.visible_columns.min(self.state.columns.len()));
+        if virtual_column {
+            self.apply_virtual_filter(&column, values.into_iter().collect(), cx);
+        } else {
+            self.apply_column_list_values(&column, values, cx);
+        }
         self.close_value_filter(cx);
     }
 
-    /// 清除过滤: drop every list condition on the column and reload.
+    /// 清除过滤: drop every filter on the column and reload/refresh.
     pub(super) fn value_filter_clear(&mut self, cx: &mut Context<'_, Self>) {
         let column = self.value_filter_column.clone();
-        self.apply_column_list_values(&column, Vec::new(), cx);
+        let virtual_column = self
+            .value_filter_column_index
+            .is_some_and(|index| index >= self.state.visible_columns.min(self.state.columns.len()));
+        if virtual_column {
+            self.apply_virtual_filter(&column, std::collections::BTreeSet::new(), cx);
+        } else {
+            self.apply_column_list_values(&column, Vec::new(), cx);
+        }
         self.close_value_filter(cx);
     }
 

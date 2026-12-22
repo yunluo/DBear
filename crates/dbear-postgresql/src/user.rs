@@ -184,7 +184,7 @@ pub(crate) fn privilege_catalog() -> PrivilegeCatalog {
             })
             .collect(),
         deny_supported: false,
-        grant_option_supported: false,
+        grant_option_supported: true,
         securable_classes: Vec::new(),
     }
 }
@@ -831,7 +831,7 @@ pub(crate) async fn object_privilege_matrix(
     let pool = connection.pool_for(database).await?;
     let rows = match classify(name) {
         Target::Database => sqlx::query(
-            "SELECT r.rolname, a.privilege_type \
+            "SELECT r.rolname, a.privilege_type, a.is_grantable \
              FROM pg_database d \
              CROSS JOIN LATERAL aclexplode(d.datacl) AS a \
              JOIN pg_roles r ON r.oid = a.grantee \
@@ -842,7 +842,7 @@ pub(crate) async fn object_privilege_matrix(
         .await
         .map_err(map_query_error)?,
         Target::Schema(schema) => sqlx::query(
-            "SELECT r.rolname, a.privilege_type \
+            "SELECT r.rolname, a.privilege_type, a.is_grantable \
              FROM pg_namespace n \
              CROSS JOIN LATERAL aclexplode(n.nspacl) AS a \
              JOIN pg_roles r ON r.oid = a.grantee \
@@ -853,7 +853,7 @@ pub(crate) async fn object_privilege_matrix(
         .await
         .map_err(map_query_error)?,
         Target::Table(schema, table) => sqlx::query(
-            "SELECT r.rolname, a.privilege_type \
+            "SELECT r.rolname, a.privilege_type, a.is_grantable \
              FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              CROSS JOIN LATERAL aclexplode(c.relacl) AS a \
@@ -871,20 +871,22 @@ pub(crate) async fn object_privilege_matrix(
     for row in &rows {
         let role: String = row.try_get(0).unwrap_or_default();
         let privilege_type: String = row.try_get(1).unwrap_or_default();
+        let grantable: bool = row.try_get(2).unwrap_or(false);
         let privilege = PrivilegeId::new(privilege_type.trim().to_ascii_uppercase());
         if privilege.as_str().is_empty() {
             continue;
         }
-        match result.iter_mut().find(|entry| entry.user == role) {
-            Some(entry) => {
-                entry.privileges.insert(privilege);
-            }
+        let entry = match result.iter_mut().find(|entry| entry.user == role) {
+            Some(entry) => entry,
             None => {
-                let mut entry = ObjectPrivilegeRow::new(role, String::new());
-                entry.privileges.insert(privilege);
-                result.push(entry);
+                result.push(ObjectPrivilegeRow::new(role, String::new()));
+                result.last_mut().expect("just pushed")
             }
+        };
+        if grantable {
+            entry.grantable.insert(privilege.clone());
         }
+        entry.privileges.insert(privilege);
     }
     Ok(result)
 }
@@ -898,22 +900,17 @@ pub(crate) fn object_privileges_sql(
     let target = grant_target(database, name);
     let mut statements = Vec::new();
     for row in rows {
-        let before = original
-            .iter()
-            .find(|entry| entry.user == row.user)
+        let before = original.iter().find(|entry| entry.user == row.user);
+        let before_privileges = before
             .map(|entry| &entry.privileges)
             .cloned()
             .unwrap_or_default();
+        let before_grantable = before
+            .map(|entry| &entry.grantable)
+            .cloned()
+            .unwrap_or_default();
         let role = quote_identifier(&row.user);
-        let added: Vec<String> = row
-            .privileges
-            .difference(&before)
-            .map(|privilege| privilege.as_str().to_string())
-            .collect();
-        if !added.is_empty() {
-            statements.push(format!("GRANT {} ON {target} TO {role}", added.join(", ")));
-        }
-        let removed: Vec<String> = before
+        let removed: Vec<String> = before_privileges
             .difference(&row.privileges)
             .map(|privilege| privilege.as_str().to_string())
             .collect();
@@ -921,6 +918,75 @@ pub(crate) fn object_privileges_sql(
             statements.push(format!(
                 "REVOKE {} ON {target} FROM {role}",
                 removed.join(", ")
+            ));
+        }
+        // A grant option dropped while the privilege itself stays granted needs REVOKE GRANT
+        // OPTION FOR rather than a full REVOKE.
+        let lost_option: Vec<String> = before_grantable
+            .iter()
+            .filter(|privilege| {
+                row.privileges.contains(*privilege) && !row.grantable.contains(*privilege)
+            })
+            .map(|privilege| privilege.as_str().to_string())
+            .collect();
+        if !lost_option.is_empty() {
+            statements.push(format!(
+                "REVOKE GRANT OPTION FOR {} ON {target} FROM {role}",
+                lost_option.join(", ")
+            ));
+        }
+        let added: Vec<&PrivilegeId> = row.privileges.difference(&before_privileges).collect();
+        let added_with_option: Vec<String> = added
+            .iter()
+            .filter(|privilege| row.grantable.contains(*privilege))
+            .map(|privilege| privilege.as_str().to_string())
+            .collect();
+        let added_plain: Vec<String> = added
+            .iter()
+            .filter(|privilege| !row.grantable.contains(*privilege))
+            .map(|privilege| privilege.as_str().to_string())
+            .collect();
+        // An already-granted privilege gaining the option is re-granted WITH GRANT OPTION.
+        let gained_option: Vec<String> = row
+            .grantable
+            .iter()
+            .filter(|privilege| {
+                row.privileges.contains(*privilege)
+                    && before_privileges.contains(*privilege)
+                    && !before_grantable.contains(*privilege)
+            })
+            .map(|privilege| privilege.as_str().to_string())
+            .collect();
+        if !added_plain.is_empty() {
+            statements.push(format!(
+                "GRANT {} ON {target} TO {role}",
+                added_plain.join(", ")
+            ));
+        }
+        let mut with_option: Vec<String> = added_with_option;
+        with_option.extend(gained_option);
+        if !with_option.is_empty() {
+            statements.push(format!(
+                "GRANT {} ON {target} TO {role} WITH GRANT OPTION",
+                with_option.join(", ")
+            ));
+        }
+    }
+    // Roles dropped from the matrix lose every privilege they held on the object.
+    for entry in original {
+        if rows.iter().any(|row| row.user == entry.user) {
+            continue;
+        }
+        let removed: Vec<String> = entry
+            .privileges
+            .iter()
+            .map(|privilege| privilege.as_str().to_string())
+            .collect();
+        if !removed.is_empty() {
+            statements.push(format!(
+                "REVOKE {} ON {target} FROM {}",
+                removed.join(", "),
+                quote_identifier(&entry.user)
             ));
         }
     }
@@ -1021,6 +1087,31 @@ mod tests {
                 "ALTER DEFAULT PRIVILEGES FOR ROLE \"alice\" IN SCHEMA \"public\" GRANT INSERT ON TABLES TO \"bob\"",
                 "ALTER DEFAULT PRIVILEGES FOR ROLE \"alice\" IN SCHEMA \"public\" GRANT SELECT ON TABLES TO \"carol\"",
             ]
+        );
+    }
+
+    #[test]
+    fn object_grants_support_with_grant_option_and_removed_roles() {
+        let mut original = ObjectPrivilegeRow::new("alice", "");
+        original.privileges.insert(PrivilegeId::new("SELECT"));
+        original.grantable.insert(PrivilegeId::new("SELECT"));
+        original.privileges.insert(PrivilegeId::new("INSERT"));
+        let mut gone = ObjectPrivilegeRow::new("bob", "");
+        gone.privileges.insert(PrivilegeId::new("UPDATE"));
+
+        let mut alice = ObjectPrivilegeRow::new("alice", "");
+        alice.privileges.insert(PrivilegeId::new("SELECT"));
+        alice.privileges.insert(PrivilegeId::new("INSERT"));
+        alice.grantable.insert(PrivilegeId::new("INSERT"));
+        alice.privileges.insert(PrivilegeId::new("DELETE"));
+        alice.grantable.insert(PrivilegeId::new("DELETE"));
+
+        let sql = object_privileges_sql("shop", "public.users", &[original, gone], &[alice]);
+        assert_eq!(
+            sql,
+            "REVOKE GRANT OPTION FOR SELECT ON TABLE \"public\".\"users\" FROM \"alice\";\n\
+             GRANT DELETE, INSERT ON TABLE \"public\".\"users\" TO \"alice\" WITH GRANT OPTION;\n\
+             REVOKE UPDATE ON TABLE \"public\".\"users\" FROM \"bob\""
         );
     }
 }

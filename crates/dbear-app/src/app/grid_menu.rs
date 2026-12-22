@@ -153,8 +153,14 @@ impl GridView {
     }
 
     /// The edit value of a cell: a staged edit/insert value if present, otherwise the loaded
-    /// `CellValue`. `None` is SQL `NULL`.
+    /// `CellValue`. `None` is SQL `NULL`. Virtual columns report their evaluated value.
     pub(super) fn cell_edit_value(&self, row: usize, col: usize) -> Option<String> {
+        if let Some((vindex, _)) = self.virtual_column_at(col) {
+            return match self.evaluate_virtual_cell_at_row(row, vindex) {
+                CellValue::Null => None,
+                value => Some(value.as_display()),
+            };
+        }
         if col >= self.state.visible_columns {
             return None;
         }

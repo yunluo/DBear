@@ -1183,6 +1183,8 @@ struct ExportPlan {
     order_by: Vec<dbear_core::SortColumn>,
     /// The table grid's active WHERE tree, applied while paging the table server-side.
     filter: Vec<FilterNode>,
+    /// The table's virtual (expression) columns, evaluated client-side for each exported row.
+    virtual_columns: Vec<dbear_config::VirtualColumn>,
     snapshot: Option<ExportSnapshot>,
 }
 
@@ -1196,49 +1198,76 @@ struct ExportFields {
     selected: Vec<bool>,
     /// The table's primary-key columns, used to order the export's paged reads.
     primary_key: Vec<String>,
+    /// The table's virtual (expression) columns, appended after the real columns.
+    virtual_columns: Vec<dbear_config::VirtualColumn>,
     loading: bool,
     error: Option<String>,
 }
 
 impl ExportFields {
-    /// A freshly loaded table: every column selected.
-    fn all(columns: Vec<dbear_core::ColumnInfo>) -> Self {
+    /// A freshly loaded table: every column (and virtual column) selected.
+    fn all(
+        columns: Vec<dbear_core::ColumnInfo>,
+        virtual_columns: Vec<dbear_config::VirtualColumn>,
+    ) -> Self {
         let primary_key = columns
             .iter()
             .filter(|column| column.primary_key)
             .map(|column| column.name.clone())
             .collect();
-        let data_types = columns
+        let mut data_types = columns
             .iter()
             .map(|column| column.data_type.clone())
-            .collect();
+            .collect::<Vec<_>>();
+        let mut names: Vec<String> = columns.into_iter().map(|column| column.name).collect();
+        for column in &virtual_columns {
+            names.push(column.name.clone());
+            data_types.push(String::new());
+        }
         Self {
-            selected: vec![true; columns.len()],
-            columns: columns.into_iter().map(|column| column.name).collect(),
+            selected: vec![true; names.len()],
+            columns: names,
             data_types,
             primary_key,
+            virtual_columns,
             loading: false,
             error: None,
         }
     }
 
-    /// The exported column names, in catalog order.
-    fn selected_columns(&self) -> Vec<String> {
+    /// The exported column names, in catalog order. SQL exports skip virtual columns (DBeaver's
+    /// `DataExporterSQL.isSkipColumn` excludes custom attributes, which are not real columns in an
+    /// `INSERT`).
+    fn selected_columns(&self, format: ExportFormat) -> Vec<String> {
+        let real_count = self
+            .columns
+            .len()
+            .saturating_sub(self.virtual_columns.len());
         self.columns
             .iter()
             .zip(&self.selected)
-            .filter(|(_, selected)| **selected)
-            .map(|(name, _)| name.clone())
+            .enumerate()
+            .filter(|(index, (_, selected))| {
+                **selected && (format != ExportFormat::Sql || *index < real_count)
+            })
+            .map(|(_, (name, _))| name.clone())
             .collect()
     }
 
     /// The exported column types, parallel to [`Self::selected_columns`].
-    fn selected_column_types(&self) -> Vec<String> {
+    fn selected_column_types(&self, format: ExportFormat) -> Vec<String> {
+        let real_count = self
+            .columns
+            .len()
+            .saturating_sub(self.virtual_columns.len());
         self.data_types
             .iter()
             .zip(&self.selected)
-            .filter(|(_, selected)| **selected)
-            .map(|(data_type, _)| data_type.clone())
+            .enumerate()
+            .filter(|(index, (_, selected))| {
+                **selected && (format != ExportFormat::Sql || *index < real_count)
+            })
+            .map(|(_, (data_type, _))| data_type.clone())
             .collect()
     }
 
@@ -1356,17 +1385,28 @@ struct ExportWizard {
 }
 
 /// The source kinds offered by the import wizard's first page: Excel workbooks (one table per
-/// worksheet), and comma/tab delimited text (one table named after the file).
+/// worksheet), comma/tab delimited text (one table named after the file), JSON/XML documents and
+/// SQL `INSERT` scripts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ImportFormat {
     Excel,
     Csv,
     Text,
+    Json,
+    Xml,
+    Sql,
 }
 
 impl ImportFormat {
     /// Every kind, in the order the wizard presents them.
-    const ALL: [ImportFormat; 3] = [ImportFormat::Excel, ImportFormat::Csv, ImportFormat::Text];
+    const ALL: [ImportFormat; 6] = [
+        ImportFormat::Excel,
+        ImportFormat::Csv,
+        ImportFormat::Text,
+        ImportFormat::Json,
+        ImportFormat::Xml,
+        ImportFormat::Sql,
+    ];
 
     /// The i18n key for the kind's label.
     fn label_key(self) -> &'static str {
@@ -1374,6 +1414,9 @@ impl ImportFormat {
             ImportFormat::Excel => "import.format.xlsx",
             ImportFormat::Csv => "import.format.csv",
             ImportFormat::Text => "import.format.txt",
+            ImportFormat::Json => "import.format.json",
+            ImportFormat::Xml => "import.format.xml",
+            ImportFormat::Sql => "import.format.sql",
         }
     }
 
@@ -1383,6 +1426,9 @@ impl ImportFormat {
             ImportFormat::Excel => dbear_import::SourceKind::Excel,
             ImportFormat::Csv => dbear_import::SourceKind::Csv,
             ImportFormat::Text => dbear_import::SourceKind::Text,
+            ImportFormat::Json => dbear_import::SourceKind::Json,
+            ImportFormat::Xml => dbear_import::SourceKind::Xml,
+            ImportFormat::Sql => dbear_import::SourceKind::Sql,
         }
     }
 }
@@ -2302,9 +2348,22 @@ struct GridView {
     record_view: Option<grid_record::RecordView>,
     /// The table's foreign keys, loaded in the background for 引用导航 (see `grid_references.rs`).
     foreign_keys: Option<Loadable<Vec<dbear_core::ForeignKeyDef>>>,
-    /// The table's client-side virtual structures (virtual unique keys/foreign keys), refreshed
-    /// from `AppView` each frame (see `grid_virtual.rs`).
+    /// The table's client-side virtual structures (virtual unique keys/foreign keys and virtual
+    /// columns), refreshed from `AppView` each frame (see `grid_virtual.rs`).
     virtual_structure: GridVirtualStructure,
+    /// Virtual-column sort rules applied client-side to each fetched page, in click order:
+    /// `(column name, descending)`. DBeaver's `OrderingStrategy` client-side ordering for custom
+    /// attributes (`ResultSetModel.resetOrdering`).
+    virtual_sort_rules: Vec<(String, bool)>,
+    /// The active virtual-column value filter (client-side, over the loaded rows).
+    virtual_filter: Option<grid_virtual::VirtualColumnFilter>,
+    /// Trailing virtual columns' widths, parallel to `virtual_structure.columns`; grown on demand
+    /// with [`GRID_COLUMN_WIDTH`], resized by the header edge handle and fitted by double-click.
+    virtual_column_widths: Vec<f32>,
+    /// Combined data-row filter used for display: when the Find All quick filter and/or a virtual
+    /// column filter is active, the visible data-row indices in ascending order. `None` when
+    /// neither is active (the whole page shows).
+    filtered_data_rows: Option<std::sync::Arc<Vec<usize>>>,
     /// The display columns' derived render inputs (names, alignments, FK arrow map), rebuilt only
     /// when their inputs change (see `grid_view.rs::ColumnDerivatives`). Render used to rebuild
     /// all three every frame.
@@ -2877,6 +2936,9 @@ enum GridNav {
     /// The full filter tree the 值清单 popup or the column menu installs once pending edits are
     /// discarded.
     ValueFilter(Vec<FilterNode>),
+    /// A virtual-column header sort toggle: the new client-side rule list, applied once pending
+    /// edits are discarded (the page reloads and sorts locally like DBeaver's reorderLocally).
+    VirtualSort(Vec<(String, bool)>),
     /// The raw SQL `WHERE` expression from the top filter bar, applied once pending edits are
     /// discarded.
     FilterExpression(String),

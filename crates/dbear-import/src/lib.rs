@@ -30,42 +30,976 @@ pub enum ImportError {
 pub type Result<T> = std::result::Result<T, ImportError>;
 
 /// The source formats the Import Wizard can read, in the order it offers them. A workbook has one
-/// table per worksheet; a delimited text file has a single table named after the file.
+/// table per worksheet; delimited text, JSON and XML files have a single table named after the
+/// file; a SQL file has one table per `INSERT INTO` target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Excel,
     Csv,
     Text,
+    Json,
+    Xml,
+    Sql,
 }
 
 impl SourceKind {
-    /// The source's table names: a workbook's worksheets, or the file stem for delimited text.
+    /// The source's table names: a workbook's worksheets, the file stem for a single-table file, or
+    /// the distinct `INSERT INTO` targets of a SQL script.
     pub fn tables(self, path: &Path) -> Result<Vec<String>> {
         match self {
             SourceKind::Excel => sheet_names(path),
-            SourceKind::Csv | SourceKind::Text => {
-                // Validate the file now rather than waiting for the mapping page, so a mistyped
-                // path fails as soon as it is loaded. Excel validates by opening the workbook.
-                let metadata = std::fs::metadata(path)
-                    .map_err(|error| ImportError::Open(error.to_string()))?;
-                if !metadata.is_file() {
-                    return Err(ImportError::Open("the path is not a file".to_string()));
-                }
+            SourceKind::Csv | SourceKind::Text | SourceKind::Json | SourceKind::Xml => {
+                validate_source_file(path)?;
                 Ok(vec![file_stem(path)])
             }
+            SourceKind::Sql => sql_table_names(path),
         }
     }
 
-    /// Read one of [`SourceKind::tables`]. For delimited text `table` is only a label and the whole
-    /// file is read.
+    /// Read one of [`SourceKind::tables`]. For single-table formats `table` is only a label and
+    /// the whole file is read.
     pub fn read(self, path: &Path, table: &str) -> Result<SheetData> {
         match self {
             SourceKind::Excel => read_sheet(path, table),
             // Both kinds detect their delimiter; CSV prefers a comma on a tie, TXT prefers a tab.
             SourceKind::Csv => read_delimited(path, None, true),
             SourceKind::Text => read_delimited(path, None, false),
+            SourceKind::Json => read_json(path),
+            SourceKind::Xml => read_xml(path),
+            SourceKind::Sql => read_sql(path, table),
         }
     }
+}
+
+/// Validate that a single-table source path names a readable regular file before the mapping page
+/// opens, so a mistyped path fails as soon as it is loaded.
+fn validate_source_file(path: &Path) -> Result<()> {
+    let metadata = std::fs::metadata(path).map_err(|error| ImportError::Open(error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(ImportError::Open("the path is not a file".to_string()));
+    }
+    Ok(())
+}
+
+/// Read a source file as text: UTF-8 (with an optional BOM) or GB18030 fallback for legacy files.
+fn read_source_text(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).map_err(|error| ImportError::Open(error.to_string()))?;
+    Ok(decode_text(&bytes))
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------------------------
+
+/// Read a JSON document as one sheet. A top-level array is the row list; a top-level object with
+/// an array property uses the longest such array (DBeaver's JSON importer's row container), and
+/// otherwise the object itself is one row. NDJSON (one object per line) is accepted when the whole
+/// file is not a single JSON document.
+fn read_json(path: &Path) -> Result<SheetData> {
+    let text = read_source_text(path)?;
+    let value = parse_json_document(&text)?;
+    Ok(json_to_sheet(&value))
+}
+
+/// Parse a JSON document, falling back to one JSON value per line.
+fn parse_json_document(text: &str) -> Result<serde_json::Value> {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => Ok(value),
+        Err(document_error) => {
+            let mut values = Vec::new();
+            for (index, line) in text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .enumerate()
+            {
+                match serde_json::from_str::<serde_json::Value>(line) {
+                    Ok(value) => values.push(value),
+                    Err(error) => {
+                        return Err(ImportError::Read(format!(
+                            "invalid JSON (line {}): {error}",
+                            index + 1
+                        )));
+                    }
+                }
+            }
+            if values.is_empty() {
+                return Err(ImportError::Read(format!("invalid JSON: {document_error}")));
+            }
+            Ok(serde_json::Value::Array(values))
+        }
+    }
+}
+
+/// The row values of a JSON document.
+fn json_record_values(value: &serde_json::Value) -> Vec<&serde_json::Value> {
+    match value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        serde_json::Value::Object(map) => map
+            .values()
+            .filter_map(|value| match value {
+                serde_json::Value::Array(items) if !items.is_empty() => Some(items.as_slice()),
+                _ => None,
+            })
+            .max_by_key(|items| items.len())
+            .map(|items| items.iter().collect())
+            .unwrap_or_else(|| vec![value]),
+        other => vec![other],
+    }
+}
+
+/// Render one JSON value as a text cell: scalars keep their JSON spelling, nested objects and
+/// arrays serialize back to compact JSON, and `null` is an empty cell.
+fn json_cell(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Bool(value) => Some(value.to_string()),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            serde_json::to_string(value).ok()
+        }
+    }
+}
+
+/// Turn parsed JSON into a sheet: every object key becomes a column (union in first-appearance
+/// order), non-object rows go into a single `value` column.
+fn json_to_sheet(value: &serde_json::Value) -> SheetData {
+    let records = json_record_values(value);
+    if records.is_empty() {
+        return SheetData::default();
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<Option<String>>> = Vec::with_capacity(records.len());
+    for record in records {
+        if let serde_json::Value::Object(map) = record {
+            let mut row: Vec<Option<String>> = Vec::new();
+            for (key, value) in map {
+                let index = match names.iter().position(|name| name == key) {
+                    Some(index) => index,
+                    None => {
+                        names.push(key.clone());
+                        names.len() - 1
+                    }
+                };
+                if row.len() <= index {
+                    row.resize(index + 1, None);
+                }
+                row[index] = json_cell(value);
+            }
+            rows.push(row);
+        } else {
+            let name = "value".to_string();
+            let index = match names.iter().position(|candidate| candidate == &name) {
+                Some(index) => index,
+                None => {
+                    names.push(name);
+                    names.len() - 1
+                }
+            };
+            let mut row = vec![None; index + 1];
+            row[index] = json_cell(record);
+            rows.push(row);
+        }
+    }
+    finish_sheet(names.into_iter().map(Some).collect(), rows)
+}
+
+// ---------------------------------------------------------------------------------------------
+// XML
+// ---------------------------------------------------------------------------------------------
+
+/// A minimal XML tree node: enough to find the repeated record elements and read each field's
+/// text, without pulling an extra DOM crate into the tree.
+struct XmlNode {
+    name: String,
+    attrs: Vec<(String, String)>,
+    text: String,
+    children: Vec<XmlNode>,
+}
+
+/// Read an XML file as one sheet. The repeated child elements under the root become rows (as in
+/// `<rows><row>…</row><row>…</row></rows>`); a root with distinct child fields is itself one row.
+fn read_xml(path: &Path) -> Result<SheetData> {
+    let text = read_source_text(path)?;
+    let roots = parse_xml_tree(&text)?;
+    Ok(xml_to_sheet(&roots))
+}
+
+fn parse_xml_tree(text: &str) -> Result<Vec<XmlNode>> {
+    let mut reader = quick_xml::Reader::from_str(text);
+    // Keep text chunks untrimmed so spaces around entity references (`A &amp; B`) survive; the
+    // finished cell text is trimmed once in `xml_node_text`.
+    reader.config_mut().trim_text(false);
+    let mut roots: Vec<XmlNode> = Vec::new();
+    let mut stack: Vec<XmlNode> = Vec::new();
+    loop {
+        match reader.read_event() {
+            Err(error) => return Err(ImportError::Read(format!("invalid XML: {error}"))),
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(quick_xml::events::Event::Start(element)) => {
+                stack.push(xml_node_from_start(&element));
+            }
+            Ok(quick_xml::events::Event::Empty(element)) => {
+                let node = xml_node_from_start(&element);
+                attach_xml_node(&mut roots, &mut stack, node);
+            }
+            Ok(quick_xml::events::Event::End(_)) => {
+                if let Some(node) = stack.pop() {
+                    attach_xml_node(&mut roots, &mut stack, node);
+                }
+            }
+            Ok(quick_xml::events::Event::Text(data)) => {
+                if let Some(node) = stack.last_mut() {
+                    node.text.push_str(data.as_ref());
+                }
+            }
+            Ok(quick_xml::events::Event::CData(data)) => {
+                if let Some(node) = stack.last_mut() {
+                    node.text.push_str(data.as_ref());
+                }
+            }
+            Ok(quick_xml::events::Event::GeneralRef(reference)) => {
+                if let Some(node) = stack.last_mut() {
+                    let name = reference.as_ref();
+                    if let Some(rest) = name.strip_prefix('#') {
+                        let code = if let Some(hex) = rest.strip_prefix(['x', 'X']) {
+                            u32::from_str_radix(hex, 16).ok()
+                        } else {
+                            rest.parse::<u32>().ok()
+                        };
+                        if let Some(character) = code.and_then(char::from_u32) {
+                            node.text.push(character);
+                        }
+                    } else if let Some(entity) = quick_xml::escape::resolve_predefined_entity(name)
+                    {
+                        node.text.push_str(entity);
+                    } else {
+                        node.text.push('&');
+                        node.text.push_str(name);
+                        node.text.push(';');
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(roots)
+}
+
+fn xml_node_from_start(element: &quick_xml::events::BytesStart<'_>) -> XmlNode {
+    let mut attrs = Vec::new();
+    for attribute in element.attributes().flatten() {
+        let key = attribute.key.as_ref().to_string();
+        let value = attribute
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map(|value| value.into_owned())
+            .unwrap_or_default();
+        attrs.push((key, value));
+    }
+    XmlNode {
+        name: element.name().as_ref().to_string(),
+        attrs,
+        text: String::new(),
+        children: Vec::new(),
+    }
+}
+
+fn attach_xml_node(roots: &mut Vec<XmlNode>, stack: &mut [XmlNode], node: XmlNode) {
+    if let Some(parent) = stack.last_mut() {
+        parent.children.push(node);
+    } else {
+        roots.push(node);
+    }
+}
+
+/// The elements acting as rows: repeated children of the root when one tag repeats (or all
+/// children share a tag), otherwise the root itself.
+fn xml_record_nodes(roots: &[XmlNode]) -> Vec<&XmlNode> {
+    let Some(root) = roots.first() else {
+        return Vec::new();
+    };
+    if root.children.is_empty() {
+        return vec![root];
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for child in &root.children {
+        match counts
+            .iter_mut()
+            .find(|(name, _)| *name == child.name.as_str())
+        {
+            Some((_, count)) => *count += 1,
+            None => counts.push((child.name.as_str(), 1)),
+        }
+    }
+    let chosen = if counts.len() == 1 {
+        Some(counts[0].0)
+    } else {
+        counts
+            .iter()
+            .filter(|(_, count)| *count > 1)
+            .max_by_key(|(_, count)| *count)
+            .map(|(name, _)| *name)
+    };
+    match chosen {
+        Some(name) => root
+            .children
+            .iter()
+            .filter(|child| child.name == name)
+            .collect(),
+        None => vec![root],
+    }
+}
+
+fn xml_node_text(node: &XmlNode) -> String {
+    let mut text = node.text.clone();
+    for child in &node.children {
+        text.push_str(&xml_node_text(child));
+    }
+    text.trim().to_string()
+}
+
+/// Turn the parsed XML tree into a sheet: the repeated record elements are the rows and each
+/// record's child elements (then attributes) are its cells.
+fn xml_to_sheet(roots: &[XmlNode]) -> SheetData {
+    let records = xml_record_nodes(roots);
+    if records.is_empty() {
+        return SheetData::default();
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<Option<String>>> = Vec::with_capacity(records.len());
+    for record in records {
+        let mut row: Vec<Option<String>> = Vec::new();
+        let put = |name: &str,
+                   value: Option<String>,
+                   names: &mut Vec<String>,
+                   row: &mut Vec<Option<String>>| {
+            let index = match names.iter().position(|candidate| candidate == name) {
+                Some(index) => index,
+                None => {
+                    names.push(name.to_string());
+                    names.len() - 1
+                }
+            };
+            if row.len() <= index {
+                row.resize(index + 1, None);
+            }
+            row[index] = value;
+        };
+        for child in &record.children {
+            let text = xml_node_text(child);
+            put(
+                &child.name,
+                (!text.is_empty()).then_some(text),
+                &mut names,
+                &mut row,
+            );
+        }
+        for (name, value) in &record.attrs {
+            put(
+                name,
+                (!value.is_empty()).then(|| value.clone()),
+                &mut names,
+                &mut row,
+            );
+        }
+        if record.children.is_empty() && record.attrs.is_empty() {
+            let text = xml_node_text(record);
+            put(
+                "value",
+                (!text.is_empty()).then_some(text),
+                &mut names,
+                &mut row,
+            );
+        }
+        if row.iter().any(Option::is_some) {
+            rows.push(row);
+        }
+    }
+    finish_sheet(names.into_iter().map(Some).collect(), rows)
+}
+
+// ---------------------------------------------------------------------------------------------
+// SQL (INSERT statements)
+// ---------------------------------------------------------------------------------------------
+
+/// One parsed `INSERT`/`REPLACE` statement's data.
+struct SqlInsert {
+    /// The target table's unquoted bare name (the last part of a qualified name).
+    table: String,
+    /// The explicit column list, each unquoted; `None` when the statement lists no columns.
+    columns: Option<Vec<String>>,
+    rows: Vec<Vec<Option<String>>>,
+}
+
+/// The distinct tables a SQL file inserts into, in first-appearance order.
+fn sql_table_names(path: &Path) -> Result<Vec<String>> {
+    let text = read_source_text(path)?;
+    let inserts = parse_sql_inserts(&text)?;
+    let mut names: Vec<String> = Vec::new();
+    for insert in inserts {
+        if !names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&insert.table))
+        {
+            names.push(insert.table);
+        }
+    }
+    if names.is_empty() {
+        return Err(ImportError::Read(
+            "no INSERT statements found in the SQL file".to_string(),
+        ));
+    }
+    Ok(names)
+}
+
+/// Read one table's rows out of a SQL file's `INSERT` statements.
+fn read_sql(path: &Path, table: &str) -> Result<SheetData> {
+    let text = read_source_text(path)?;
+    let inserts: Vec<SqlInsert> = parse_sql_inserts(&text)?
+        .into_iter()
+        .filter(|insert| insert.table.eq_ignore_ascii_case(table))
+        .collect();
+    Ok(sql_inserts_to_sheet(&inserts))
+}
+
+/// Build one sheet from a table's INSERT statements: explicit column lists form the header union
+/// (in first-appearance order); statements without a column list fall back to positional
+/// `column_N` headers.
+fn sql_inserts_to_sheet(inserts: &[SqlInsert]) -> SheetData {
+    let has_explicit = inserts.iter().any(|insert| insert.columns.is_some());
+    let mut header_names: Vec<String> = Vec::new();
+    if has_explicit {
+        for insert in inserts {
+            if let Some(columns) = &insert.columns {
+                for column in columns {
+                    if !header_names
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(column))
+                    {
+                        header_names.push(column.clone());
+                    }
+                }
+            }
+        }
+    } else {
+        let width = inserts
+            .iter()
+            .map(|insert| insert.rows.len())
+            .max()
+            .unwrap_or(0);
+        for index in 0..width {
+            header_names.push(format!("column_{}", index + 1));
+        }
+    }
+    if header_names.is_empty() {
+        return SheetData::default();
+    }
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    for insert in inserts {
+        for values in &insert.rows {
+            let mut row = vec![None; header_names.len()];
+            match &insert.columns {
+                Some(columns) => {
+                    for (position, column) in columns.iter().enumerate() {
+                        let Some(value) = values.get(position) else {
+                            break;
+                        };
+                        if let Some(index) = header_names
+                            .iter()
+                            .position(|name| name.eq_ignore_ascii_case(column))
+                        {
+                            row[index] = value.clone();
+                        }
+                    }
+                }
+                None => {
+                    for (index, value) in values.iter().enumerate() {
+                        if index >= row.len() {
+                            break;
+                        }
+                        row[index] = value.clone();
+                    }
+                }
+            }
+            if row.iter().any(Option::is_some) {
+                rows.push(row);
+            }
+        }
+    }
+    finish_sheet(header_names.into_iter().map(Some).collect(), rows)
+}
+
+/// A cursor over a SQL script with helpers for the INSERT subset the importer understands.
+struct SqlCursor<'a> {
+    text: &'a str,
+    pos: usize,
+}
+
+impl<'a> SqlCursor<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, pos: 0 }
+    }
+
+    fn rest(&self) -> &'a str {
+        self.text.get(self.pos..).unwrap_or("")
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let character = self.peek()?;
+        self.pos += character.len_utf8();
+        Some(character)
+    }
+
+    fn skip_ws(&mut self) {
+        loop {
+            while self.peek().is_some_and(char::is_whitespace) {
+                self.bump();
+            }
+            if self.rest().starts_with("--") {
+                while let Some(character) = self.bump() {
+                    if character == '\n' {
+                        break;
+                    }
+                }
+            } else if self.rest().starts_with("/*") {
+                self.pos += 2;
+                if let Some(end) = self.rest().find("*/") {
+                    self.pos += end + 2;
+                } else {
+                    self.pos = self.text.len();
+                }
+            } else if self.rest().starts_with('#') {
+                while let Some(character) = self.bump() {
+                    if character == '\n' {
+                        break;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Consume `keyword` when it appears next (case-insensitive, word boundary). Restores the
+    /// cursor and returns `false` otherwise.
+    fn eat_keyword(&mut self, keyword: &str) -> bool {
+        let saved = self.pos;
+        self.skip_ws();
+        let rest = self.rest();
+        let Some(head) = rest.get(..keyword.len()) else {
+            self.pos = saved;
+            return false;
+        };
+        if !head.eq_ignore_ascii_case(keyword) {
+            self.pos = saved;
+            return false;
+        }
+        let boundary = rest[keyword.len()..]
+            .chars()
+            .next()
+            .is_none_or(|character| !(character.is_alphanumeric() || character == '_'));
+        if !boundary {
+            self.pos = saved;
+            return false;
+        }
+        self.pos += keyword.len();
+        true
+    }
+
+    /// Read one identifier: backtick/double-quote/bracket quoted, or a bare word.
+    fn read_identifier(&mut self) -> Option<String> {
+        self.skip_ws();
+        let close = match self.peek()? {
+            '`' => Some('`'),
+            '"' => Some('"'),
+            '[' => Some(']'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            self.bump();
+            let mut name = String::new();
+            loop {
+                let character = self.bump()?;
+                if character == close {
+                    if self.peek() == Some(close) {
+                        self.bump();
+                        name.push(close);
+                    } else {
+                        break;
+                    }
+                } else {
+                    name.push(character);
+                }
+            }
+            return Some(name);
+        }
+        let mut name = String::new();
+        while let Some(character) = self.peek() {
+            if character.is_alphanumeric() || matches!(character, '_' | '$' | '@' | '#') {
+                name.push(character);
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Read a dotted qualified name, returning its parts unquoted (`db..table` keeps an empty
+    /// middle part).
+    fn read_qualified_name(&mut self) -> Option<Vec<String>> {
+        let mut parts = vec![self.read_identifier()?];
+        loop {
+            let saved = self.pos;
+            self.skip_ws();
+            if self.peek() != Some('.') {
+                self.pos = saved;
+                break;
+            }
+            self.bump();
+            self.skip_ws();
+            if self.peek() == Some('.') {
+                parts.push(String::new());
+                continue;
+            }
+            match self.read_identifier() {
+                Some(part) => parts.push(part),
+                None => {
+                    self.pos = saved;
+                    break;
+                }
+            }
+        }
+        Some(parts)
+    }
+
+    /// Try to read a parenthesised identifier list (an INSERT column list). Restores the cursor
+    /// and returns `None` when the parentheses hold something else.
+    fn try_read_column_list(&mut self) -> Option<Vec<String>> {
+        let saved = self.pos;
+        self.skip_ws();
+        if self.peek() != Some('(') {
+            return None;
+        }
+        self.bump();
+        let mut columns = Vec::new();
+        loop {
+            self.skip_ws();
+            match self.read_identifier() {
+                Some(column) => columns.push(column),
+                None => {
+                    self.pos = saved;
+                    return None;
+                }
+            }
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => {
+                    self.bump();
+                }
+                Some(')') => {
+                    self.bump();
+                    return Some(columns);
+                }
+                _ => {
+                    self.pos = saved;
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// Read one `( … )` VALUES tuple. Returns `None` when the tuple is malformed.
+    fn read_value_tuple(&mut self) -> Option<Vec<Option<String>>> {
+        self.skip_ws();
+        if self.peek() != Some('(') {
+            return None;
+        }
+        self.bump();
+        let mut values = Vec::new();
+        loop {
+            let expression = self.read_expression()?;
+            values.push(sql_literal(&expression));
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => {
+                    self.bump();
+                }
+                Some(')') => {
+                    self.bump();
+                    return Some(values);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Read one raw expression up to the next top-level comma or closing parenthesis, keeping
+    /// quoted strings and nested parentheses intact.
+    fn read_expression(&mut self) -> Option<String> {
+        let start = self.pos;
+        let mut depth = 0usize;
+        while let Some(character) = self.peek() {
+            match character {
+                '\'' | '"' | '`' => {
+                    self.skip_quoted(character)?;
+                }
+                '[' => {
+                    self.skip_quoted(']')?;
+                }
+                '(' => {
+                    depth += 1;
+                    self.bump();
+                }
+                ')' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    self.bump();
+                }
+                ',' if depth == 0 => break,
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        Some(
+            self.text
+                .get(start..self.pos)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+        )
+    }
+
+    /// Consume a quoted region starting at its opening quote (which is already known to be next)
+    /// through its closing quote, handling doubled quotes and backslash escapes.
+    fn skip_quoted(&mut self, close: char) -> Option<()> {
+        let open = self.bump()?;
+        let _ = open;
+        loop {
+            let character = self.bump()?;
+            if character == '\\' && close != ']' {
+                self.bump();
+                continue;
+            }
+            if character == close {
+                if self.peek() == Some(close) {
+                    self.bump();
+                } else {
+                    return Some(());
+                }
+            }
+        }
+    }
+
+    /// Skip one statement (through its terminating `;` at the top level).
+    fn skip_statement(&mut self) {
+        while let Some(character) = self.peek() {
+            match character {
+                ';' => {
+                    self.bump();
+                    return;
+                }
+                '\'' | '"' | '`' => {
+                    if self.skip_quoted(character).is_none() {
+                        return;
+                    }
+                }
+                '[' => {
+                    if self.skip_quoted(']').is_none() {
+                        return;
+                    }
+                }
+                '-' if self.rest().starts_with("--") => {
+                    while let Some(character) = self.bump() {
+                        if character == '\n' {
+                            break;
+                        }
+                    }
+                }
+                '/' if self.rest().starts_with("/*") => {
+                    self.pos += 2;
+                    if let Some(end) = self.rest().find("*/") {
+                        self.pos += end + 2;
+                    } else {
+                        self.pos = self.text.len();
+                    }
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+    }
+}
+
+/// Parse every `INSERT`/`REPLACE` statement in a SQL script.
+fn parse_sql_inserts(text: &str) -> Result<Vec<SqlInsert>> {
+    let mut cursor = SqlCursor::new(text);
+    let mut inserts = Vec::new();
+    loop {
+        cursor.skip_ws();
+        if cursor.peek().is_none() {
+            break;
+        }
+        if cursor.peek() == Some(';') {
+            cursor.bump();
+            continue;
+        }
+        let is_insert = cursor.eat_keyword("INSERT") || cursor.eat_keyword("REPLACE");
+        if !is_insert {
+            cursor.skip_statement();
+            continue;
+        }
+        // Optional modifiers before INTO: IGNORE, LOW_PRIORITY, DELAYED, HIGH_PRIORITY, OR ...
+        loop {
+            let saved = cursor.pos;
+            if cursor.eat_keyword("INTO")
+                || cursor.eat_keyword("IGNORE")
+                || cursor.eat_keyword("LOW_PRIORITY")
+                || cursor.eat_keyword("DELAYED")
+                || cursor.eat_keyword("HIGH_PRIORITY")
+                || cursor.eat_keyword("OVERWRITE")
+            {
+                continue;
+            }
+            cursor.pos = saved;
+            break;
+        }
+        let Some(parts) = cursor.read_qualified_name() else {
+            cursor.skip_statement();
+            continue;
+        };
+        let table = parts
+            .into_iter()
+            .rev()
+            .find(|part| !part.is_empty())
+            .unwrap_or_default();
+        if table.is_empty() {
+            cursor.skip_statement();
+            continue;
+        }
+        let columns = cursor.try_read_column_list();
+        cursor.skip_ws();
+        if !cursor.eat_keyword("VALUES") && !cursor.eat_keyword("VALUE") {
+            cursor.skip_statement();
+            continue;
+        }
+        let mut rows = Vec::new();
+        loop {
+            cursor.skip_ws();
+            if cursor.peek() != Some('(') {
+                break;
+            }
+            let Some(values) = cursor.read_value_tuple() else {
+                return Err(ImportError::Read(format!(
+                    "could not parse VALUES for table `{table}`"
+                )));
+            };
+            rows.push(values);
+            cursor.skip_ws();
+            if cursor.peek() == Some(',') {
+                cursor.bump();
+            } else {
+                break;
+            }
+        }
+        inserts.push(SqlInsert {
+            table,
+            columns,
+            rows,
+        });
+    }
+    Ok(inserts)
+}
+
+/// Turn one SQL literal token into a cell: `NULL`/`DEFAULT` are empty, quoted strings unquote
+/// (doubled quotes and common backslash escapes), and everything else keeps its SQL spelling.
+fn sql_literal(token: &str) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("NULL")
+        || trimmed.eq_ignore_ascii_case("DEFAULT")
+    {
+        return None;
+    }
+    let (prefix, rest) = match trimmed.chars().next() {
+        Some(prefix @ ('E' | 'e' | 'N' | 'n'))
+            if trimmed[prefix.len_utf8()..].starts_with('\'') =>
+        {
+            (Some(prefix), &trimmed[prefix.len_utf8()..])
+        }
+        _ => (None, trimmed),
+    };
+    if rest.starts_with('\'') && rest.ends_with('\'') && rest.len() >= 2 {
+        let inner = &rest[1..rest.len() - 1];
+        let backslash = matches!(prefix, Some('E' | 'e'));
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars().peekable();
+        while let Some(character) = chars.next() {
+            if character == '\'' && chars.peek() == Some(&'\'') {
+                chars.next();
+                out.push('\'');
+            } else if character == '\\' {
+                // Doubled quote and backslash escapes appear in MySQL-style dumps even without
+                // the PostgreSQL `E` prefix; the control-letter escapes stay E-string only so a
+                // plain `'C:\temp'` path is not rewritten.
+                match chars.peek().copied() {
+                    Some(next @ ('\'' | '\\')) => {
+                        chars.next();
+                        out.push(next);
+                    }
+                    Some('n') if backslash => {
+                        chars.next();
+                        out.push('\n');
+                    }
+                    Some('r') if backslash => {
+                        chars.next();
+                        out.push('\r');
+                    }
+                    Some('t') if backslash => {
+                        chars.next();
+                        out.push('\t');
+                    }
+                    Some('0') if backslash => {
+                        chars.next();
+                        out.push('\0');
+                    }
+                    _ => out.push(character),
+                }
+            } else {
+                out.push(character);
+            }
+        }
+        return Some(out);
+    }
+    // Double-quoted identifiers used as string values in SQL dumps.
+    if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
+        return Some(rest[1..rest.len() - 1].replace("\"\"", "\""));
+    }
+    Some(trimmed.to_string())
+}
+
+/// Turn raw header names and rows into a [`SheetData`] (headers normalised, rows padded/truncated,
+/// all-empty rows dropped).
+fn finish_sheet(raw_headers: Vec<Option<String>>, mut rows: Vec<Vec<Option<String>>>) -> SheetData {
+    if raw_headers.is_empty() {
+        return SheetData::default();
+    }
+    let headers = normalise_headers(raw_headers);
+    for row in &mut rows {
+        row.resize(headers.len(), None);
+        row.truncate(headers.len());
+    }
+    rows.retain(|row| row.iter().any(Option::is_some));
+    SheetData { headers, rows }
 }
 
 /// The destination engine whose DDL types [`infer_columns_for`] produces when the Import Wizard
@@ -1026,5 +1960,123 @@ mod tests {
         );
         assert_eq!(TargetEngine::from_driver("access"), TargetEngine::Access);
         assert_eq!(TargetEngine::from_driver("odbc"), TargetEngine::Generic);
+    }
+
+    #[test]
+    fn json_array_and_object_documents_become_sheets() {
+        let array = serde_json::from_str(
+            r#"[{"id":1,"name":"a","meta":{"x":true},"tags":[1,2],"note":null},
+                {"id":2,"name":"b","extra":"x"}]"#,
+        )
+        .unwrap();
+        let sheet = json_to_sheet(&array);
+        assert_eq!(
+            sheet.headers,
+            vec!["id", "name", "meta", "tags", "note", "extra"]
+        );
+        assert_eq!(sheet.rows.len(), 2);
+        assert_eq!(sheet.rows[0][0], Some("1".to_string()));
+        assert_eq!(sheet.rows[0][2], Some("{\"x\":true}".to_string()));
+        assert_eq!(sheet.rows[0][3], Some("[1,2]".to_string()));
+        assert_eq!(sheet.rows[0][4], None);
+        assert_eq!(sheet.rows[1][5], Some("x".to_string()));
+
+        let object = serde_json::from_str(r#"{"rows":[{"id":1},{"id":2}]}"#).unwrap();
+        let sheet = json_to_sheet(&object);
+        assert_eq!(sheet.headers, vec!["id"]);
+        assert_eq!(sheet.rows.len(), 2);
+
+        let single = serde_json::from_str(r#"{"id":1,"name":"one"}"#).unwrap();
+        let sheet = json_to_sheet(&single);
+        assert_eq!(sheet.headers, vec!["id", "name"]);
+        assert_eq!(sheet.rows, vec![vec![Some("1".into()), Some("one".into())]]);
+
+        // NDJSON falls back to one value per line.
+        let ndjson = parse_json_document("{\"id\":1}\n{\"id\":2}\n").unwrap();
+        assert_eq!(json_to_sheet(&ndjson).rows.len(), 2);
+    }
+
+    #[test]
+    fn xml_repeated_records_and_attributes_become_sheets() {
+        let roots = parse_xml_tree(
+            "<rows><row id=\"1\"><name>Alice</name><city>A &amp; B</city></row>\
+             <row id=\"2\"><name>Bob</name><city>Rome</city></row></rows>",
+        )
+        .unwrap();
+        let sheet = xml_to_sheet(&roots);
+        assert_eq!(sheet.headers, vec!["name", "city", "id"]);
+        assert_eq!(sheet.rows.len(), 2);
+        assert_eq!(
+            sheet.rows[0],
+            vec![
+                Some("Alice".to_string()),
+                Some("A & B".to_string()),
+                Some("1".to_string())
+            ]
+        );
+
+        // A root with distinct child fields is one row.
+        let roots = parse_xml_tree("<row><id>7</id><note>hi</note></row>").unwrap();
+        let sheet = xml_to_sheet(&roots);
+        assert_eq!(sheet.headers, vec!["id", "note"]);
+        assert_eq!(sheet.rows, vec![vec![Some("7".into()), Some("hi".into())]]);
+    }
+
+    #[test]
+    fn sql_insert_statements_parse_tables_columns_and_values() {
+        let script = "-- comment\n\
+            INSERT INTO `public`.`users` (`id`, `name`, `note`) VALUES (1, 'O''Brien', NULL), (2, 'a,b', 'x');\n\
+            insert into orders (id, total) values (10, 3.5);\n\
+            INSERT INTO users VALUES (3, 'c', 'E:\\\\tmp');\n";
+        let inserts = parse_sql_inserts(script).unwrap();
+        assert_eq!(inserts.len(), 3);
+        assert_eq!(inserts[0].table, "users");
+        assert_eq!(
+            inserts[0].columns.as_deref(),
+            Some(["id".to_string(), "name".to_string(), "note".to_string()].as_slice())
+        );
+        assert_eq!(
+            inserts[0].rows[0],
+            vec![Some("1".to_string()), Some("O'Brien".to_string()), None]
+        );
+        assert_eq!(inserts[0].rows[1][1], Some("a,b".to_string()));
+        assert_eq!(inserts[1].table, "orders");
+        assert_eq!(inserts[2].columns, None);
+
+        let users = sql_inserts_to_sheet(
+            &parse_sql_inserts(script)
+                .unwrap()
+                .into_iter()
+                .filter(|insert| insert.table == "users")
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(users.headers, vec!["id", "name", "note"]);
+        assert_eq!(users.rows.len(), 3);
+        assert_eq!(users.rows[2][2], Some("E:\\tmp".to_string()));
+
+        let orders = sql_inserts_to_sheet(
+            &parse_sql_inserts(script)
+                .unwrap()
+                .into_iter()
+                .filter(|insert| insert.table == "orders")
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(orders.headers, vec!["id", "total"]);
+        assert_eq!(
+            orders.rows,
+            vec![vec![Some("10".into()), Some("3.5".into())]]
+        );
+    }
+
+    #[test]
+    fn sql_literals_unquote_and_keep_other_tokens() {
+        assert_eq!(sql_literal("NULL"), None);
+        assert_eq!(sql_literal("DEFAULT"), None);
+        assert_eq!(sql_literal("'it''s'"), Some("it's".to_string()));
+        assert_eq!(sql_literal("E'a\\nb'"), Some("a\nb".to_string()));
+        assert_eq!(sql_literal("N'wide'"), Some("wide".to_string()));
+        assert_eq!(sql_literal("42"), Some("42".to_string()));
+        assert_eq!(sql_literal("TRUE"), Some("TRUE".to_string()));
+        assert_eq!(sql_literal("'a\\'b'"), Some("a'b".to_string()));
     }
 }

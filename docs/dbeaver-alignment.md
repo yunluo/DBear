@@ -98,7 +98,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 数据着色(行/列规则) | 自定义颜色:每表持久化规则(列、操作符 =/<>/>/>=/</<=/LIKE/NOT LIKE/ILIKE/REGEX 或数值区间渐变,整行/仅当前列,前景/背景色 #RRGGBB + 快捷色板),网格与记录视图实时着色,右键单元格/列头入口 (`a9881b1`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Color Settings;规则存 settings.json(`grid_color_rules`,设置版本 22),查询结果按连接+SQL 记忆 |
 | 引用表导航(References) | 引用导航:右键单元格/列头「引用导航」子菜单列当前表外键(跳转到被引用表并按关联列过滤,支持复合外键/SQLite 隐式主键/多选行 OR 过滤)与「引用本表的表…」弹窗(后台扫描引用当前表的表,点击跳转并按关联列过滤);外键单元格显示 ↗ 跳转按钮(DBeaver value hint);目标表复用/新开数据页签自动切到数据子页并应用过滤,脏数据走未保存确认;可编辑查询结果网格同样加载外键 (`91dc3c4`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Navigate Foreign Key/References;DBeaver 反向引用在菜单内嵌,DBear 用列表弹窗 |
 | 虚拟键(虚拟唯一键/虚拟外键) | 虚拟结构:右键网格/列头「虚拟结构」子菜单与表属性「虚拟」页可编辑;虚拟唯一键(名称+列勾选)为无主键表提供行标识,保存 UPDATE/DELETE 与生成 SQL 改用第一个可用虚拟键作 WHERE 条件;虚拟外键(名称/目标表/源列/目标列,逗号分隔按序对应)并入引用导航(网格 ↗ 图标、引用导航子菜单、引用本表反向扫描);存 settings.json `grid_virtual_structures`(设置版本 27,按连接/库/表) (`c1e887d`, 复核 `30f9d0e`) | ✅ | 对齐 DBeaver 26.0.2 Virtual Structure 的 Virtual Unique Keys / Virtual Foreign Keys;列映射按顺序对应 |
-| 虚拟列(表达式) | 表属性「虚拟」页/网格右键菜单「虚拟列…」编辑对话框(名称+表达式,实时校验解析),数据网格真实列尾追加计算列(函数图标+表达式 tooltip),按行求值(暂存/编辑中的值参与),NULL 显示空;自研小型表达式求值器 `grid_expr`(列引用/算术/比较/三值逻辑/字符串拼接/IF·COALESCE·LOWER·SUBSTR·ROUND 等 17 个函数,AST 缓存零依赖),存 `grid_virtual_structures.columns` (`3854111`) | ✅ | 对齐 DBeaver Virtual Columns(JEXL);第一版仅显示:排序/过滤/编辑/导出/汇总不参与,列宽固定 |
+| 虚拟列(表达式) | 表属性「虚拟」页/网格右键菜单「虚拟列…」编辑对话框(名称+表达式,实时校验解析),数据网格真实列尾追加计算列(函数图标+表达式 tooltip),按行求值(暂存/编辑中的值参与),NULL 显示空;自研小型表达式求值器 `grid_expr`(列引用/算术/比较/三值逻辑/字符串拼接/IF·COALESCE·LOWER·SUBSTR·ROUND 等 17 个函数,AST 缓存零依赖),存 `grid_virtual_structures.columns` (`3854111`);**参与排序/过滤/汇总/复制/导出**:点击虚拟列头按 DBeaver `toggleSortOrder` 规则客户端排序(升序→降序→取消,可多列,当前页内存稳定排序,排序后重载保持;NULL 按 `DBUtils.compareDataValues` 排末尾),列头漏斗打开值清单按求值结果客户端过滤(可与 Find All 组合),Find All 同时匹配虚拟列取值,整列/全选/拖动选择可包含虚拟列,复制(Ctrl+C/高级复制)输出虚拟列值,Calc 汇总与状态栏求和计入虚拟列,网格导出向导(字段勾选/当前页/整表分页)按行求值追加虚拟列(SQL 脚本导出与 DBeaver 一致跳过虚拟列,避免生成无效 INSERT);列头可拖边调整宽度、双击自适应列宽;虚拟列保持只读(对齐 DBeaver 自定义属性不写回 INSERT/UPDATE) | ✅ | 对齐 DBeaver Virtual Columns(JEXL)/`OrderingStrategy` 客户端排序/`ResultSetModel.resetOrdering`/`DBUtils.compareDataValues`;限制:记录视图暂不显示虚拟列,排序/过滤仅作用于当前已加载页(不生成服务端 SQL) |
 
 ## 4. SQL 编辑器与执行
 
@@ -136,7 +136,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 表编辑器索引/外键/约束页(可视化编辑) | 数据表属性 → 索引页(名称/列逗号分隔/类型/注释,PK 只读镜像,唯一勾选切换)/外键页(名称/列/被引用模式·表·字段/删除时/更新时,改引用表清空被引用字段)/约束页(唯一键+检查约束两区块,空名留给引擎自动命名),共用同一编辑会话,底栏/右键创建、删除删选中行,一次保存生成整表差异(`37b7f0c`) | ✅ | 校验空名/重名/空列/空表达式;主键索引不可删 |
 | 表编辑器触发器/分区页(可视化编辑) | 触发器页(名称/时机/事件/语句就地编辑,底栏/右键创建删除触发器,校验按方言区分:MySQL 拆分语义要求有名行全字段,其余引擎要求语句非空)/分区页(`PARTITION BY …` 子句单格编辑,右键「编辑分区」进入,仅 MySQL/MariaDB,其余引擎只读)(`2292de9`) | ✅ | sqlite 补齐 `table_schema_trigger_sql` 触发器差异(此前编辑保存静默无效) |
 | 表/列注释编辑 | 表设计器 Comment 页签;列页注释单元格就地编辑(`38cd030`) | ✅ | |
-| 权限查看/编辑 | 权限管理器(privilege_manager,只读 SQL 预览) | 🔶 | 按库有差异 |
+| 权限查看/编辑 | 权限管理器(privilege_manager):对象/库/Schema/表级权限矩阵、预设、SQL 预览与保存;SQL Server 支持数据库/`SCHEMA::` Schema/对象作用域,PostgreSQL/Oracle/SQL Server 支持 `WITH GRANT OPTION`(逐权限「转授」开关,矩阵读取 grantable,PG `REVOKE GRANT OPTION FOR`,Oracle revoke+regrant,SQL Server `GRANT ... WITH GRANT OPTION`/`REVOKE GRANT OPTION FOR`),被移除账号自动 REVOKE;MySQL 使用 `GRANT OPTION` 伪权限 | ✅ | 对齐 DBeaver ACL 编辑器按引擎目录;差异由驱动的 `privilege_catalog`/`object_privilege_matrix`/`object_privileges_sql` 实现 |
 
 ## 6. 表设计器
 
@@ -146,7 +146,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 类型默认长度、ON UPDATE CURRENT_TIMESTAMP | #84/#89 | ✅ | |
 | 设计器撤销 | `designer.undo` | ✅ | |
 | ER 图 | — | ➖ | 用户明确不做 |
-| 设计器 DDL 预览/同步脚本 | 设计器 `readonly` SQL 预览 | 🔶 | 同步脚本生成见 dbear-sync(Sync 页签) |
+| 设计器 DDL 预览/同步脚本 | 设计器 SQL 预览页可切换「更改脚本」(保存时将执行的 ALTER 同步脚本,含触发器语句)与「完整 DDL」(当前编辑后的完整 CREATE TABLE 脚本),工具栏提供复制与保存为 `.sql` 文件;新建表使用占位表名预览,保存前可检查全部结构变更 | ✅ | 对齐 DBeaver 对象编辑器 Persist Changes/DDL 预览;脚本由各引擎 `table_schema_script` 生成 |
 
 ## 7. 视图 / 例程编辑器
 
@@ -173,14 +173,14 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
 | 用户管理(建号/改密/配额/SSL) | Users 主页签 + 创建向导(默认对象/表空间/连接限制) | ✅ | MySQL/PG 为主 |
-| 权限矩阵编辑 | 权限管理器 | 🔶 | |
+| 权限矩阵编辑 | 权限管理器按引擎目录编辑:对象/库/Schema/表级细粒度权限、预设、拒绝(SQL Server)、转授选项(PostgreSQL/SQL Server/Oracle),SQL 预览与实际执行一致;SQL Server Schema 作用域与权限矩阵已补齐 | ✅ | 同「权限查看/编辑」 |
 
 ## 10. 数据传输 / 备份
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
 | 数据导出 | 导出向导(整表/当前页):xlsx/csv/sql/txt/json/markdown/html/xml;表格网格导出携带当前筛选/排序(「全部筛选记录」分页导出,主键作并列 tiebreaker,当前页快照保持所见即所得;无效筛选节点按驱动规则剪枝) | ✅ | JSON/MD `82c212a`;HTML/XML `e536a18`(输出形状对齐 DBeaver 的 HTML/XML exporter);筛选导出 `7815bc5`,评审修正 `d95b379`;已选来源导出不再重复选表 `db8a447` |
-| 数据导入 | 导入向导(可从网格发起;xlsx/csv):CSV 自动识别分隔符/编码,自动建表按目标引擎映射类型并规范化日期时间 | 🔶 | 格式少于 DBeaver;Excel/CSV 修复与引擎类型映射 `db381b4`(PostgreSQL 18 实机导入验证) |
+| 数据导入 | 导入向导(可从网格发起):Excel(xlsx/xls/xlsm/xlsb/ods)、CSV、Text、JSON(数组/对象/NDJSON,嵌套值转 JSON 文本)、XML(重复记录元素/属性)、SQL(INSERT/REPLACE 脚本,支持多表/多行/列名列表,兼容 `''` 与反斜杠转义/`E'...'`);CSV 自动识别分隔符/编码,自动建表按目标引擎映射类型并规范化日期时间 | ✅ | 常用格式与 DBeaver 导入向导对齐(DBUnit 等专用格式未做);Excel/CSV 修复与引擎类型映射 `db381b4`(PostgreSQL 18 实机导入验证) |
 | 备份/恢复(mysqldump 等) | Backups 主页签(备份配置/文件,dump/还原) | ✅ | dbear-backup/dump |
 | 任务调度(定时备份) | — | ➖ | 无调度后端 |
 | 数据比较/同步 | Sync 主页签(传输配置、隐藏相同行) | 🔶 | DBeaver 无对应功能,来源为 Navicat 定位 |
@@ -232,7 +232,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 ## 15. ⏳ 待办汇总(按建议优先级)
 
-暂无(对齐表内仅剩「导入格式」「权限矩阵按库差异」「设计器 DDL 预览/同步脚本」「数据比较/同步」等 🔶 项的深化空间)
+暂无(对齐表内剩余 🔶 仅「数据比较/同步」(来源 Navicat 定位)及导入 DBUnit 等专用格式长尾;本轮已补齐虚拟列参与排序/过滤/导出/汇总、JSON/XML/SQL 导入、设计器完整 DDL 预览与权限矩阵按引擎差异)
 
 ## 16. 明确不做(DBeaver 有,定位外)
 

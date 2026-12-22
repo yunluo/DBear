@@ -8,6 +8,7 @@
 use dbear_core::CellValue;
 
 /// One parsed virtual-column expression (an `Expr` tree plus the column names it reads).
+#[derive(Clone)]
 pub(super) struct VirtualExpr {
     root: Expr,
     /// The distinct column names referenced by the tree, in first-use order.

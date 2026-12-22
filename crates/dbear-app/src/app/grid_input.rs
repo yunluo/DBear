@@ -63,7 +63,7 @@ impl GridView {
             cx.notify();
             return;
         }
-        let column_count = self.state.visible_columns;
+        let column_count = self.display_column_count();
         self.cell_dragged = false;
         let ctrl = event.modifiers.control || event.modifiers.platform;
         // A click that lands on a cell and moves the selection also tells the row form which field
@@ -113,18 +113,22 @@ impl GridView {
                     self.cell_press = None;
                     self.add_or_remove_range(row, col, row, col);
                 } else {
-                    // A complex child row is display-only: selecting it never starts an editor.
+                    // A complex child row and a virtual (expression) column are read-only:
+                    // selecting them never starts an editor.
                     let complex_child =
                         matches!(self.row_at(row), Some(GridRow::ComplexChild { .. }));
+                    let virtual_column =
+                        col >= self.state.visible_columns.min(self.state.columns.len());
                     // Clicking the cell that is already selected edits it (Navicat).
                     self.cell_press_reselect = !complex_child
+                        && !virtual_column
                         && self.state.selection.as_ref().is_some_and(|selection| {
                             selection.ranges.len() == 1
                                 && selection.active().anchor == (row, col)
                                 && selection.active().cursor == (row, col)
                         });
                     self.state.selection = Some(CellSelection::new(row, col));
-                    self.cell_press = (!complex_child).then_some((row, col));
+                    self.cell_press = (!complex_child && !virtual_column).then_some((row, col));
                 }
             }
         }
@@ -224,7 +228,7 @@ impl GridView {
             && position.y < viewport.bottom();
         let next = if inside {
             match self.grid_hit(position) {
-                Some(GridHit::Cell(row, col)) if col < self.state.visible_columns => {
+                Some(GridHit::Cell(row, col)) if col < self.display_column_count() => {
                     Some((row, col))
                 }
                 _ => None,
@@ -242,6 +246,32 @@ impl GridView {
     /// wide enough for the header (name, or the comment line when 数据 shows comments) and for the
     /// widest value on the loaded rows, clamped to the grid's resize limits.
     pub(super) fn auto_fit_column(&mut self, col: usize, cx: &mut Context<'_, Self>) {
+        if let Some((vindex, vcolumn)) = self.virtual_column_at(col) {
+            let text_width = |text: &str| -> f32 {
+                let line = text.lines().next().unwrap_or("");
+                crate::session::display_width(line) as f32 * 7.5
+            };
+            let header_width = text_width(&vcolumn.name) + 48.0;
+            let mut max_cell = 0.0f32;
+            for data in 0..self.state.rows.len() {
+                let value = self.evaluate_virtual_on_data_row(data, vindex);
+                if !matches!(value, CellValue::Null) {
+                    max_cell = max_cell.max(text_width(&value.as_display()));
+                }
+            }
+            let width = header_width
+                .max(max_cell + 16.0)
+                .clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
+            if self.virtual_column_widths.len() <= vindex {
+                self.virtual_column_widths
+                    .resize(vindex + 1, GRID_COLUMN_WIDTH);
+            }
+            if self.virtual_column_widths[vindex] != width {
+                self.virtual_column_widths[vindex] = width;
+                cx.notify();
+            }
+            return;
+        }
         if col >= self.state.visible_columns {
             return;
         }
@@ -347,7 +377,7 @@ impl GridView {
         let Some(row) = self.grid_drag_row(position) else {
             return false;
         };
-        let last_col = self.state.visible_columns.saturating_sub(1);
+        let last_col = self.display_column_count().saturating_sub(1);
         let col = self.grid_drag_col(position).min(last_col);
         let mut changed = false;
         if self.select_rows {
@@ -443,7 +473,7 @@ impl GridView {
                 ((local_x - name_width + self.record_scroll()) / col_width).floor() as usize;
             return record.min(last_col);
         }
-        let last_col = self.state.visible_columns.saturating_sub(1);
+        let last_col = self.display_column_count().saturating_sub(1);
         if last_col == 0 {
             return 0;
         }
@@ -576,7 +606,17 @@ impl GridView {
         mouse_x: Pixels,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(width) = self.state.column_widths.get(col).copied() else {
+        let width = if col < self.state.visible_columns {
+            self.state.column_widths.get(col).copied()
+        } else {
+            self.virtual_column_at(col).map(|(vindex, _)| {
+                self.virtual_column_widths
+                    .get(vindex)
+                    .copied()
+                    .unwrap_or(GRID_COLUMN_WIDTH)
+            })
+        };
+        let Some(width) = width else {
             return;
         };
         self.column_resize = Some(ColumnResize {
@@ -598,12 +638,23 @@ impl GridView {
         }
         let delta = f32::from(event.position.x) - resize.start_x;
         let width = (resize.start_width + delta).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
-        if let Some(slot) = self.state.column_widths.get_mut(resize.col)
-            && *slot != width
-        {
-            *slot = width;
-            self.state.manual_column_widths = true;
-            cx.notify();
+        if resize.col < self.state.visible_columns {
+            if let Some(slot) = self.state.column_widths.get_mut(resize.col)
+                && *slot != width
+            {
+                *slot = width;
+                self.state.manual_column_widths = true;
+                cx.notify();
+            }
+        } else if let Some((vindex, _)) = self.virtual_column_at(resize.col) {
+            if self.virtual_column_widths.len() <= vindex {
+                self.virtual_column_widths
+                    .resize(vindex + 1, GRID_COLUMN_WIDTH);
+            }
+            if self.virtual_column_widths[vindex] != width {
+                self.virtual_column_widths[vindex] = width;
+                cx.notify();
+            }
         }
     }
 
@@ -632,6 +683,7 @@ impl GridView {
             return None;
         }
         let gutter = self.gutter_width();
+        let virtual_start = self.state.visible_columns.min(self.state.columns.len());
         let row = (local_y / GRID_ROW_HEIGHT).floor() as usize;
         if row >= self.display_row_count() {
             return None;
@@ -653,6 +705,17 @@ impl GridView {
             {
                 if local_x < accumulated + width {
                     return Some(GridHit::Cell(row, col));
+                }
+                accumulated += width;
+            }
+            for vindex in 0..self.virtual_structure.columns.len() {
+                let width = self
+                    .virtual_column_widths
+                    .get(vindex)
+                    .copied()
+                    .unwrap_or(GRID_COLUMN_WIDTH);
+                if local_x < accumulated + width {
+                    return Some(GridHit::Cell(row, virtual_start + vindex));
                 }
                 accumulated += width;
             }
@@ -683,6 +746,17 @@ impl GridView {
         {
             if local_x < accumulated + width {
                 return Some(GridHit::Cell(row, start + col));
+            }
+            accumulated += width;
+        }
+        for vindex in 0..self.virtual_structure.columns.len() {
+            let width = self
+                .virtual_column_widths
+                .get(vindex)
+                .copied()
+                .unwrap_or(GRID_COLUMN_WIDTH);
+            if local_x < accumulated + width {
+                return Some(GridHit::Cell(row, virtual_start + vindex));
             }
             accumulated += width;
         }
@@ -1134,7 +1208,7 @@ impl GridView {
     /// Select every displayed cell (Ctrl+A), like Navicat's "select all records".
     pub(super) fn select_all_cells(&mut self, cx: &mut Context<'_, Self>) {
         let rows = self.display_row_count();
-        let cols = self.state.visible_columns;
+        let cols = self.display_column_count();
         if rows == 0 || cols == 0 {
             return;
         }
@@ -2131,7 +2205,7 @@ impl GridView {
             return;
         }
         let rows = self.display_row_count();
-        let cols = self.state.visible_columns;
+        let cols = self.display_column_count();
         if rows == 0 || cols == 0 {
             return;
         }
@@ -2177,10 +2251,24 @@ impl GridView {
             // The frozen block never pans away.
             return;
         }
-        let widths = &self.state.column_widths;
         let frozen_width = self.frozen_width();
-        let left = widths.iter().take(col).sum::<f32>() - frozen_width;
-        let right = left + widths.get(col).copied().unwrap_or(0.0);
+        let visible = self.state.visible_columns.min(self.state.columns.len());
+        let width_of = |column: usize| -> f32 {
+            if column < visible {
+                self.state
+                    .column_widths
+                    .get(column)
+                    .copied()
+                    .unwrap_or(GRID_COLUMN_WIDTH)
+            } else {
+                column
+                    .checked_sub(visible)
+                    .and_then(|index| self.virtual_column_widths.get(index).copied())
+                    .unwrap_or(GRID_COLUMN_WIDTH)
+            }
+        };
+        let left = (0..col).map(width_of).sum::<f32>() - frozen_width;
+        let right = left + width_of(col);
         let viewport = self.grid_scroll_viewport();
         if viewport <= 0.0 {
             return;

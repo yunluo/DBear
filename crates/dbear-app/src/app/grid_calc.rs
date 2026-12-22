@@ -594,6 +594,9 @@ impl GridView {
     /// A staged cell's Calc value: a pending edit or inserted row wins over the loaded row, so the
     /// statistics track in-flight typing just as the status bar's sum does.
     fn calc_cell_value(&self, row: usize, col: usize) -> CalcValue {
+        if let Some((vindex, _)) = self.virtual_column_at(col) {
+            return CalcValue::from_cell(&self.evaluate_virtual_cell_at_row(row, vindex));
+        }
         match self.row_at(row) {
             Some(GridRow::Data(data)) => {
                 if let Some(staged) = self.state.edits.get(&(data, col)) {
@@ -636,6 +639,17 @@ impl GridView {
         self.state.column_order.hash(&mut hasher);
         self.state.edits.hash(&mut hasher);
         self.inserts.hash(&mut hasher);
+        match &self.filtered_data_rows {
+            Some(rows) => {
+                true.hash(&mut hasher);
+                (Arc::as_ptr(rows) as usize).hash(&mut hasher);
+            }
+            None => false.hash(&mut hasher),
+        }
+        for column in &self.virtual_structure.columns {
+            column.name.hash(&mut hasher);
+            column.expression.hash(&mut hasher);
+        }
         self.calc.functions.hash(&mut hasher);
         self.calc.group_by_columns.hash(&mut hasher);
         self.calc.aggregate_as_strings.hash(&mut hasher);
@@ -648,12 +662,10 @@ impl GridView {
         if self.calc.group_by_columns {
             let mut groups = Vec::new();
             for col in selection.col_indices() {
-                if col >= self.state.visible_columns {
+                if col >= self.display_column_count() {
                     continue;
                 }
-                let Some(column) = self.state.columns.get(col) else {
-                    continue;
-                };
+                let column_name = self.display_column_name(col);
                 let mut rows = BTreeSet::new();
                 for range in &selection.ranges {
                     let (start_col, end_col) = range.cols();
@@ -668,7 +680,7 @@ impl GridView {
                     .map(|row| self.calc_cell_value(row, col))
                     .collect();
                 groups.push(CalcResultGroup {
-                    column: Some(column.name.clone()),
+                    column: Some(column_name),
                     rows: compute_functions(&values, functions, aggregate_as_strings),
                 });
             }

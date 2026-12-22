@@ -12,4 +12,6 @@ dbear-core.workspace = true
 calamine.workspace = true
 chrono.workspace = true
 encoding_rs.workspace = true
+quick-xml.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

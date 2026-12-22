@@ -14,6 +14,28 @@ Russian ones.
 
 ### Added
 
+- Virtual columns (expressions) now participate in sorting, filtering, summary, copy and export:
+  click a virtual column header to sort the loaded page client-side (ascending → descending →
+  unsorted, multi-key, NULLs last like `DBUtils.compareDataValues`); its funnel opens the value
+  list and filters the page by evaluated values (composable with Find All, which also matches
+  virtual column values); selections, Ctrl+C / Advanced Copy, Calc, the status-bar sum and the
+  Export Wizard (field selection, current page or full paged table) include evaluated virtual
+  columns (SQL script export skips them like DBeaver's `DataExporterSQL`, since they are not real
+  `INSERT` columns); virtual headers resize and double-click auto-fit like real columns. Virtual
+  columns stay read-only, matching DBeaver's custom attributes.
+- Import Wizard adds JSON (top-level array, object wrapper or NDJSON; nested values serialized as
+  JSON text), XML (repeated record elements under the root, child elements and attributes as
+  columns, entities decoded) and SQL (INSERT/REPLACE statements with multiple tables, rows and
+  column lists; quoted strings, `NULL`/`DEFAULT`, `E'...'` escapes) readers alongside Excel, CSV
+  and Text.
+- Table designer: the SQL Preview tab switches between the Change Script (the `ALTER`
+  synchronization script Save runs) and the Full DDL (a complete `CREATE TABLE` for the edited
+  schema), with Copy and Save as SQL File actions.
+- Object privilege manager engine differences: PostgreSQL, Oracle and SQL Server expose a
+  per-privilege "Option" (`WITH GRANT OPTION`) toggle backed by grantable sets (PG
+  `REVOKE GRANT OPTION FOR`, Oracle revoke+regrant, SQL Server `GRANT ... WITH GRANT OPTION` /
+  `REVOKE GRANT OPTION FOR`); SQL Server gains `SCHEMA::` scope (schema permissions, matrix and
+  grant target); removed accounts are revoked on PostgreSQL and Oracle too.
 - SQL templates: Options → SQL Templates manages DBeaver's SQL templates (built-ins `scount`,
   `swhere`, `scgb`, `sob`, `sf` and Oracle's `curtime`; New/Delete/Restore Defaults; name, context,
   description and pattern editing, with custom templates, built-in overrides and deleted built-ins

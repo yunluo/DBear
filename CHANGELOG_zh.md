@@ -10,6 +10,21 @@
 
 ### 新增
 
+- 虚拟列（表达式）参与排序、过滤、汇总、复制与导出：点击虚拟列头在当前页做客户端排序（升序 → 降序 →
+  取消，可多列，NULL 按 `DBUtils.compareDataValues` 排末尾）；列头漏斗打开值清单，按求值结果过滤当前页
+  （可与 Find All 组合，Find All 同时匹配虚拟列取值）；整列选择、Ctrl+C / 高级复制、Calc、状态栏求和与
+  导出向导（字段勾选/当前页/整表分页）均包含按行求值的虚拟列（SQL 脚本导出与 DBeaver 的
+  `DataExporterSQL` 一致跳过虚拟列，避免生成无效 `INSERT`）；虚拟列头可拖边调整宽度、双击自适应列宽。
+  虚拟列保持只读，与 DBeaver 自定义属性一致。
+- 导入向导新增 JSON（顶层数组、对象包裹或 NDJSON，嵌套值转为 JSON 文本）、XML（根下重复记录元素，
+  子元素与属性作为列，解码 XML 实体）与 SQL（INSERT/REPLACE 脚本，支持多表、多行与列名列表，含引号
+  字符串、`NULL`/`DEFAULT`、`E'...'` 转义）读取器，与 Excel、CSV、Text 并列。
+- 表设计器：SQL 预览页可在「更改脚本」（保存时将执行的 ALTER 同步脚本）与「完整 DDL」（当前编辑
+  结构的完整 CREATE TABLE）之间切换，并提供复制与保存为 SQL 文件操作。
+- 对象权限管理器按引擎适配：PostgreSQL、Oracle、SQL Server 增加逐权限「转授」（`WITH GRANT OPTION`）
+  开关并读写 grantable 集合（PG 使用 `REVOKE GRANT OPTION FOR`，Oracle 先 revoke 再 regrant，
+  SQL Server 使用 `GRANT ... WITH GRANT OPTION` / `REVOKE GRANT OPTION FOR`）；SQL Server 补齐
+  `SCHEMA::` 作用域（Schema 权限、矩阵与 GRANT 目标）；PostgreSQL/Oracle 移除账号时自动 REVOKE。
 - SQL 模板：Options → SQL 模板 管理 DBeaver 的 SQL 模板（内置 `scount`、`swhere`、`scgb`、`sob`、
   `sf` 与 Oracle `curtime`；新建/删除/恢复默认；编辑名称、上下文、描述与模板内容，自定义模板、
   内置模板覆盖与删除记录持久化到 settings.json 的 `sql_templates`，设置版本 32）。SQL 编辑器

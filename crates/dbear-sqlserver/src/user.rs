@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dbear_core::{
     AccountKind, CellValue, Connection, Error, ObjectPrivilegeRow, PrivilegeCatalog,
-    PrivilegeGroup, PrivilegeId, PrivilegeInfo, PrivilegePreset, Result, RoleMembership,
-    SecurableClass, ServerSecurableGrant, UserAccount, UserDetails, UserEdit, UserEditSection,
-    UserMapping,
+    PrivilegeGroup, PrivilegeId, PrivilegeInfo, PrivilegePreset, PrivilegeScope, Result,
+    RoleMembership, SecurableClass, ServerSecurableGrant, UserAccount, UserDetails, UserEdit,
+    UserEditSection, UserMapping,
 };
 
 use crate::SqlServerConnection;
@@ -93,14 +93,31 @@ pub(crate) fn privilege_catalog() -> PrivilegeCatalog {
             .iter()
             .map(|(name, key)| PrivilegeInfo::database(*name, "database", Some(*key), name)),
     );
-    privileges.extend(SHARED_PERMISSIONS.iter().map(|(name, key)| {
-        PrivilegeInfo::database_and_object(*name, "database", "object", Some(*key), name)
+    privileges.extend(SHARED_PERMISSIONS.iter().map(|(name, key)| PrivilegeInfo {
+        id: PrivilegeId::new(*name),
+        scopes: vec![
+            PrivilegeScope::Database,
+            PrivilegeScope::Schema,
+            PrivilegeScope::Object,
+        ],
+        groups: vec![
+            (PrivilegeScope::Database, "database".to_string()),
+            (PrivilegeScope::Schema, "schema".to_string()),
+            (PrivilegeScope::Object, "object".to_string()),
+        ],
+        label_key: Some(key.to_string()),
+        label: name.to_string(),
     }));
-    privileges.extend(
-        OBJECT_PERMISSIONS
-            .iter()
-            .map(|(name, key)| PrivilegeInfo::object(*name, "object", Some(*key), name)),
-    );
+    privileges.extend(OBJECT_PERMISSIONS.iter().map(|(name, key)| PrivilegeInfo {
+        id: PrivilegeId::new(*name),
+        scopes: vec![PrivilegeScope::Schema, PrivilegeScope::Object],
+        groups: vec![
+            (PrivilegeScope::Schema, "schema".to_string()),
+            (PrivilegeScope::Object, "object".to_string()),
+        ],
+        label_key: Some(key.to_string()),
+        label: name.to_string(),
+    }));
 
     PrivilegeCatalog {
         groups: vec![
@@ -113,6 +130,11 @@ pub(crate) fn privilege_catalog() -> PrivilegeCatalog {
                 id: "database".to_string(),
                 label_key: Some("user.create.priv_group.database".to_string()),
                 label: "Database".to_string(),
+            },
+            PrivilegeGroup {
+                id: "schema".to_string(),
+                label_key: Some("user.create.priv_group.schema".to_string()),
+                label: "Schema".to_string(),
             },
             PrivilegeGroup {
                 id: "object".to_string(),
@@ -1171,35 +1193,51 @@ fn split_object(name: &str) -> (String, String) {
     }
 }
 
-/// The granted and denied privilege sets of one principal on one object.
-type CurrentPrivileges = (BTreeSet<PrivilegeId>, BTreeSet<PrivilegeId>);
+/// The granted, denied and re-grantable (`WITH GRANT OPTION`) privilege sets of one principal on
+/// one object.
+type CurrentPrivileges = (
+    BTreeSet<PrivilegeId>,
+    BTreeSet<PrivilegeId>,
+    BTreeSet<PrivilegeId>,
+);
 
 /// Every principal's privileges on one database object, for the privilege manager's matrix. The
 /// principal is reported by its **login** name (`SUSER_SNAME`) so the matrix lines up with the
-/// Users tab's login list. `name` is empty for a database-wide (`DATABASE::`) grant.
+/// Users tab's login list. `name` is empty for a database-wide (`DATABASE::`) grant, `schema.*`
+/// names a schema-wide (`SCHEMA::`) grant, and anything else is a schema-qualified object.
 pub(crate) async fn object_privilege_matrix(
     connection: &SqlServerConnection,
     database: &str,
     name: &str,
 ) -> Result<Vec<ObjectPrivilegeRow>> {
     let db = quote_identifier(database);
-    let database_wide = name.is_empty();
-    let (filter, params): (String, Vec<Option<String>>) = if database_wide {
-        ("dp.class = 0".to_string(), Vec::new())
+    let (filter, params, joins): (String, Vec<Option<String>>, String) = if name.is_empty() {
+        (
+            "dp.class = 0".to_string(),
+            Vec::new(),
+            format!(
+                "JOIN {db}.sys.database_principals p ON p.principal_id = dp.grantee_principal_id"
+            ),
+        )
+    } else if let Some(schema) = name.strip_suffix(".*") {
+        (
+            "dp.class = 3 AND s.name = @P1".to_string(),
+            vec![Some(schema.to_string())],
+            format!(
+                "JOIN {db}.sys.database_principals p ON p.principal_id = dp.grantee_principal_id \
+                 JOIN {db}.sys.schemas s ON s.schema_id = dp.major_id"
+            ),
+        )
     } else {
         let (schema, object) = split_object(name);
         (
             "dp.class = 1 AND s.name = @P1 AND o.name = @P2".to_string(),
             vec![Some(schema), Some(object)],
-        )
-    };
-    let joins = if database_wide {
-        format!("JOIN {db}.sys.database_principals p ON p.principal_id = dp.grantee_principal_id")
-    } else {
-        format!(
-            "JOIN {db}.sys.database_principals p ON p.principal_id = dp.grantee_principal_id \
-             JOIN {db}.sys.objects o ON o.object_id = dp.major_id \
-             JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id"
+            format!(
+                "JOIN {db}.sys.database_principals p ON p.principal_id = dp.grantee_principal_id \
+                 JOIN {db}.sys.objects o ON o.object_id = dp.major_id \
+                 JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id"
+            ),
         )
     };
     let sql = format!(
@@ -1220,23 +1258,21 @@ pub(crate) async fn object_privilege_matrix(
             continue;
         }
         let denied = state.eq_ignore_ascii_case("D");
-        match rows.iter_mut().find(|entry| entry.user == principal) {
-            Some(entry) => {
-                if denied {
-                    entry.denied.insert(privilege);
-                } else {
-                    entry.privileges.insert(privilege);
-                }
-            }
+        let grantable = state.eq_ignore_ascii_case("W");
+        let entry = match rows.iter_mut().find(|entry| entry.user == principal) {
+            Some(entry) => entry,
             None => {
-                let mut entry = ObjectPrivilegeRow::new(principal, String::new());
-                if denied {
-                    entry.denied.insert(privilege);
-                } else {
-                    entry.privileges.insert(privilege);
-                }
-                rows.push(entry);
+                rows.push(ObjectPrivilegeRow::new(principal, String::new()));
+                rows.last_mut().expect("just pushed")
             }
+        };
+        if denied {
+            entry.denied.insert(privilege);
+        } else {
+            if grantable {
+                entry.grantable.insert(privilege.clone());
+            }
+            entry.privileges.insert(privilege);
         }
     }
     Ok(rows)
@@ -1268,7 +1304,11 @@ pub(crate) fn object_privileges_sql(
         .map(|row| {
             (
                 (row.user.clone(), row.host.clone()),
-                (row.privileges.clone(), row.denied.clone()),
+                (
+                    row.privileges.clone(),
+                    row.denied.clone(),
+                    row.grantable.clone(),
+                ),
             )
         })
         .collect();
@@ -1290,7 +1330,12 @@ async fn current_privileges(
     Ok(object_privilege_matrix(connection, database, name)
         .await?
         .into_iter()
-        .map(|row| ((row.user, row.host), (row.privileges, row.denied)))
+        .map(|row| {
+            (
+                (row.user, row.host),
+                (row.privileges, row.denied, row.grantable),
+            )
+        })
         .collect())
 }
 
@@ -1304,7 +1349,8 @@ fn object_privilege_statements(
     let mut statements = Vec::new();
     for row in rows {
         let key = (row.user.clone(), row.host.clone());
-        let (old_granted, old_denied) = current.get(&key).cloned().unwrap_or_default();
+        let (old_granted, old_denied, old_grantable) =
+            current.get(&key).cloned().unwrap_or_default();
         let nothing_new = row.privileges.is_empty() && row.denied.is_empty();
         if old_granted.is_empty() && old_denied.is_empty() && nothing_new {
             continue;
@@ -1315,7 +1361,9 @@ fn object_privilege_statements(
         }
         let user = quote_identifier(&row.user);
         let mut revoke: Vec<String> = Vec::new();
+        let mut revoke_option: Vec<String> = Vec::new();
         let mut grant: Vec<String> = Vec::new();
+        let mut grant_option: Vec<String> = Vec::new();
         let mut deny: Vec<String> = Vec::new();
         let mut all: BTreeSet<PrivilegeId> = old_granted.clone();
         all.extend(old_denied.iter().cloned());
@@ -1324,19 +1372,42 @@ fn object_privilege_statements(
         for privilege in all {
             let was_granted = old_granted.contains(&privilege);
             let was_denied = old_denied.contains(&privilege);
+            let was_grantable = was_granted && old_grantable.contains(&privilege);
             let now_granted = row.privileges.contains(&privilege);
             let now_denied = row.denied.contains(&privilege);
-            if was_granted == now_granted && was_denied == now_denied {
+            let now_grantable = now_granted && row.grantable.contains(&privilege);
+            if !now_granted && !now_denied {
+                if was_granted || was_denied {
+                    revoke.push(privilege.as_str().to_string());
+                }
                 continue;
             }
-            if was_granted || was_denied {
+            if now_denied {
+                if was_granted {
+                    revoke.push(privilege.as_str().to_string());
+                }
+                if !was_denied {
+                    deny.push(privilege.as_str().to_string());
+                }
+                continue;
+            }
+            // Granted now.
+            if was_denied {
                 revoke.push(privilege.as_str().to_string());
             }
-            if now_granted {
-                grant.push(privilege.as_str().to_string());
-            }
-            if now_denied {
-                deny.push(privilege.as_str().to_string());
+            if !was_granted {
+                if now_grantable {
+                    grant_option.push(privilege.as_str().to_string());
+                } else {
+                    grant.push(privilege.as_str().to_string());
+                }
+            } else if was_grantable != now_grantable {
+                if now_grantable {
+                    // Re-granting with the option adds it to an existing grant.
+                    grant_option.push(privilege.as_str().to_string());
+                } else {
+                    revoke_option.push(privilege.as_str().to_string());
+                }
             }
         }
         if !revoke.is_empty() {
@@ -1347,10 +1418,26 @@ fn object_privilege_statements(
                 user
             ));
         }
+        if !revoke_option.is_empty() {
+            statements.push(format!(
+                "REVOKE GRANT OPTION FOR {} ON {} FROM {}",
+                revoke_option.join(", "),
+                target,
+                user
+            ));
+        }
         if !grant.is_empty() {
             statements.push(format!(
                 "GRANT {} ON {} TO {}",
                 grant.join(", "),
+                target,
+                user
+            ));
+        }
+        if !grant_option.is_empty() {
+            statements.push(format!(
+                "GRANT {} ON {} TO {} WITH GRANT OPTION",
+                grant_option.join(", "),
                 target,
                 user
             ));
@@ -1365,7 +1452,7 @@ fn object_privilege_statements(
         }
     }
     // Principals dropped from the matrix lose every privilege they held on the object.
-    for ((user, _host), (old_granted, old_denied)) in current {
+    for ((user, _host), (old_granted, old_denied, _old_grantable)) in current {
         if rows.iter().any(|row| &row.user == user) {
             continue;
         }
@@ -1403,10 +1490,13 @@ fn create_user_statement(database: &str, login: &str) -> String {
     )
 }
 
-/// The `ON` clause: `DATABASE::db` for a database-wide grant, else `[schema].[object]`.
+/// The `ON` clause: `DATABASE::db` for a database-wide grant, `SCHEMA::schema` for a schema-wide
+/// grant (`name` = `schema.*`), else `[schema].[object]`.
 fn grant_target(database: &str, name: &str) -> String {
     if name.is_empty() {
         format!("DATABASE::{}", quote_identifier(database))
+    } else if let Some(schema) = name.strip_suffix(".*") {
+        format!("SCHEMA::{}", quote_identifier(schema))
     } else {
         let (schema, object) = split_object(name);
         format!(
@@ -1439,6 +1529,7 @@ mod tests {
                 .map(|name| PrivilegeId::new(*name))
                 .collect(),
             denied: BTreeSet::new(),
+            grantable: BTreeSet::new(),
         }]
     }
 
@@ -1453,6 +1544,7 @@ mod tests {
                             .iter()
                             .map(|name| PrivilegeId::new(*name))
                             .collect(),
+                        BTreeSet::new(),
                         BTreeSet::new(),
                     ),
                 )
@@ -1497,6 +1589,7 @@ mod tests {
             (
                 BTreeSet::new(),
                 BTreeSet::from([PrivilegeId::new("SELECT")]),
+                BTreeSet::new(),
             ),
         )]);
         let rows = vec![ObjectPrivilegeRow {
@@ -1504,6 +1597,7 @@ mod tests {
             host: String::new(),
             privileges: BTreeSet::from([PrivilegeId::new("SELECT")]),
             denied: BTreeSet::new(),
+            grantable: BTreeSet::new(),
         }];
         let statements = object_privilege_statements("shop", "dbo.users", &current, &rows);
         assert_eq!(
@@ -1523,6 +1617,7 @@ mod tests {
             host: String::new(),
             privileges: BTreeSet::new(),
             denied: BTreeSet::from([PrivilegeId::new("SELECT")]),
+            grantable: BTreeSet::new(),
         }];
         let statements = object_privilege_statements("shop", "dbo.users", &current, &rows);
         assert_eq!(
@@ -1532,6 +1627,51 @@ mod tests {
                 "DENY SELECT ON [dbo].[users] TO [alice]",
             ]
         );
+    }
+
+    #[test]
+    fn grant_option_and_schema_scoped_grants_render_sql_server_syntax() {
+        let current = granted(&[("alice", &["SELECT"])]);
+        let mut row = rows("alice", &["UPDATE"]).remove(0);
+        row.grantable.insert(PrivilegeId::new("UPDATE"));
+        let statements = object_privilege_statements("shop", "sales.*", &current, &[row]);
+        assert_eq!(
+            statements,
+            vec![
+                "REVOKE SELECT ON SCHEMA::[sales] FROM [alice]",
+                "GRANT UPDATE ON SCHEMA::[sales] TO [alice] WITH GRANT OPTION",
+            ]
+        );
+
+        // Dropping the option uses REVOKE GRANT OPTION FOR.
+        let current = BTreeMap::from([(
+            ("alice".to_string(), String::new()),
+            (
+                BTreeSet::from([PrivilegeId::new("SELECT")]),
+                BTreeSet::new(),
+                BTreeSet::from([PrivilegeId::new("SELECT")]),
+            ),
+        )]);
+        let statements =
+            object_privilege_statements("shop", "sales.*", &current, &rows("alice", &["SELECT"]));
+        assert_eq!(
+            statements,
+            vec!["REVOKE GRANT OPTION FOR SELECT ON SCHEMA::[sales] FROM [alice]"]
+        );
+        assert_eq!(grant_target("shop", "sales.*"), "SCHEMA::[sales]");
+    }
+
+    #[test]
+    fn sqlserver_catalog_offers_schema_scope_privileges() {
+        let catalog = privilege_catalog();
+        assert!(catalog.has_scope(PrivilegeScope::Schema));
+        let schema: Vec<String> = catalog
+            .group_privileges("schema", PrivilegeScope::Schema)
+            .into_iter()
+            .map(|id| id.as_str().to_string())
+            .collect();
+        assert!(schema.iter().any(|name| name == "SELECT"));
+        assert!(schema.iter().any(|name| name == "EXECUTE"));
     }
 
     #[test]

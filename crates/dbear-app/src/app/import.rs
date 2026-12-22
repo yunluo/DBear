@@ -393,6 +393,9 @@ impl AppView {
                 ImportFormat::Excel => ("Excel", &["xlsx", "xls", "xlsm", "xlsb", "ods"]),
                 ImportFormat::Csv => ("CSV", &["csv"]),
                 ImportFormat::Text => ("Text", &["txt"]),
+                ImportFormat::Json => ("JSON", &["json", "jsonl", "ndjson"]),
+                ImportFormat::Xml => ("XML", &["xml"]),
+                ImportFormat::Sql => ("SQL", &["sql"]),
             };
             let mut dialog = open_dialog(title, filter_name, extensions);
             if !start_dir.is_empty() {
