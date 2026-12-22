@@ -208,7 +208,6 @@ impl GridView {
             || self.field_filter_open
             || self.value_filter_open
             || self.show_sql_open
-            || self.page_size_menu_open
             || self.find_open
         {
             if self.hover_cell.take().is_some() {
@@ -988,11 +987,6 @@ impl GridView {
     ) {
         self.sync_complex_pref(cx);
         let keystroke = &event.keystroke;
-        if keystroke.key == "escape" && self.page_size_menu_open {
-            self.close_page_size_menu(cx);
-            cx.stop_propagation();
-            return;
-        }
         if keystroke.key == "escape" && self.find_open && self.cell_editor.is_none() {
             // DBeaver's find overlay listens for Escape on the grid target too, so the grid
             // regains the keyboard and the overlay closes with its selection restored.

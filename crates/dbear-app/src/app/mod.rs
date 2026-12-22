@@ -447,7 +447,15 @@ gpui::actions!(
         GridFirstCell,
         GridLastCell,
         GridNextCell,
-        GridPrevCell
+        GridPrevCell,
+        /// DBeaver's result-set row navigation: 首行 / 上一行 / 下一行 / 末行.
+        GridRowFirst,
+        GridRowPrevious,
+        GridRowNext,
+        GridRowLast,
+        /// DBeaver's Fetch Next Page / Fetch All Data commands.
+        GridFetchPage,
+        GridFetchAll
     ]
 );
 
@@ -2457,7 +2465,7 @@ struct GridView {
     /// itself with a toast; page turns and post-write reloads leave it off.
     refresh_feedback: bool,
     /// The filter the status line's exact row total belongs to. A grid loads its rows without
-    /// waiting for `COUNT(*)`; page turns under the same filter reuse a total that a short page
+    /// waiting for `COUNT(*)`; segments under the same filter reuse a total that a short segment
     /// or an on-demand count already established.
     total_filter: Option<Vec<FilterNode>>,
     /// Bumped whenever the row count is invalidated (a filter change, a refresh, a write), so a
@@ -2465,33 +2473,31 @@ struct GridView {
     count_epoch: u64,
     /// Whether the row-count label's on-demand `COUNT(*)` is running.
     count_loading: bool,
-    /// Set by clicking 末页 while the total is unknown: the on-demand count lands first, then the
-    /// grid jumps to the last page it revealed.
+    /// Set by clicking 末页 on a key page while the total is unknown: the on-demand count lands
+    /// first, then the grid jumps to the last page it revealed.
     pending_jump_last: bool,
-    /// The last page index whose rows were installed. When a request past the end comes back
-    /// empty while the total is unknown, this tells a sequential Next from a page jump so the
-    /// grid can recover onto the last real page.
+    /// The last key-page index whose rows were installed. When a key-page request past the end
+    /// comes back empty while the total is unknown, this tells a sequential Next from a page jump
+    /// so the grid can recover onto the last real page.
     loaded_page: Option<u64>,
-    /// The table's first page cached from the last successful fetch, so returning to 首页 (or
-    /// session restore to page 1) reuses it without another query; dropped by refresh, writes,
-    /// structure changes and query-shape changes (see `grid::FirstPageCache`).
-    first_page_cache: Option<grid::FirstPageCache>,
-    /// Bumped for every table fetch; a page that lands after a newer fetch (page turn, filter,
-    /// refresh) is dropped instead of repainting stale rows.
+    /// Bumped for every table fetch; a segment that lands after a newer fetch (filter, refresh)
+    /// is dropped instead of repainting stale rows.
     load_epoch: u64,
+    /// Whether a next-segment / fetch-all request is in flight. Kept apart from `state.loading`
+    /// (a full reload) so loading more rows keeps the loaded grid interactive and never dims it.
+    loading_more: bool,
+    /// Whether a deferred auto-fetch check is already queued for the next frame.
+    auto_fetch_scheduled: bool,
 
     /// The top filter bar's SQL expression input (DBeaver's result filter expression) and the
     /// text mirrored from it for the clear button and disabled state.
     filter_expression_input: Entity<TextInput>,
     filter_expression_text: String,
 
-    /// The pager's fields: the model text each one commits on Enter, and the shared
-    /// [`TextInput`]s that own caret, selection, clipboard and IME.
-    page_input: String,
-    page_input_view: Entity<TextInput>,
-    page_size_menu_open: bool,
-    /// The pager's record-limit trigger position, anchoring its drop-up menu above the footer.
-    limit_menu_anchor: Rc<RefCell<Point<Pixels>>>,
+    /// DBeaver's result-set fetch-size box (`resultSetSize`: `RESULT_SET_MAX_ROWS`, default 200):
+    /// the text mirrored from it and the shared [`TextInput`] owning caret/selection/clipboard.
+    fetch_size_text: String,
+    fetch_size_view: Entity<TextInput>,
 
     /// Whether the 字段筛选 popup is open.
     field_filter_open: bool,
@@ -2910,7 +2916,6 @@ enum GridNav {
     Prev,
     Next,
     Last,
-    Page(u64),
     /// A header-column sort toggle: the full new rule set — an appended key, a flipped
     /// direction, or one rule fewer.
     HeaderSort(Vec<SortRule>),
@@ -2933,9 +2938,6 @@ enum GridNav {
     /// discarded.
     ClearFilters,
     Refresh,
-    /// The record limit to apply once the user confirms discarding pending edits (`None` =
-    /// unlimited).
-    PageSize(Option<u64>),
     /// The filter a reference-navigation target applies once pending edits are discarded.
     SetFilters(Vec<FilterNode>),
     /// Discard the pending edits themselves (the Discard button or Esc).
@@ -3008,15 +3010,12 @@ const MAX_COLUMN_WIDTH: f32 = 1200.0;
 const GRID_GUTTER_WIDTH: f32 = 16.0;
 /// Thickness of the app-drawn grid scrollbars (matches `ui::vscrollbar_track` / `hscrollbar_track`).
 const GRID_SCROLLBAR_THICKNESS: f32 = 14.0;
-/// Cap used when "Limit Records" is unchecked, standing in for an unlimited fetch.
-/// The page size used when "Limit Records" is off. A finite cap rather than a truly unbounded
-/// fetch, so a huge table cannot exhaust memory in one query; the status bar reports the loaded
-/// count so the user can tell when the cap is hit.
-const NO_LIMIT_PAGE_SIZE: u64 = 200_000;
-/// The page sizes the 限制记录 dropdown offers, and the one it falls back to when the grid's
-/// current size is not among them.
-const PAGE_SIZE_OPTIONS: [u64; 6] = [100, 500, 1_000, 2_000, 5_000, 10_000];
-const DEFAULT_PAGE_SIZE: u64 = 1_000;
+/// DBeaver's default result-set fetch size (`ModelPreferences.RESULT_SET_MAX_ROWS`, default 200
+/// rows per segment). The footer's 结果集提取大小 box edits it.
+const DEFAULT_FETCH_SIZE: u64 = 200;
+/// Finite cap on one 获取所有数据 request and on the fetch-size box, so a huge table cannot
+/// exhaust memory in one query; the grid keeps loading further segments on scroll.
+const MAX_FETCH_SIZE: u64 = 200_000;
 
 /// The Options window's left-nav pages.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3068,10 +3067,6 @@ const VALUE_FILTER_ROW_HEIGHT: f32 = 20.0;
 /// filter/field/value popups but above the grid body.
 const SQL_POPUP_BACKDROP_PRIORITY: usize = 90;
 const SQL_POPUP_PRIORITY: usize = 91;
-/// The deferred paint priority of the pager's record-limit drop-up menu and its click-away
-/// backdrop.
-const RECORD_LIMIT_BACKDROP_PRIORITY: usize = 92;
-const RECORD_LIMIT_POPUP_PRIORITY: usize = 93;
 /// The tallest the 值清单 popup's value list grows before it scrolls.
 const VALUE_FILTER_LIST_MAX_HEIGHT: f32 = 420.0;
 /// The popup's fixed chrome (header, search box, footer and the borders between them), reserved
@@ -3494,8 +3489,9 @@ pub struct AppView {
     rename_edit: Option<RenameEdit>,
     rename_blur: Option<Subscription>,
     rename_focus_pending: bool,
+    /// DBeaver's result-set fetch size (`RESULT_SET_MAX_ROWS`), shared as the default for newly
+    /// opened table tabs and updated by the footer's 结果集提取大小 box.
     page_size: u64,
-    limit_records: bool,
     /// Whether the grid header shows each column's comment under its name. Set from the 数据 page
     /// of the Options window; off by default.
     grid_show_comments: bool,
@@ -4081,6 +4077,7 @@ mod grid_complex;
 mod grid_document;
 mod grid_edit_ops;
 mod grid_expr;
+mod grid_fetch;
 mod grid_fields;
 mod grid_fill;
 mod grid_filter_completion;
@@ -4773,8 +4770,7 @@ impl AppView {
             rename_edit: None,
             rename_blur: None,
             rename_focus_pending: false,
-            page_size: DEFAULT_PAGE_SIZE,
-            limit_records: true,
+            page_size: DEFAULT_FETCH_SIZE,
             grid_show_comments: settings.grid_show_comments,
             grid_show_whitespace: settings.grid_show_whitespace,
             grid_mark_value_occurrences: settings.grid_mark_value_occurrences,

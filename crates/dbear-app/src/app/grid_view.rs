@@ -1,5 +1,6 @@
-use super::grid::{display_of_insert, identity_display_row, make_page_input};
+use super::grid::{display_of_insert, identity_display_row};
 use super::grid_complex::{ComplexPath, display_row_origin};
+use super::grid_fetch::make_fetch_size_input;
 use super::grid_fields::make_field_filter_search_input;
 use super::grid_toolbar::make_filter_expression_input;
 use super::grid_value_filter::make_value_filter_search_input;
@@ -265,14 +266,14 @@ impl GridView {
         clipboard: Rc<RefCell<GridClipboard>>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let page_input = (state.page_index + 1).to_string();
+        let fetch_size_text = state.page_size.max(1).to_string();
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
         let value_filter_search_input = make_value_filter_search_input(theme, weak.clone(), cx);
         let filter_expression_input = make_filter_expression_input(theme, weak.clone(), cx);
         let find_input = grid_find::make_find_input(theme, weak.clone(), cx);
         let find_replace_input = grid_find::make_find_replace_input(theme, weak.clone(), cx);
-        let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
+        let fetch_size_view = make_fetch_size_input(theme, fetch_size_text.clone(), weak, cx);
         Self {
             state,
             app,
@@ -357,14 +358,13 @@ impl GridView {
             count_loading: false,
             pending_jump_last: false,
             loaded_page: None,
-            first_page_cache: None,
             load_epoch: 0,
+            loading_more: false,
+            auto_fetch_scheduled: false,
             filter_expression_input,
             filter_expression_text: String::new(),
-            page_input,
-            page_input_view,
-            page_size_menu_open: false,
-            limit_menu_anchor: Rc::new(RefCell::new(Point::default())),
+            fetch_size_text,
+            fetch_size_view,
             field_filter_open: false,
             field_filter_focus_pending: false,
             field_filter_search: String::new(),
@@ -3123,11 +3123,6 @@ impl Render for GridView {
             root = root.child(self.render_show_sql_backdrop(cx));
             root = root.child(self.render_show_sql_popup(cx));
         }
-        // The pager's record-limit drop-up menu, opened above the footer.
-        if !key_page && self.state.show_toolbar && self.page_size_menu_open {
-            root = root.child(self.render_record_limit_backdrop(cx));
-            root = root.child(self.render_record_limit_popup(cx));
-        }
         // The pane's own window-space bounds, so the popup can be positioned inside it. The root's
         // children are the toolbar plus the body/controls, so the pane rectangle is their *union* —
         // the toolbar alone would report the pane's width but only its own 28px height, which used
@@ -3376,6 +3371,24 @@ impl Render for GridView {
                 .on_action(cx.listener(|this, _: &GridPrevCell, _window, cx| {
                     this.grid_jump(super::grid_input::GridJump::Prev, false, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridRowFirst, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::First, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GridRowPrevious, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::Previous, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GridRowNext, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::Next, cx)
+                }))
+                .on_action(cx.listener(|this, _: &GridRowLast, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::Last, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &GridFetchPage, _window, cx| this.fetch_next_page(cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &GridFetchAll, _window, cx| this.read_all_data(cx)),
+                )
                 .child(
                     div()
                         .flex()
@@ -3515,6 +3528,10 @@ impl Render for GridView {
         } else if self.state.show_footer {
             root = root.child(self.render_grid_controls(cx));
         }
+
+        // DBeaver's scroll-to-end next-segment read: queue one check after this frame's layout
+        // when the last loaded row is on screen (auto-fetch is on by default).
+        self.maybe_schedule_auto_fetch(cx);
 
         root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
             if event.pressed_button.is_none() {

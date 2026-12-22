@@ -489,7 +489,6 @@ impl GridView {
         self.state.filter_expression.clear();
         self.sync_filter_expression_input(cx);
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -547,7 +546,6 @@ impl GridView {
         self.sync_filter_expression_input(cx);
         self.state.sort_rules = rules;
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 }

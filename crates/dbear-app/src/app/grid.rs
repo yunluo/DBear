@@ -1,71 +1,5 @@
 use super::*;
 
-/// The table's first page as the driver returned it (before virtual-column sorting/filtering and
-/// the field layout are applied), kept in memory so returning to 首页 — the 首页 button, 上一页
-/// from page 2, the page box or session restore — reuses the fetched page instead of querying the
-/// server again. An explicit refresh, a post-write reload, a structure change, or a change of
-/// table/query shape (page size, sort, filter) drops the snapshot.
-pub(super) struct FirstPageCache {
-    database: String,
-    table: String,
-    page_size: u64,
-    order_by: Vec<dbear_core::SortColumn>,
-    filter: Vec<FilterNode>,
-    page: dbear_core::TablePage,
-}
-
-impl FirstPageCache {
-    fn matches(
-        &self,
-        database: &str,
-        table: &str,
-        page_size: u64,
-        order_by: &[dbear_core::SortColumn],
-        filter: &[FilterNode],
-    ) -> bool {
-        self.database == database
-            && self.table == table
-            && self.page_size == page_size
-            && self.order_by == order_by
-            && self.filter == filter
-    }
-}
-
-/// The pager's page box: a digits-only [`TextInput`], so caret, mouse selection, clipboard and
-/// IME all come from the shared field. Enter jumps to the typed page and Escape restores the
-/// current one; the text stays in [`GridView::page_input`], which the navigation buttons rewrite.
-pub(super) fn make_page_input(
-    theme: Theme,
-    text: String,
-    weak: WeakEntity<GridView>,
-    cx: &mut Context<'_, GridView>,
-) -> Entity<TextInput> {
-    let options = TextInputOptions {
-        accepts: Some(Rc::new(|character: char| character.is_ascii_digit())),
-        text_size: Some(12.0),
-        bare: true,
-        // DBeaver centers the page number in its box; the bare input otherwise hugs the left
-        // edge of the box (分页数字位置).
-        text_align: Some(gpui::TextAlign::Center),
-        ..Default::default()
-    };
-    let change = weak.clone();
-    let submit = weak.clone();
-    let cancel = weak;
-    cx.new(move |cx| {
-        TextInput::new(theme, text, options, cx)
-            .on_change(Rc::new(move |text, _window, cx| {
-                let _ = change.update(cx, |grid, _cx| grid.page_input = text.to_string());
-            }))
-            .on_submit(Rc::new(move |_window, cx| {
-                let _ = submit.update(cx, |grid, cx| grid.commit_page_input(cx));
-            }))
-            .on_cancel(Rc::new(move |_window, cx| {
-                let _ = cancel.update(cx, |grid, cx| grid.sync_page_input(cx));
-            }))
-    })
-}
-
 /// The filter node at `path`, where each element indexes into the previous group's children.
 impl AppView {
     pub(super) fn active_grid_id(&self, cx: &App) -> Option<u64> {
@@ -607,45 +541,46 @@ impl GridView {
         cx.notify();
     }
 
-    /// Load the current page, resetting the scroll position (page navigation, sort, filter).
+    /// Load the first segment(s), resetting the scroll position (opening a table, sort, filter).
     pub(super) fn load_page(&mut self, cx: &mut Context<'_, Self>) {
         // A write in flight owns the rows; its own reload replaces them when it lands.
         if self.busy.is_some() {
             return;
         }
-        // A page the user asked for is not the reload of a save: drop a new row that save was
+        // A fetch the user asked for is not the reload of a save: drop a new row that save was
         // going to open once it landed.
         self.open_row_after_save = None;
-        self.load_page_inner(true, true, cx);
+        self.load_page_inner(true, cx);
     }
 
-    /// Reload the current page without moving the view after a successful write, so the user
-    /// keeps their scroll position.
+    /// Reload the already loaded segments without moving the view after a successful write, so
+    /// the user keeps their scroll position.
     pub(super) fn reload_after_write(&mut self, cx: &mut Context<'_, Self>) {
-        // The write has landed, so its values are exactly what the page will hold. Fold them into
-        // the page *before* the reload drops the staged edits: clearing them up front painted
-        // every edited cell with its old value for the whole refetch, so a saved cell flashed
-        // back and then jumped to the new text.
+        // The write has landed, so its values are exactly what the grid will hold. Fold them into
+        // the loaded rows *before* the reload drops the staged edits: clearing them up front
+        // painted every edited cell with its old value for the whole refetch, so a saved cell
+        // flashed back and then jumped to the new text.
         let rows: &mut Vec<Vec<CellValue>> = Arc::make_mut(&mut self.state.rows);
         fold_written_edits(rows, &self.state.column_order, &self.state.edits);
         self.invalidate_row_count();
-        self.load_page_inner(false, false, cx);
+        self.load_page_inner(false, cx);
     }
 
     /// Forget the row total: a filter change, a refresh or a write means the count on screen may
-    /// no longer describe the rows the next page comes from.
+    /// no longer describe the rows the next segment comes from.
     fn invalidate_row_count(&mut self) {
         self.total_filter = None;
         self.count_epoch = self.count_epoch.wrapping_add(1);
         self.count_loading = false;
     }
 
-    fn load_page_inner(&mut self, reset_scroll: bool, use_cache: bool, cx: &mut Context<'_, Self>) {
+    fn load_page_inner(&mut self, reset_scroll: bool, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some() {
             self.reload_query(reset_scroll, cx);
             return;
         }
 
+        let key_page = self.state.key_status.is_some();
         self.state.loading = true;
         self.state.error = None;
         // A reload replaces every row, so the row form's whole-document view must refetch too.
@@ -670,34 +605,25 @@ impl GridView {
         let database = self.state.database.clone();
         let table = self.state.table.clone();
         let page_index = self.state.page_index;
-        let page_size = self.state.page_size;
+        let page_size = self.state.page_size.max(1);
         let order_by = self.state.sort_columns();
         let filter = self.state.filter_conditions();
-
-        // The first page keeps a snapshot of the driver response, so returning to 首页 (or the
-        // session restoring page 1) reuses it instead of running the page query again. A changed
-        // table/query shape or a forced fresh load (refresh, post-write reload) drops the snapshot.
-        let cache_matches = self
-            .first_page_cache
-            .as_ref()
-            .is_some_and(|cache| cache.matches(&database, &table, page_size, &order_by, &filter));
-        if !use_cache || !cache_matches {
-            self.first_page_cache = None;
-        }
-        let cached_page = if use_cache && page_index == 0 {
-            self.first_page_cache
-                .as_ref()
-                .map(|cache| cache.page.clone())
+        // SQL tables load cumulative segments from offset 0: the last loaded segment index tells
+        // how many segments to reload (DBeaver's refreshData extends the segment size to cover the
+        // current row), keeping a refresh or post-write reload on the same loaded rows. Key pages
+        // keep their single-page request at `page_index`.
+        let requested_rows = if key_page {
+            page_size
         } else {
-            None
+            page_size.saturating_mul(page_index.saturating_add(1))
         };
-        let from_cache = cached_page.is_some();
+        let request_page = if key_page { page_index } else { 0 };
 
         // `COUNT(*)` can take tens of seconds on a large table (especially with a filter that has
-        // no index), and DBeaver does not calculate the total automatically either. Every page is
-        // requested with `skip_total`, so a table's first page paints as soon as that one query
-        // returns; a short page (or an engine's inline count) still yields an exact total, and
-        // clicking the row-count label runs `COUNT(*)` on demand.
+        // no index), and DBeaver does not calculate the total automatically either. Every segment
+        // is requested with `skip_total`, so a table's first segment paints as soon as that one
+        // query returns; a short segment (or an engine's inline count) still yields an exact
+        // total, and clicking the row-count label runs `COUNT(*)` on demand.
         if self.total_filter.as_ref() != Some(&filter) {
             // The old total belongs to another filter; drop it rather than let the status line
             // claim a count that no longer describes these rows.
@@ -710,48 +636,45 @@ impl GridView {
 
         self.load_epoch = self.load_epoch.wrapping_add(1);
         let load_epoch = self.load_epoch;
+        // A full reload supersedes any in-flight next-segment read.
+        self.loading_more = false;
         self.selecting_cells = false;
         self.cell_editor = None;
         self.cell_editor_blur_subscription = None;
         self.date_picker = None;
         self.enum_menu = None;
         self.hover_cell = None;
-        // A page reload replaces every display row, so an open find session's selection and
+        // A reload replaces every display row, so an open find session's selection and
         // scope no longer describe the grid.
         self.reset_find_state();
         cx.notify();
 
         let runtime = self.runtime.clone();
         let fetch_filter = filter.clone();
-        let cache_order = order_by.clone();
         let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
-            let result = if let Some(page) = cached_page {
-                Ok(page)
-            } else {
-                match runtime
-                    .spawn(async move {
-                        connection
-                            .fetch_page(
-                                &database,
-                                &table,
-                                PageRequest::new(page_index, page_size)
-                                    .with_order_by(order_by)
-                                    .with_filter(fetch_filter)
-                                    .with_skip_total(true),
-                            )
-                            .await
-                    })
-                    .await
-                {
-                    Ok(inner) => inner,
-                    Err(error) => Err(Error::other(error)),
-                }
+            let result = match runtime
+                .spawn(async move {
+                    connection
+                        .fetch_page(
+                            &database,
+                            &table,
+                            PageRequest::new(request_page, requested_rows)
+                                .with_order_by(order_by)
+                                .with_filter(fetch_filter)
+                                .with_skip_total(true),
+                        )
+                        .await
+                })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
             };
             let elapsed = started.elapsed();
 
             let _ = this.update(cx, |grid, cx| {
-                // A newer fetch (page turn, filter, refresh) owns the rows and the spinner now.
+                // A newer fetch (filter, sort, refresh) owns the rows and the spinner now.
                 if grid.load_epoch != load_epoch {
                     return;
                 }
@@ -764,22 +687,14 @@ impl GridView {
                     Ok(mut page) => {
                         let row_count = page.rows.len();
                         let inline_total = page.total_rows;
-                        if page_index == 0 && !from_cache {
-                            grid.first_page_cache = Some(FirstPageCache {
-                                database: grid.state.database.clone(),
-                                table: grid.state.table.clone(),
-                                page_size,
-                                order_by: cache_order,
-                                filter: filter.clone(),
-                                page: page.clone(),
-                            });
-                        }
-                        // An empty page past the first means the requested offset is at or beyond
-                        // the end. With no automatic total to clamp against, step back to the
-                        // last real page instead of painting an empty grid: a sequential Next
-                        // from the previous full page proves that page is the last one, and its
-                        // offset is the exact total.
-                        if row_count == 0 && page_index > 0 && grid.state.total_rows.is_none() {
+                        // A key page's empty answer past the first page means the requested offset
+                        // is at or beyond the end; step back to the last real page (key pages do
+                        // not keep has-more state for segment loading).
+                        if key_page
+                            && row_count == 0
+                            && page_index > 0
+                            && grid.state.total_rows.is_none()
+                        {
                             let (target, total) =
                                 recover_past_end_page(page_index, grid.loaded_page, page_size);
                             grid.state.page_index = target;
@@ -787,21 +702,20 @@ impl GridView {
                                 grid.state.total_rows = Some(total);
                                 grid.total_filter = Some(filter.clone());
                             }
-                            grid.sync_page_input(cx);
                             grid.load_page(cx);
                             cx.notify();
                             return;
                         }
                         // DBeaver's client-side ordering for virtual (custom) attributes: sort the
-                        // fetched page in memory before installing it, once the server ordering
-                        // (if any) has produced the page.
+                        // fetched rows in memory before installing them, once the server ordering
+                        // (if any) has produced the segment.
                         grid.sort_page_by_virtual_columns(
                             &mut page.rows,
                             &mut page.row_keys,
                             &page.columns,
                         );
                         // The widths carry over by column name when the user has dragged column
-                        // edges, so paging/sorting does not snap them back.
+                        // edges, so refreshing/sorting does not snap them back.
                         let previous_columns = grid.state.columns.clone();
                         let previous_widths = grid.state.column_widths.clone();
                         let manual = grid.state.manual_column_widths;
@@ -815,8 +729,8 @@ impl GridView {
                         );
                         grid.state
                             .install_page(page.columns, page.rows, widths, page.row_keys);
-                        // The virtual-column value filter is client-side over the loaded page, so
-                        // a new page recomputes which rows it keeps.
+                        // The virtual-column value filter is client-side over the loaded rows, so
+                        // a reload recomputes which rows it keeps.
                         grid.refresh_filtered_data_rows();
                         grid.open_requested_new_row(cx);
                         let grouping_rebuilt = grid.sync_grouping_with_base(cx);
@@ -832,31 +746,58 @@ impl GridView {
                         if row_count > 0 {
                             grid.loaded_page = Some(page_index);
                         }
-                        // The page is fetched with `skip_total`; a short page still reveals the
-                        // exact total without an extra scan (the common shape of a narrow filter),
-                        // and an engine that counts inline wins too.
-                        let total = inline_total.or_else(|| {
-                            (row_count > 0 || page_index == 0)
-                                .then(|| known_total_from_page(page_index, page_size, row_count))
-                                .flatten()
-                        });
-                        if let Some(total) = total {
-                            grid.state.total_rows = Some(total);
-                            grid.total_filter = Some(filter.clone());
-                            if grid.count_loading {
-                                // A short page answered the total; drop the pending count.
-                                grid.count_epoch = grid.count_epoch.wrapping_add(1);
-                                grid.count_loading = false;
+                        if key_page {
+                            // Key pages still page one window at a time; keep the old short-page
+                            // total rule so their compact pager knows the last page.
+                            let total = inline_total.or_else(|| {
+                                (row_count > 0 || page_index == 0)
+                                    .then(|| {
+                                        known_total_from_page(page_index, page_size, row_count)
+                                    })
+                                    .flatten()
+                            });
+                            if let Some(total) = total {
+                                grid.state.total_rows = Some(total);
+                                grid.total_filter = Some(filter.clone());
+                                if grid.count_loading {
+                                    grid.count_epoch = grid.count_epoch.wrapping_add(1);
+                                    grid.count_loading = false;
+                                }
                             }
+                        } else {
+                            // SQL tables accumulate segments: one full requested batch leaves
+                            // more rows behind (`rowCount +`), a short one proves the exact total.
+                            let (total, has_more) = super::grid_fetch::segment_outcome(
+                                0,
+                                row_count as u64,
+                                requested_rows,
+                                inline_total,
+                                grid.state.total_rows,
+                            );
+                            grid.state.total_rows = total;
+                            grid.state.has_more = has_more;
+                            if total.is_some() {
+                                grid.total_filter = Some(filter.clone());
+                                if grid.count_loading {
+                                    grid.count_epoch = grid.count_epoch.wrapping_add(1);
+                                    grid.count_loading = false;
+                                }
+                            }
+                            let loaded = row_count as u64;
+                            grid.state.page_index = if loaded == 0 {
+                                0
+                            } else {
+                                (loaded - 1) / page_size
+                            };
                         }
-                        // Drop a kept selection that no longer fits the reloaded page.
+                        // Drop a kept selection that no longer fits the reloaded rows.
                         let (rows, cols) = (grid.display_row_count(), grid.display_column_count());
                         if grid.state.selection.as_ref().is_some_and(|selection| {
                             selection.rows().1 >= rows || selection.cols().1 >= cols
                         }) {
                             grid.state.selection = None;
                         }
-                        // A freshly loaded page opens with its first record selected, so the
+                        // A freshly loaded grid opens with its first record selected, so the
                         // status bar and keyboard navigation start on real data instead of an
                         // empty grid. A kept selection (refresh / reload after a write) wins.
                         if grid.state.selection.is_none()
@@ -873,7 +814,7 @@ impl GridView {
                                 .resolved_order(&grid.state.all_columns);
                         }
                         grid.state.error = None;
-                        // An empty page keeps the kit's empty state rather than opening with a
+                        // An empty result keeps the kit's empty state rather than opening with a
                         // blank insert row: the grid has nothing to paint until the user asks for
                         // a record (Insert / "+").
                         if reset_scroll {
@@ -891,7 +832,6 @@ impl GridView {
                         grid.state.error = Some(error.to_string());
                     }
                 }
-                grid.sync_page_input(cx);
                 cx.notify();
                 // The scroll extents are only known after this frame's paint, so schedule one
                 // more frame to reveal the scrollbars without waiting for a hover/resize.
@@ -949,6 +889,10 @@ impl GridView {
                     Ok(Some(total)) => {
                         grid.state.total_rows = Some(total);
                         grid.total_filter = Some(counted_filter);
+                        // An exact count also tells the segment reader whether rows remain.
+                        if grid.is_table_segment_grid() {
+                            grid.state.has_more = total > grid.state.rows.len() as u64;
+                        }
                         // 末页 clicked while the total was unknown: jump to the page the count
                         // just revealed.
                         if grid.pending_jump_last {
@@ -1105,7 +1049,7 @@ impl GridView {
                         }
                         grid.state.total_rows = Some(total);
                         grid.state.page_index = 0;
-                        grid.state.page_size = total.max(1);
+                        grid.state.has_more = false;
                         grid.state.error = None;
                         if reset_scroll {
                             grid.reset_scroll();
@@ -1120,7 +1064,6 @@ impl GridView {
                     }
                     Err(error) => grid.state.error = Some(error.to_string()),
                 }
-                grid.sync_page_input(cx);
                 cx.notify();
                 // Same as `load_page`: measure the scroll extents on a follow-up frame so the
                 // scrollbars show up as soon as the results paint.
@@ -1147,7 +1090,6 @@ impl GridView {
         if self.state.has_next() {
             self.state.page_index += 1;
         }
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1160,7 +1102,6 @@ impl GridView {
 
     pub(super) fn prev_page_now(&mut self, cx: &mut Context<'_, Self>) {
         self.state.page_index = self.state.page_index.saturating_sub(1);
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1173,7 +1114,6 @@ impl GridView {
 
     pub(super) fn first_page_now(&mut self, cx: &mut Context<'_, Self>) {
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1204,39 +1144,6 @@ impl GridView {
             return;
         };
         self.state.page_index = last;
-        self.sync_page_input(cx);
-        self.load_page(cx);
-    }
-
-    pub(super) fn sync_page_input(&mut self, cx: &mut Context<'_, Self>) {
-        self.page_input = (self.state.page_index + 1).to_string();
-        let text = self.page_input.clone();
-        self.page_input_view
-            .update(cx, |input, cx| input.set_text(text, cx));
-    }
-
-    /// The text the page box holds right now, including a keystroke the shared field has not
-    /// flushed back to [`Self::page_input`] yet (Enter can arrive before the next render).
-    fn page_text_now(&self, cx: &App) -> String {
-        self.page_input_view
-            .read(cx)
-            .current_text(cx)
-            .unwrap_or_else(|| self.page_input.clone())
-    }
-
-    pub(super) fn commit_page_input(&mut self, cx: &mut Context<'_, Self>) {
-        self.page_input = self.page_text_now(cx);
-        let requested = self.page_input.trim().parse::<u64>().unwrap_or(1).max(1);
-        let target = match self.state.last_page() {
-            Some(last) => (requested - 1).min(last),
-            None => requested - 1,
-        };
-        if self.guard_pending(GridNav::Page(target), cx) {
-            self.sync_page_input(cx);
-            return;
-        }
-        self.state.page_index = target;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1256,13 +1163,7 @@ impl GridView {
         self.invalidate_row_count();
         // A plain refresh discards staged edits instead of assuming they were written, so it goes
         // through the load path directly rather than the post-write reload that folds them in.
-        self.load_page_inner(false, false, cx);
-    }
-
-    /// Drop the cached first page. Called when the table's structure or name changed elsewhere
-    /// (designer/property saves, rename, truncate/empty) so the next page load reads it fresh.
-    pub(super) fn invalidate_page_cache(&mut self) {
-        self.first_page_cache = None;
+        self.load_page_inner(false, cx);
     }
 
     /// Track which header cell the pointer is over so only that column reveals its sort badge.
@@ -1343,7 +1244,6 @@ impl GridView {
     ) {
         self.state.sort_rules = rules;
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1374,7 +1274,6 @@ impl GridView {
         self.state.filter_expression.clear();
         self.sync_filter_expression_input(cx);
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1422,7 +1321,6 @@ impl GridView {
         self.state.filters.clear();
         self.sync_filter_expression_input(cx);
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1434,70 +1332,6 @@ impl GridView {
         self.filter_expression_text = text.clone();
         self.filter_expression_input
             .update(cx, |input, cx| input.set_text(text, cx));
-    }
-
-    pub(super) fn toggle_page_size_menu(&mut self, cx: &mut Context<'_, Self>) {
-        if self.page_size_menu_open {
-            self.page_size_menu_open = false;
-            cx.notify();
-            return;
-        }
-        if self.state.sql.is_some() {
-            return;
-        }
-        self.page_size_menu_open = true;
-        cx.notify();
-    }
-
-    pub(super) fn close_page_size_menu(&mut self, cx: &mut Context<'_, Self>) {
-        if self.page_size_menu_open {
-            self.page_size_menu_open = false;
-            cx.notify();
-        }
-    }
-
-    /// Pick a record limit from the pager's drop-up menu: `Some(size)` limits each page to that
-    /// many records, `None` removes the limit. Applying refetches the first page, so pending edits
-    /// go through the usual confirmation first.
-    pub(super) fn choose_record_limit(&mut self, limit: Option<u64>, cx: &mut Context<'_, Self>) {
-        if self.state.sql.is_some() {
-            self.close_page_size_menu(cx);
-            return;
-        }
-        let limit = limit.map(|size| size.clamp(1, NO_LIMIT_PAGE_SIZE));
-        let same = match limit {
-            Some(size) => self.limit_records(cx) && self.state.page_size == size,
-            None => !self.limit_records(cx),
-        };
-        if same {
-            self.close_page_size_menu(cx);
-            return;
-        }
-        if self.guard_pending(GridNav::PageSize(limit), cx) {
-            self.close_page_size_menu(cx);
-            return;
-        }
-        self.apply_record_limit_now(limit, cx);
-    }
-
-    pub(super) fn apply_record_limit_now(
-        &mut self,
-        limit: Option<u64>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let size = limit.unwrap_or(NO_LIMIT_PAGE_SIZE);
-        self.state.page_size = size;
-        self.state.page_index = 0;
-        if let Some(app) = self.app.upgrade() {
-            app.update(cx, |app, cx| {
-                app.limit_records = limit.is_some();
-                app.page_size = size;
-                cx.notify();
-            });
-        }
-        self.page_size_menu_open = false;
-        self.sync_page_input(cx);
-        self.load_page(cx);
     }
 
     /// Whether the grid holds edits, inserts or staged deletes that have not been written yet.
@@ -1727,7 +1561,6 @@ impl GridView {
         self.state.filter_expression.clear();
         self.sync_filter_expression_input(cx);
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -1739,11 +1572,6 @@ impl GridView {
             GridNav::Prev => self.prev_page_now(cx),
             GridNav::Next => self.next_page_now(cx),
             GridNav::Last => self.last_page_now(cx),
-            GridNav::Page(target) => {
-                self.state.page_index = target;
-                self.sync_page_input(cx);
-                self.load_page(cx);
-            }
             GridNav::HeaderSort(rules) => self.apply_sort_rules_now(rules, cx),
             GridNav::VirtualSort(rules) => self.apply_virtual_sort_rules_now(rules, cx),
             GridNav::ValueFilter(nodes) => self.apply_filter_nodes_now(nodes, cx),
@@ -1756,7 +1584,6 @@ impl GridView {
             }
             GridNav::ClearFilters => self.clear_all_filters_and_sorts_now(cx),
             GridNav::Refresh => self.refresh_now(cx),
-            GridNav::PageSize(limit) => self.apply_record_limit_now(limit, cx),
         }
     }
 }
@@ -2087,43 +1914,6 @@ mod tests {
             default: default.to_string(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn the_first_page_cache_only_matches_its_own_table_and_query() {
-        let cache = FirstPageCache {
-            database: "db".to_string(),
-            table: "users".to_string(),
-            page_size: 200,
-            order_by: vec![dbear_core::SortColumn {
-                column: "id".to_string(),
-                descending: false,
-            }],
-            filter: vec![FilterNode::Expression(dbear_core::FilterExpression::new(
-                "id > 1",
-            ))],
-            page: dbear_core::TablePage {
-                columns: Vec::new(),
-                rows: Vec::new(),
-                page: 0,
-                page_size: 200,
-                total_rows: None,
-                row_keys: Vec::new(),
-            },
-        };
-        let order = [dbear_core::SortColumn {
-            column: "id".to_string(),
-            descending: false,
-        }];
-        let filter = [FilterNode::Expression(dbear_core::FilterExpression::new(
-            "id > 1",
-        ))];
-        assert!(cache.matches("db", "users", 200, &order, &filter));
-        assert!(!cache.matches("other", "users", 200, &order, &filter));
-        assert!(!cache.matches("db", "orders", 200, &order, &filter));
-        assert!(!cache.matches("db", "users", 500, &order, &filter));
-        assert!(!cache.matches("db", "users", 200, &[], &filter));
-        assert!(!cache.matches("db", "users", 200, &order, &[]));
     }
 
     #[test]

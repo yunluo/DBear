@@ -1631,6 +1631,11 @@ impl AppView {
                         can_next,
                         can_last,
                         can_count,
+                        row_first,
+                        row_prev,
+                        row_next,
+                        row_last,
+                        can_fetch,
                     ) = {
                         let g = grid.read(cx);
                         let referenceable = !g.state.table.is_empty()
@@ -1697,6 +1702,11 @@ impl AppView {
                                 && g.state.total_rows.is_none()
                                 && !g.state.rows.is_empty()
                                 && !g.state.loading,
+                            !busy && g.row_nav_enabled(super::grid_fetch::RowNav::First),
+                            !busy && g.row_nav_enabled(super::grid_fetch::RowNav::Previous),
+                            !busy && g.row_nav_enabled(super::grid_fetch::RowNav::Next),
+                            !busy && g.row_nav_enabled(super::grid_fetch::RowNav::Last),
+                            g.can_fetch_more(),
                         )
                     };
                     let delete_label = if key_value {
@@ -1863,7 +1873,7 @@ impl AppView {
                         ));
                         has_navigate = true;
                     }
-                    if paged {
+                    if key_value {
                         if has_navigate {
                             navigate = navigate.child(PopupMenuItem::separator());
                         }
@@ -1920,6 +1930,94 @@ impl AppView {
                                 "last",
                             ))
                             .child(page_item(
+                                "grid-ctx-count-rows",
+                                t!("grid.context.count_rows").to_string(),
+                                can_count,
+                                "count",
+                            ));
+                    } else {
+                        if has_navigate {
+                            navigate = navigate.child(PopupMenuItem::separator());
+                        }
+                        has_navigate = true;
+                        let nav_item =
+                            |id: &'static str,
+                             label: String,
+                             enabled: bool,
+                             action: &'static str| {
+                                let grid = grid.clone();
+                                if enabled {
+                                    self.context_item(
+                                        id,
+                                        label,
+                                        Self::grid_menu_action(
+                                            &grid,
+                                            move |grid, cx| match action {
+                                                "row_first" => grid.grid_row_nav(
+                                                    super::grid_fetch::RowNav::First,
+                                                    cx,
+                                                ),
+                                                "row_prev" => grid.grid_row_nav(
+                                                    super::grid_fetch::RowNav::Previous,
+                                                    cx,
+                                                ),
+                                                "row_next" => grid.grid_row_nav(
+                                                    super::grid_fetch::RowNav::Next,
+                                                    cx,
+                                                ),
+                                                "row_last" => grid.grid_row_nav(
+                                                    super::grid_fetch::RowNav::Last,
+                                                    cx,
+                                                ),
+                                                "fetch_page" => grid.fetch_next_page(cx),
+                                                "fetch_all" => grid.read_all_data(cx),
+                                                _ => grid.calculate_row_count(cx),
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    self.context_item_disabled(id, label)
+                                }
+                            };
+                        navigate = navigate
+                            .child(nav_item(
+                                "grid-ctx-row-first",
+                                t!("grid.row_first").to_string(),
+                                row_first,
+                                "row_first",
+                            ))
+                            .child(nav_item(
+                                "grid-ctx-row-prev",
+                                t!("grid.row_previous").to_string(),
+                                row_prev,
+                                "row_prev",
+                            ))
+                            .child(nav_item(
+                                "grid-ctx-row-next",
+                                t!("grid.row_next").to_string(),
+                                row_next,
+                                "row_next",
+                            ))
+                            .child(nav_item(
+                                "grid-ctx-row-last",
+                                t!("grid.row_last").to_string(),
+                                row_last,
+                                "row_last",
+                            ))
+                            .child(PopupMenuItem::separator())
+                            .child(nav_item(
+                                "grid-ctx-fetch-page",
+                                t!("menu.navigate.next_page").to_string(),
+                                can_fetch && paged,
+                                "fetch_page",
+                            ))
+                            .child(nav_item(
+                                "grid-ctx-fetch-all",
+                                t!("grid.fetch_all").to_string(),
+                                can_fetch,
+                                "fetch_all",
+                            ))
+                            .child(nav_item(
                                 "grid-ctx-count-rows",
                                 t!("grid.context.count_rows").to_string(),
                                 can_count,

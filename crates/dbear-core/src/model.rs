@@ -755,6 +755,10 @@ impl FilterGroup {
 pub struct PageRequest {
     pub page: u64,
     pub page_size: u64,
+    /// Explicit zero-based row offset overriding `page * page_size`. Segment continuation
+    /// (DBeaver's next-segment read) fetches from the current loaded count even when the fetch
+    /// size changed between segments, so the driver takes this offset when present.
+    pub row_offset: Option<u64>,
     /// Applied `ORDER BY`, in priority order. Empty means the engine's natural order.
     pub order_by: Vec<SortColumn>,
     /// Applied `WHERE`, as a tree of conditions and groups. Empty means no filtering.
@@ -769,6 +773,7 @@ impl PageRequest {
         Self {
             page,
             page_size: page_size.max(1),
+            row_offset: None,
             order_by: Vec::new(),
             filter: Vec::new(),
             skip_total: false,
@@ -791,8 +796,16 @@ impl PageRequest {
         self
     }
 
+    /// Fetch from an explicit row offset instead of `page * page_size` (used by the grid's
+    /// next-segment reads when the fetch size changes mid-scroll).
+    pub fn with_offset(mut self, offset: u64) -> Self {
+        self.row_offset = Some(offset);
+        self
+    }
+
     pub fn offset(&self) -> u64 {
-        self.page.saturating_mul(self.page_size)
+        self.row_offset
+            .unwrap_or_else(|| self.page.saturating_mul(self.page_size))
     }
 }
 
@@ -1690,5 +1703,12 @@ mod secret_field_tests {
         );
         assert_eq!(strip_odbc_password("password=x;DSN=erp"), "DSN=erp");
         assert_eq!(strip_odbc_password("DSN=erp"), "DSN=erp");
+    }
+
+    #[test]
+    fn an_explicit_row_offset_overrides_the_page_product() {
+        assert_eq!(PageRequest::new(2, 100).offset(), 200);
+        assert_eq!(PageRequest::new(2, 100).with_offset(450).offset(), 450);
+        assert_eq!(PageRequest::new(0, 0).page_size, 1);
     }
 }

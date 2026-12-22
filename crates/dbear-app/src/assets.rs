@@ -385,6 +385,30 @@ impl AssetSource for Assets {
             "icons/prev.svg" => Some(include_bytes!("../assets/icons/prev.svg")),
             "icons/next.svg" => Some(include_bytes!("../assets/icons/next.svg")),
             "icons/last.svg" => Some(include_bytes!("../assets/icons/last.svg")),
+            "icons/resultset_first.svg" => {
+                Some(include_bytes!("../assets/icons/resultset_first.svg"))
+            }
+            "icons/resultset_previous.svg" => {
+                Some(include_bytes!("../assets/icons/resultset_previous.svg"))
+            }
+            "icons/resultset_next.svg" => {
+                Some(include_bytes!("../assets/icons/resultset_next.svg"))
+            }
+            "icons/resultset_last.svg" => {
+                Some(include_bytes!("../assets/icons/resultset_last.svg"))
+            }
+            "icons/resultset_fetch_page.svg" => {
+                Some(include_bytes!("../assets/icons/resultset_fetch_page.svg"))
+            }
+            "icons/resultset_fetch_all.svg" => {
+                Some(include_bytes!("../assets/icons/resultset_fetch_all.svg"))
+            }
+            "icons/row_add.svg" => Some(include_bytes!("../assets/icons/row_add.svg")),
+            "icons/row_copy.svg" => Some(include_bytes!("../assets/icons/row_copy.svg")),
+            "icons/row_delete.svg" => Some(include_bytes!("../assets/icons/row_delete.svg")),
+            "icons/row_edit.svg" => Some(include_bytes!("../assets/icons/row_edit.svg")),
+            "icons/configuration.svg" => Some(include_bytes!("../assets/icons/configuration.svg")),
+            "icons/compile.svg" => Some(include_bytes!("../assets/icons/compile.svg")),
             "icons/gear.svg" => Some(include_bytes!("../assets/icons/gear.svg")),
             "icons/settings.svg" => Some(include_bytes!("../assets/icons/settings.svg")),
             "icons/code.svg" => Some(include_bytes!("../assets/icons/code.svg")),

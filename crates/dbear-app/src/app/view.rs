@@ -473,6 +473,7 @@ impl AppView {
                 document_edits: BTreeMap::new(),
                 page_index: 0,
                 page_size: total.max(1),
+                has_more: false,
                 loading: false,
                 error: None,
                 columns: columns.clone(),

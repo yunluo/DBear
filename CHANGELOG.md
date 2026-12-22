@@ -10,6 +10,13 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [Unreleased]
+
+### Changed
+
+- Data grid bottom bar aligned with DBeaver 26.0.2 (`ResultSetViewer.createStatusBar0` / `resultsetViewer.bottom`): refresh → 保存/取消 → row edit (编辑单元格), add/copy/delete → row navigation (首行/上一行/下一行/末行) and 获取所有数据 → Calc/record view/grouping/row form/export/Show SQL → 配置 gear (opens Options → 表格) → 结果集提取大小 fetch-size box (default 200, DBeaver `RESULT_SET_MAX_ROWS`) → row count (with the compile icon) → selection stats → fetch status. The page-number pager (首页/上一页/页码/下一页/末页 + `/ N`) and the record-limit drop-up menu are removed.
+- Table grids now load cumulative segments like DBeaver's `readNextSegment` / `SpreadsheetPresentation.validateDataPresence`: scrolling to the last loaded row automatically appends the next segment (fetch size editable in the footer, default 200 rows); all loaded rows stay in memory, so scrolling back up is instant and no first-page query is repeated. 获取所有数据 appends the remaining rows in one request (up to 200,000 rows; the command can be repeated). Staged edits, deletes, inserts, selection and undo history survive segment loads; virtual-column sorting re-sorts the combined loaded rows; session restore and refresh/post-write reload reload the accumulated segments. DBeaver shortcuts: row first/previous/next/last `Ctrl+Alt+Shift+←` / `Ctrl+Alt+←` / `Ctrl+Alt+→` / `Ctrl+Alt+Shift+→`, Fetch Next Page `Ctrl+Alt+N`, Fetch All Data `Ctrl+Shift+=`; Fetch Next Page also stays in Navigate ▸ 数据 and the grid context menu. Redis key pages keep their compact pager.
+
 ## [0.1.29] - 2026-12-22
 
 ### Added

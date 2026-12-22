@@ -1234,8 +1234,14 @@ pub struct GridState {
     /// Unsaved JSON edits per page row (document stores). Like `edits`, they stay staged while the
     /// user moves around the page and are dropped by a reload.
     pub document_edits: BTreeMap<usize, String>,
+    /// The last loaded segment index (0 for the first segment) and the segment fetch size
+    /// (DBeaver's result-set fetch size / `RESULT_SET_MAX_ROWS`; the footer's 结果集提取大小 input).
+    /// SQL tables load cumulative segments; key pages still page with `page_index`.
     pub page_index: u64,
     pub page_size: u64,
+    /// Whether another segment may follow the loaded rows (DBeaver `dataReceiver.hasMoreData`).
+    /// The grid auto-fetches it when scrolled to the last row, and 获取所有数据 drains it.
+    pub has_more: bool,
     pub loading: bool,
     pub error: Option<String>,
     /// The displayed columns: the table's columns re-ordered by [`Self::field_layout`], with the
@@ -2066,6 +2072,31 @@ impl GridState {
         self.rows = Arc::new(rows);
         self.row_keys = row_keys;
         self.reproject_fields();
+    }
+
+    /// Append a fetched segment's rows (DBeaver's `appendData` / next-segment read) without
+    /// disturbing the already loaded rows, their staged edits or the field layout. `row_keys` stay
+    /// parallel only when both sides are aligned; a provider that stopped returning identities
+    /// drops them rather than leaving them pointing at the wrong rows.
+    pub fn append_rows(
+        &mut self,
+        rows: Vec<Vec<CellValue>>,
+        row_keys: Vec<Vec<(String, Option<String>)>>,
+    ) {
+        let old_len = self.rows.len();
+        let new_len = rows.len();
+        let keys_aligned = !self.row_keys.is_empty()
+            && self.row_keys.len() == old_len
+            && row_keys.len() == new_len;
+        let have_keys = !self.row_keys.is_empty() || !row_keys.is_empty();
+        Arc::make_mut(&mut self.rows).extend(rows);
+        if have_keys {
+            if keys_aligned {
+                self.row_keys.extend(row_keys);
+            } else {
+                self.row_keys.clear();
+            }
+        }
     }
 
     /// Re-order `columns`/`column_widths` into the field layout's display order (visible fields

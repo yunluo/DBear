@@ -2751,6 +2751,7 @@ impl AppView {
             document_edits: BTreeMap::new(),
             page_index: 0,
             page_size: self.page_size,
+            has_more: false,
             loading: false,
             error: None,
             columns: Vec::new(),

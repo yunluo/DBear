@@ -890,48 +890,56 @@ impl AppView {
             data.push(self.grid_item(
                 &grid,
                 t!("menu.navigate.first_row").to_string(),
-                Some("icons/first.svg"),
-                None,
+                Some("icons/resultset_first.svg"),
+                self.command_shortcut_label("grid.row_first", os),
                 true,
-                |grid, cx| grid.grid_jump(grid_input::GridJump::First, false, cx),
+                |grid, cx| grid.grid_row_nav(grid_fetch::RowNav::First, cx),
             ));
             data.push(self.grid_item(
                 &grid,
                 t!("menu.navigate.prev_row").to_string(),
-                Some("icons/prev.svg"),
-                None,
+                Some("icons/resultset_previous.svg"),
+                self.command_shortcut_label("grid.row_previous", os),
                 true,
-                |grid, cx| grid.grid_jump(grid_input::GridJump::Prev, false, cx),
+                |grid, cx| grid.grid_row_nav(grid_fetch::RowNav::Previous, cx),
             ));
             data.push(self.grid_item(
                 &grid,
                 t!("menu.navigate.next_row").to_string(),
-                Some("icons/next.svg"),
-                None,
+                Some("icons/resultset_next.svg"),
+                self.command_shortcut_label("grid.row_next", os),
                 true,
-                |grid, cx| grid.grid_jump(grid_input::GridJump::Next, false, cx),
+                |grid, cx| grid.grid_row_nav(grid_fetch::RowNav::Next, cx),
             ));
             data.push(self.grid_item(
                 &grid,
                 t!("menu.navigate.last_row").to_string(),
-                Some("icons/last.svg"),
-                None,
+                Some("icons/resultset_last.svg"),
+                self.command_shortcut_label("grid.row_last", os),
                 true,
-                |grid, cx| grid.grid_jump(grid_input::GridJump::Last, false, cx),
+                |grid, cx| grid.grid_row_nav(grid_fetch::RowNav::Last, cx),
             ));
             data.push(Self::app_separator());
             data.push(self.grid_item(
                 &grid,
                 t!("menu.navigate.next_page").to_string(),
-                None,
-                None,
+                Some("icons/resultset_fetch_page.svg"),
+                self.command_shortcut_label("grid.fetch_page", os),
                 true,
-                |grid, cx| grid.next_page(cx),
+                |grid, cx| grid.fetch_next_page(cx),
+            ));
+            data.push(self.grid_item(
+                &grid,
+                t!("menu.navigate.fetch_all").to_string(),
+                Some("icons/resultset_fetch_all.svg"),
+                self.command_shortcut_label("grid.fetch_all", os),
+                true,
+                |grid, cx| grid.read_all_data(cx),
             ));
             data.push(self.grid_item(
                 &grid,
                 t!("menu.navigate.row_count").to_string(),
-                None,
+                Some("icons/compile.svg"),
                 None,
                 true,
                 |grid, cx| grid.calculate_row_count(cx),

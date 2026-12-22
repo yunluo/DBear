@@ -24,21 +24,22 @@ use super::{
     DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines, ExplainQuery, GRID_CONTEXT,
     GridCalcPanel, GridColumnMenu, GridCopyFromAbove, GridCopyFromBelow, GridCopySpecial,
     GridCopySpecialLast, GridCut, GridDeleteRow, GridDuplicateRow, GridDuplicateRowBefore,
-    GridEditValue, GridFilterByValue, GridFind, GridFirstCell, GridGroupingPanel, GridInsertRow,
-    GridInsertRowBefore, GridLastCell, GridNavigateLink, GridNextCell, GridPageDown, GridPageUp,
-    GridPasteSpecial, GridPrevCell, GridRecordView, GridRefresh, GridRejectChanges, GridRowEnd,
-    GridRowStart, GridSelectPageDown, GridSelectPageUp, GridSetDefault, MoveLinesDown, MoveLinesUp,
-    NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch,
-    ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight,
-    ObjectSelectAll, ObjectUp, OpenDatabaseMenu, OpenEditMenu, OpenFileMenu, OpenHelpMenu,
-    OpenMetadataSearch, OpenNavigateMenu, OpenSearchMenu, OpenSqlEditorMenu, OpenWindowMenu,
-    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
-    QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
-    RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign, SaveProps, SaveQuery,
-    SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SwapLineUp,
-    TREE_CONTEXT, ToggleComment, TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch,
-    TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename, TreeSelectAll, TreeUp,
-    USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
+    GridEditValue, GridFetchAll, GridFetchPage, GridFilterByValue, GridFind, GridFirstCell,
+    GridGroupingPanel, GridInsertRow, GridInsertRowBefore, GridLastCell, GridNavigateLink,
+    GridNextCell, GridPageDown, GridPageUp, GridPasteSpecial, GridPrevCell, GridRecordView,
+    GridRefresh, GridRejectChanges, GridRowEnd, GridRowFirst, GridRowLast, GridRowNext,
+    GridRowPrevious, GridRowStart, GridSelectPageDown, GridSelectPageUp, GridSetDefault,
+    MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd,
+    ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp,
+    ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenDatabaseMenu, OpenEditMenu,
+    OpenFileMenu, OpenHelpMenu, OpenMetadataSearch, OpenNavigateMenu, OpenSearchMenu,
+    OpenSqlEditorMenu, OpenWindowMenu, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
+    QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT, RefreshPage,
+    RenameBackupFile, RenameQueryFile, RunQuery, RunScript, RunSelectedQuery, SaveDesign,
+    SaveProps, SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
+    SwapLineUp, TREE_CONTEXT, ToggleComment, TreeCollapse, TreeDown, TreeEnd, TreeExpand,
+    TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename, TreeSelectAll,
+    TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -601,6 +602,44 @@ pub(super) const COMMANDS: &[Command] = &[
         "keymap.grid.prev_cell",
         &["shift-tab"],
         GridPrevCell
+    ),
+    // DBeaver's result-set row navigation (resultset/plugin.xml: row.first/previous/next/last)
+    // and segment reads (fetch.page / fetch.all).
+    grid_command!(
+        "grid.row_first",
+        "keymap.grid.row_first",
+        &["secondary-alt-shift-left"],
+        GridRowFirst
+    ),
+    grid_command!(
+        "grid.row_previous",
+        "keymap.grid.row_previous",
+        &["secondary-alt-left"],
+        GridRowPrevious
+    ),
+    grid_command!(
+        "grid.row_next",
+        "keymap.grid.row_next",
+        &["secondary-alt-right"],
+        GridRowNext
+    ),
+    grid_command!(
+        "grid.row_last",
+        "keymap.grid.row_last",
+        &["secondary-alt-shift-right"],
+        GridRowLast
+    ),
+    grid_command!(
+        "grid.fetch_page",
+        "keymap.grid.fetch_page",
+        &["secondary-alt-n"],
+        GridFetchPage
+    ),
+    grid_command!(
+        "grid.fetch_all",
+        "keymap.grid.fetch_all",
+        &["secondary-shift-="],
+        GridFetchAll
     ),
     Command {
         id: "form.save",

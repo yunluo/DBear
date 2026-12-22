@@ -6,6 +6,13 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 变更
+
+- 数据网格底部操作栏对齐 DBeaver 26.0.2（`ResultSetViewer.createStatusBar0` / `resultsetViewer.bottom`）：刷新 → 保存/取消 → 行编辑（编辑单元格）、添加/复制/删除 → 行导航（首行/上一行/下一行/末行）与 获取所有数据 → 计算/记录视图/分组/编辑表单/导出/显示 SQL → 配置齿轮（打开 Options → 表格）→ 结果集提取大小输入框（默认 200，对应 DBeaver `RESULT_SET_MAX_ROWS`）→ 行数标签（带编译计数图标）→ 选中统计 → 获取状态。移除页码分页（首页/上一页/页码/下一页/末页 + `/ N`）与「限制记录」上拉菜单。
+- 表格数据按 DBeaver 的 `readNextSegment` / `SpreadsheetPresentation.validateDataPresence` 分段累积加载：滚动到已加载的最后一行时自动追加下一段（底栏「结果集提取大小」可改，默认 200 行）；已加载行全部保留在内存中，向上滚动即时显示、不再重复查询首屏。点击「获取所有数据」一次追加其余行（单次上限 200,000 行，可重复点击）。暂存编辑、删除、新增行、选区与撤销历史在追加分段后保留；虚拟列排序会重新排序合并后的已加载行；会话恢复、刷新与写后重载按已加载分段数重新加载。DBeaver 快捷键：首行/上一行/下一行/末行 `Ctrl+Alt+Shift+←` / `Ctrl+Alt+←` / `Ctrl+Alt+→` / `Ctrl+Alt+Shift+→`，获取下一页 `Ctrl+Alt+N`，获取所有数据 `Ctrl+Shift+=`；「获取下一页」同时保留在 导航 ▸ 数据 菜单与网格右键菜单中。Redis key 页保留紧凑上一页/下一页分页。
+
 ## [0.1.29] - 2026-12-22
 
 ### 新增

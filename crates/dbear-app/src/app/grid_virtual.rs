@@ -696,7 +696,6 @@ impl GridView {
     ) {
         self.virtual_sort_rules = rules;
         self.state.page_index = 0;
-        self.sync_page_input(cx);
         self.load_page(cx);
     }
 
@@ -716,8 +715,39 @@ impl GridView {
         row_keys: &mut Vec<Vec<(String, Option<String>)>>,
         columns: &[ColumnInfo],
     ) {
-        if self.virtual_sort_rules.is_empty() || rows.is_empty() {
+        let Some(order) = self.virtual_sort_order(rows, columns) else {
             return;
+        };
+        let old_rows = std::mem::take(rows);
+        let mut slots: Vec<Option<Vec<CellValue>>> = old_rows.into_iter().map(Some).collect();
+        for index in &order {
+            if let Some(row) = slots[*index].take() {
+                rows.push(row);
+            }
+        }
+        if row_keys.len() == order.len() {
+            let old_keys = std::mem::take(row_keys);
+            let mut key_slots: Vec<Option<Vec<(String, Option<String>)>>> =
+                old_keys.into_iter().map(Some).collect();
+            for index in order {
+                if let Some(key) = key_slots[index].take() {
+                    row_keys.push(key);
+                }
+            }
+        }
+    }
+
+    /// The stable row order the virtual sort rules produce over `rows`, or `None` when no rule
+    /// names a known virtual column (or `rows` is empty). Returned indices are old rows in the
+    /// order they should appear. Used both before installing a fetched page and when appending a
+    /// segment to re-sort the combined loaded rows.
+    pub(super) fn virtual_sort_order(
+        &self,
+        rows: &[Vec<CellValue>],
+        columns: &[ColumnInfo],
+    ) -> Option<Vec<usize>> {
+        if self.virtual_sort_rules.is_empty() || rows.is_empty() {
+            return None;
         }
         let mut rules: Vec<(Option<super::grid_expr::VirtualExpr>, bool)> = Vec::new();
         for (name, descending) in &self.virtual_sort_rules {
@@ -736,7 +766,7 @@ impl GridView {
             rules.push((expr, *descending));
         }
         if rules.is_empty() {
-            return;
+            return None;
         }
         let keys: Vec<Vec<CellValue>> = rows
             .iter()
@@ -774,23 +804,7 @@ impl GridView {
             }
             std::cmp::Ordering::Equal
         });
-        let old_rows = std::mem::take(rows);
-        let mut slots: Vec<Option<Vec<CellValue>>> = old_rows.into_iter().map(Some).collect();
-        for index in &order {
-            if let Some(row) = slots[*index].take() {
-                rows.push(row);
-            }
-        }
-        if row_keys.len() == order.len() {
-            let old_keys = std::mem::take(row_keys);
-            let mut key_slots: Vec<Option<Vec<(String, Option<String>)>>> =
-                old_keys.into_iter().map(Some).collect();
-            for index in order {
-                if let Some(key) = key_slots[index].take() {
-                    row_keys.push(key);
-                }
-            }
-        }
+        Some(order)
     }
 }
 

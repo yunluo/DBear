@@ -1106,11 +1106,10 @@ impl RedisConnection {
 
 /// A [`PageRequest`]'s zero-based row window as `(offset, page_size)`.
 ///
-/// `PageRequest::page` is zero-based across the drivers (`PageRequest::offset()` is
-/// `page * page_size`); the grid sends its `page_index` straight through.
+/// `PageRequest::offset()` is `page * page_size` unless an explicit row offset was set (the
+/// grid's next-segment reads use one).
 fn page_bounds(page: &PageRequest) -> (u64, u64) {
-    let page_size = page.page_size.max(1);
-    (page.page.saturating_mul(page_size), page_size)
+    (page.offset(), page.page_size.max(1))
 }
 
 #[async_trait]

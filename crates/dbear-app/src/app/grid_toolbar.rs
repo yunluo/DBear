@@ -438,15 +438,7 @@ impl GridView {
             .key_status
             .as_ref()
             .is_some_and(|status| matches!(status.engine.as_deref(), Some("string" | "json")));
-        let last = self.state.last_page();
-        let at_first = self.state.page_index == 0;
-        let at_last = match last {
-            Some(last) => self.state.page_index >= last,
-            None => !self.state.has_next(),
-        };
-        // The last page stays reachable without a known total: clicking it counts the table on
-        // demand first (the same count the row-count click runs) and then jumps.
-        let can_last = !at_last;
+        let table_grid = self.is_table_segment_grid();
         let active = theme.text;
         let muted = theme.text_muted;
         // Hover shades keep each action's own color family: the filled Save button must stay
@@ -464,8 +456,7 @@ impl GridView {
             blend_color(0x000000, theme.brand, 15)
         };
         let brand_hover = blend_color(theme.brand, theme.brand_muted, 10);
-        // The selection summary sits at the left end of this record toolbar, right after the
-        // actions, clear of the pager on the right. The Excel-style numeric sum follows it.
+        // The selection summary and the Excel-style numeric sum follow the row count.
         let selection_info = self.selection_info_text();
         let sum = self.selection_sum();
 
@@ -477,8 +468,21 @@ impl GridView {
         if self.state.editable {
             actions = actions
                 .child(self.grid_icon_button(
+                    "grid-edit-value",
+                    "icons/row_edit.svg",
+                    theme.icon_connection,
+                    !scalar_key
+                        && !self.state.loading
+                        && !self.saving
+                        && !busy
+                        && self.has_effective_selection(),
+                    t!("grid.edit_cell").to_string(),
+                    Some(&GridEditValue),
+                    cx.listener(|this, _event, window, cx| this.open_value_editor(window, cx)),
+                ))
+                .child(self.grid_icon_button(
                     "grid-add",
-                    "icons/plus.svg",
+                    "icons/row_add.svg",
                     theme.icon_connection,
                     !scalar_key
                         && !self.state.loading
@@ -491,7 +495,7 @@ impl GridView {
                 ))
                 .child(self.grid_icon_button(
                     "grid-duplicate",
-                    "icons/copy.svg",
+                    "icons/row_copy.svg",
                     theme.icon_connection,
                     !scalar_key
                         && !self.state.loading
@@ -506,7 +510,7 @@ impl GridView {
                 ))
                 .child(self.grid_icon_button(
                     "grid-delete",
-                    "icons/minus.svg",
+                    "icons/row_delete.svg",
                     theme.danger,
                     !scalar_key
                         && !self.saving
@@ -548,8 +552,10 @@ impl GridView {
             );
         }
 
-        // DBeaver packs the whole footer on one row, left to right: refresh first, then the edit
-        // actions, the pager, the row count, the selection stats and the fetch status last.
+        // DBeaver packs the whole footer on one row (ResultSetViewer.createStatusBar0): refresh
+        // first, then the edit toolbar (保存/取消 + row actions), the navigation toolbar (row
+        // first/previous/next/last + 获取所有数据), the presentation additions, the 配置 gear, the
+        // 结果集提取大小 box, the row count, the selection stats and the fetch status last.
         let divider = || {
             div()
                 .w(px(1.0))
@@ -627,124 +633,175 @@ impl GridView {
         }
         bar = bar.child(divider()).child(actions);
 
-        let pager = self.state.sql.is_none().then(|| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(self.grid_icon_button(
-                    "grid-first",
-                    "icons/first.svg",
-                    active,
-                    !at_first && !busy,
-                    t!("grid.first_page").to_string(),
-                    None,
-                    cx.listener(|this, _event, _window, cx| this.first_page(cx)),
-                ))
-                .child(self.grid_icon_button(
-                    "grid-prev",
-                    "icons/prev.svg",
-                    active,
-                    !at_first && !busy,
-                    t!("grid.prev_page").to_string(),
-                    None,
-                    cx.listener(|this, _event, _window, cx| this.prev_page(cx)),
-                ))
-                .child(self.render_page_input())
-                // DBeaver's "/ N" total beside the page box. Hidden while the total is unknown —
-                // clicking 末页 counts the table on demand and fills it in.
-                .when_some(last, |row, last| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.0))
-                            .text_color(rgb(muted))
-                            .whitespace_nowrap()
-                            .child(format!("/ {}", last + 1)),
-                    )
-                })
-                .child(self.grid_icon_button(
-                    "grid-next",
-                    "icons/next.svg",
-                    active,
-                    !at_last && !busy,
-                    t!("grid.next_page").to_string(),
-                    None,
-                    cx.listener(|this, _event, _window, cx| this.next_page(cx)),
-                ))
-                .child(self.grid_icon_button(
-                    "grid-last",
-                    "icons/last.svg",
-                    active,
-                    can_last && !busy,
-                    t!("grid.last_page").to_string(),
-                    None,
-                    cx.listener(|this, _event, _window, cx| this.last_page(cx)),
-                ))
-                .child({
-                    // The record-limit trigger shows the active limit and opens the drop-up menu
-                    // above the footer; the wrapper records its position to anchor the menu.
-                    let anchor = self.limit_menu_anchor.clone();
-                    let limit_records = self.limit_records(cx);
-                    let limit_label = if limit_records {
-                        format_row_count(self.state.page_size)
-                    } else {
-                        t!("grid.limit_unlimited").to_string()
-                    };
-                    let tint = if self.page_size_menu_open {
-                        theme.primary
-                    } else {
-                        muted
-                    };
-                    div()
-                        .flex()
-                        .flex_none()
-                        .on_children_prepainted(move |bounds, _window, _cx| {
-                            if let Some(first) = bounds.first() {
-                                *anchor.borrow_mut() = Point::new(first.left(), first.top());
-                            }
-                        })
-                        .child(
-                            div()
-                                .id("grid-limit")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .h(px(22.0))
-                                .px(px(4.0))
-                                .flex_none()
-                                .rounded_sm()
-                                .text_size(px(11.0))
-                                .text_color(rgb(tint))
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                                .tooltip(ui::text_tooltip(t!("grid.limit_records").to_string()))
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.toggle_page_size_menu(cx)
-                                }))
-                                .child(
-                                    svg()
-                                        .path("icons/gear.svg")
-                                        .w(px(13.0))
-                                        .h(px(13.0))
-                                        .flex_none()
-                                        .text_color(rgb(tint)),
-                                )
-                                .child(limit_label),
-                        )
-                })
-                .child(self.render_form_toggle(cx))
-        });
-        // The pager sits where DBeaver's navigation toolbar does, right after the edit actions.
-        if let Some(pager) = pager {
-            bar = bar.child(divider()).child(pager);
-        }
+        // DBeaver's navigation toolbar: row first / previous / next / last, then 获取所有数据.
+        // Fetch Next Page is hidden in the default bottom toolbar (resultsetViewer.bottom has
+        // fetch.page defaultVisibility=false) and stays on Navigate ▸ 数据, the context menu and
+        // its shortcut; scrolling to the last row auto-fetches segments like DBeaver.
+        let mut nav = div().flex().flex_row().items_center().gap_1();
+        nav = nav
+            .child(self.grid_icon_button(
+                "grid-row-first",
+                "icons/resultset_first.svg",
+                active,
+                self.row_nav_enabled(super::grid_fetch::RowNav::First),
+                t!("grid.row_first").to_string(),
+                Some(&GridRowFirst),
+                cx.listener(|this, _event, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::First, cx)
+                }),
+            ))
+            .child(self.grid_icon_button(
+                "grid-row-previous",
+                "icons/resultset_previous.svg",
+                active,
+                self.row_nav_enabled(super::grid_fetch::RowNav::Previous),
+                t!("grid.row_previous").to_string(),
+                Some(&GridRowPrevious),
+                cx.listener(|this, _event, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::Previous, cx)
+                }),
+            ))
+            .child(self.grid_icon_button(
+                "grid-row-next",
+                "icons/resultset_next.svg",
+                active,
+                self.row_nav_enabled(super::grid_fetch::RowNav::Next),
+                t!("grid.row_next").to_string(),
+                Some(&GridRowNext),
+                cx.listener(|this, _event, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::Next, cx)
+                }),
+            ))
+            .child(self.grid_icon_button(
+                "grid-row-last",
+                "icons/resultset_last.svg",
+                active,
+                self.row_nav_enabled(super::grid_fetch::RowNav::Last),
+                t!("grid.row_last").to_string(),
+                Some(&GridRowLast),
+                cx.listener(|this, _event, _window, cx| {
+                    this.grid_row_nav(super::grid_fetch::RowNav::Last, cx)
+                }),
+            ))
+            .child(self.grid_icon_button(
+                "grid-fetch-all",
+                "icons/resultset_fetch_all.svg",
+                active,
+                self.can_fetch_more(),
+                t!("grid.fetch_all").to_string(),
+                Some(&GridFetchAll),
+                cx.listener(|this, _event, _window, cx| this.read_all_data(cx)),
+            ));
+        bar = bar.child(divider()).child(nav);
 
-        // DBeaver's row-count slot: thousands-grouped, `+` while the fetch was cut short or the
-        // total is unknown, 没有数据 before rows arrive. Clicking it calculates the total on
-        // demand (DBeaver's row-count action); opening a table never runs `COUNT(*)` by itself.
+        // DBeaver's presentation/panel additions: Calc, record view, grouping, the row form
+        // toggle and export / Show SQL sit before the 配置 gear and the fetch-size box.
+        let mut extras = div().flex().flex_row().items_center().gap_1();
+        extras = extras
+            .child(self.grid_icon_button(
+                "grid-calc",
+                "icons/calc.svg",
+                if self.calc.is_open() {
+                    theme.primary
+                } else {
+                    muted
+                },
+                !self.state.all_columns.is_empty(),
+                t!("grid.calc.toggle_hint").to_string(),
+                None,
+                cx.listener(|this, _event, window, cx| this.toggle_calc_panel(window, cx)),
+            ))
+            .child(self.grid_icon_button(
+                "grid-record",
+                "icons/record-view.svg",
+                if self.record_view.is_some() {
+                    theme.primary
+                } else {
+                    muted
+                },
+                !self.state.all_columns.is_empty()
+                    && (self.record_view.is_some() || self.display_row_count() > 0),
+                t!("grid.record_view_hint").to_string(),
+                Some(&GridRecordView),
+                cx.listener(|this, _event, window, cx| this.toggle_record_view(window, cx)),
+            ))
+            .child(self.grid_icon_button(
+                "grid-grouping",
+                "icons/grouping.svg",
+                if self.grouping.open {
+                    theme.primary
+                } else {
+                    muted
+                },
+                !self.state.all_columns.is_empty()
+                    && !self.state.documents
+                    && self.state.key_status.is_none(),
+                t!("grid.grouping.toggle_hint").to_string(),
+                Some(&GridGroupingPanel),
+                cx.listener(|this, _event, window, cx| this.toggle_grouping_panel(window, cx)),
+            ));
+        if self.state.sql.is_none() && !self.state.documents {
+            extras = extras.child(self.render_form_toggle(cx));
+        }
+        if self.state.sql.is_none() && !self.state.all_columns.is_empty() {
+            extras = extras.child(self.grid_icon_button(
+                "grid-export-footer",
+                "icons/export.svg",
+                theme.icon_views,
+                !busy,
+                t!("grid.export").to_string(),
+                None,
+                cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
+            ));
+        }
+        // Query-result grids hide the top filter bar (`show_toolbar == false`), so their Show SQL
+        // entry stays in the footer; table grids carry it at the toolbar's left, like DBeaver.
+        if !self.state.show_toolbar
+            && !self.state.documents
+            && (!self.state.sql().is_empty() || self.state.editable)
+        {
+            extras = extras.child(self.grid_action_button(
+                "grid-show-sql",
+                "icons/code.svg",
+                t!("grid.show_sql").to_string(),
+                if self.show_sql_open { brand_fg } else { muted },
+                if self.show_sql_open {
+                    theme.brand_muted
+                } else {
+                    theme.button_bg
+                },
+                if self.show_sql_open {
+                    brand_fg
+                } else {
+                    theme.button_border
+                },
+                if self.show_sql_open {
+                    brand_hover
+                } else {
+                    theme.button_hover_bg
+                },
+                true,
+                t!("grid.show_sql").to_string(),
+                cx.listener(|this, _event, _window, cx| this.toggle_show_sql(cx)),
+            ));
+        }
+        bar = bar.child(divider()).child(extras);
+
+        // DBeaver's ConfigAction gear opens the result-set preferences; DBear opens Options → 表格.
+        bar = bar.child(self.grid_icon_button(
+            "grid-config",
+            "icons/configuration.svg",
+            muted,
+            true,
+            t!("grid.configure").to_string(),
+            None,
+            cx.listener(|this, _event, _window, cx| this.open_grid_config(cx)),
+        ));
+        bar = bar.child(self.render_fetch_size_box(table_grid));
+
+        // DBeaver's row-count slot: thousands-grouped, `+` while more rows exist behind the
+        // loaded count, 没有数据 before rows arrive. Clicking it calculates the total on demand
+        // (DBeaver's row-count action); opening a table never runs `COUNT(*)` by itself.
         let count_unknown = self.state.total_rows.is_none();
         let can_count = self.state.sql.is_none()
             && count_unknown
@@ -760,7 +817,7 @@ impl GridView {
                 .state
                 .total_rows
                 .unwrap_or(self.state.rows.len() as u64);
-            let plus = self.state.truncated || count_unknown;
+            let plus = self.state.truncated || (self.state.has_more && count_unknown);
             if plus {
                 format!("{}+", format_row_count(count))
             } else {
@@ -772,14 +829,27 @@ impl GridView {
         } else {
             t!("grid.row_count_tooltip").to_string()
         };
+        let count_icon_color = if can_count { theme.primary } else { muted };
         let mut row_count_label = div()
             .id("grid-row-count")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
             .flex_none()
             .text_size(px(12.0))
             .text_color(rgb(active))
             .whitespace_nowrap()
             .rounded_sm()
             .tooltip(ui::text_tooltip(row_count_tooltip))
+            .child(
+                svg()
+                    .path("icons/compile.svg")
+                    .w(px(13.0))
+                    .h(px(13.0))
+                    .flex_none()
+                    .text_color(rgb(count_icon_color)),
+            )
             .child(row_count);
         if can_count {
             row_count_label = row_count_label
@@ -809,88 +879,10 @@ impl GridView {
                     .child(t!("grid.selection_sum", sum = sum).to_string()),
             );
         }
-        // The Calc panel toggle (DBeaver's bottom panel tab): lights up while the statistics
-        // panel under the rows is open. Available on table pages and query results alike.
-        bar = bar.child(self.grid_icon_button(
-            "grid-calc",
-            "icons/calc.svg",
-            if self.calc.is_open() {
-                theme.primary
-            } else {
-                muted
-            },
-            !self.state.all_columns.is_empty(),
-            t!("grid.calc.toggle_hint").to_string(),
-            None,
-            cx.listener(|this, _event, window, cx| this.toggle_calc_panel(window, cx)),
-        ));
-        // DBeaver's Grid/Record view toggle (记录视图): shows the selected record(s) as columns
-        // with the visible fields as rows. Query results and table pages both offer it.
-        bar = bar.child(self.grid_icon_button(
-            "grid-record",
-            "icons/record-view.svg",
-            if self.record_view.is_some() {
-                theme.primary
-            } else {
-                muted
-            },
-            !self.state.all_columns.is_empty()
-                && (self.record_view.is_some() || self.display_row_count() > 0),
-            t!("grid.record_view_hint").to_string(),
-            Some(&GridRecordView),
-            cx.listener(|this, _event, window, cx| this.toggle_record_view(window, cx)),
-        ));
-        // DBeaver's Grouping (GROUP BY) panel toggle: sits beside Calc / Record view and lights
-        // up while the panel under the rows is open.
-        bar = bar.child(self.grid_icon_button(
-            "grid-grouping",
-            "icons/grouping.svg",
-            if self.grouping.open {
-                theme.primary
-            } else {
-                muted
-            },
-            !self.state.all_columns.is_empty()
-                && !self.state.documents
-                && self.state.key_status.is_none(),
-            t!("grid.grouping.toggle_hint").to_string(),
-            Some(&GridGroupingPanel),
-            cx.listener(|this, _event, window, cx| this.toggle_grouping_panel(window, cx)),
-        ));
-        // A fetch on a grid without a toolbar (SQL results) spins here, next to its status.
-        if (self.state.loading || self.busy.is_some()) && !self.state.show_toolbar {
+        // A full reload on a grid without a toolbar (SQL results) spins here; loading more
+        // segments spins in every grid's footer without dimming the loaded rows.
+        if self.loading_more || ((self.state.loading || busy) && !self.state.show_toolbar) {
             bar = bar.child(self.render_loading_spinner());
-        }
-        // Query-result grids hide the top filter bar (`show_toolbar == false`), so their Show SQL
-        // entry stays in the footer; table grids carry it at the toolbar's left, like DBeaver.
-        if !self.state.show_toolbar
-            && !self.state.documents
-            && (!self.state.sql().is_empty() || self.state.editable)
-        {
-            bar = bar.child(self.grid_action_button(
-                "grid-show-sql",
-                "icons/code.svg",
-                t!("grid.show_sql").to_string(),
-                if self.show_sql_open { brand_fg } else { muted },
-                if self.show_sql_open {
-                    theme.brand_muted
-                } else {
-                    theme.button_bg
-                },
-                if self.show_sql_open {
-                    brand_fg
-                } else {
-                    theme.button_border
-                },
-                if self.show_sql_open {
-                    brand_hover
-                } else {
-                    theme.button_hover_bg
-                },
-                true,
-                t!("grid.show_sql").to_string(),
-                cx.listener(|this, _event, _window, cx| this.toggle_show_sql(cx)),
-            ));
         }
         // The fetch status fills the rest of the row — DBeaver's status label.
         let status = if self.state.rows.is_empty() {
@@ -933,6 +925,39 @@ impl GridView {
                         .child(status),
                 ),
             )
+    }
+
+    /// DBeaver's `resultSetSize` box (结果集提取大小): editable on table grids; query-result grids
+    /// (loaded whole by the driver) show the same box dimmed with the shared fetch size.
+    fn render_fetch_size_box(&self, editable: bool) -> impl IntoElement {
+        let theme = self.theme;
+        let size = self.state.page_size.max(1);
+        let shell = ui::text_field(theme)
+            .id("grid-fetch-size")
+            .relative()
+            .flex()
+            .items_center()
+            .w(px(56.0))
+            .h(px(20.0))
+            .px(px(4.0))
+            .tooltip(ui::text_tooltip(t!("grid.fetch_size").to_string()));
+        if editable {
+            shell.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .child(self.fetch_size_view.clone()),
+            )
+        } else {
+            shell.opacity(0.6).child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(size.to_string()),
+            )
+        }
     }
 
     /// A prominent labeled footer action (刷新 / 保存 / 取消): a bordered pill with an icon and
@@ -1277,142 +1302,6 @@ impl GridView {
         }
     }
 
-    pub(super) fn render_page_input(&self) -> impl IntoElement {
-        let theme = self.theme;
-        ui::text_field(theme)
-            .id("grid-page-input")
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            // Wide enough for a three-digit page number (DBeaver's box); the centered digits sit
-            // in the middle instead of hugging the left edge of a 56px box. The height matches
-            // the bare XSmall input's own line box (20px): a taller shell left the digits
-            // hugging the top of the box instead of vertically centred (分页数字垂直居中).
-            .w(px(44.0))
-            .h(px(20.0))
-            .pl(px(2.0))
-            .pr(px(2.0))
-            .text_size(px(12.0))
-            .cursor_text()
-            .child(self.page_input_view.clone())
-    }
-
-    /// The click-away backdrop of the pager's record-limit drop-up menu.
-    pub(super) fn render_record_limit_backdrop(&self, cx: &mut Context<'_, Self>) -> AnyElement {
-        deferred(
-            div()
-                .id("record-limit-backdrop")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _event, _window, cx| this.close_page_size_menu(cx)),
-                ),
-        )
-        .with_priority(RECORD_LIMIT_BACKDROP_PRIORITY)
-        .into_any_element()
-    }
-
-    /// The pager's record-limit drop-up menu: the fixed page sizes and 不限, opening above the
-    /// footer from the limit trigger instead of adding a row above the footer.
-    pub(super) fn render_record_limit_popup(&self, cx: &mut Context<'_, Self>) -> AnyElement {
-        let theme = self.theme;
-        let pane = *self.grid_pane_bounds.borrow();
-        let anchor = *self.limit_menu_anchor.borrow();
-        let width = 132.0;
-        let (anchor_x, anchor_y) = if anchor.x == px(0.0) && anchor.y == px(0.0) {
-            (
-                pane.left() + pane.size.width - px(32.0),
-                pane.top() + pane.size.height - px(26.0),
-            )
-        } else {
-            (anchor.x, anchor.y)
-        };
-        let rel_x = f32::from(anchor_x) - f32::from(pane.left());
-        let rel_top = f32::from(anchor_y) - f32::from(pane.top());
-        let max_left = (f32::from(pane.size.width) - width - 8.0).max(8.0);
-        let left = (rel_x - (width - 24.0)).clamp(8.0, max_left);
-        let bottom = (f32::from(pane.size.height) - rel_top + 4.0).max(28.0);
-
-        let limit_records = self.limit_records(cx);
-        let current = limit_records.then_some(self.state.page_size);
-        let mut rows = div().flex().flex_col().gap_0p5();
-        for size in PAGE_SIZE_OPTIONS {
-            rows = rows.child(self.record_limit_row(
-                format_row_count(size),
-                current == Some(size),
-                Some(size),
-            ));
-        }
-        rows = rows.child(
-            div()
-                .h(px(1.0))
-                .my(px(2.0))
-                .flex_none()
-                .bg(rgb(theme.border)),
-        );
-        rows = rows.child(self.record_limit_row(
-            t!("grid.limit_unlimited").to_string(),
-            current.is_none(),
-            None,
-        ));
-
-        let panel = ui::popup_panel(theme)
-            .id("record-limit-menu")
-            .left(px(left))
-            .bottom(px(bottom))
-            .w(px(width))
-            .p_1()
-            .child(rows);
-        deferred(panel)
-            .with_priority(RECORD_LIMIT_POPUP_PRIORITY)
-            .beyond_window()
-            .into_any_element()
-    }
-
-    /// One choice of the record-limit drop-up menu: the limit label, and a check mark while it is
-    /// the active choice.
-    fn record_limit_row(
-        &self,
-        label: String,
-        selected: bool,
-        limit: Option<u64>,
-    ) -> impl IntoElement {
-        let theme = self.theme;
-        let weak = self.self_weak.clone();
-        div()
-            .id(SharedString::from(format!("record-limit-{label}")))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .h(px(24.0))
-            .px_2()
-            .flex_none()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .text_color(rgb(theme.text))
-            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(move |_event, _window, cx| {
-                let _ = weak.update(cx, |grid, cx| grid.choose_record_limit(limit, cx));
-            })
-            .child(label)
-            .when(selected, |row| {
-                row.child(
-                    svg()
-                        .path("icons/check.svg")
-                        .w(px(13.0))
-                        .h(px(13.0))
-                        .flex_none()
-                        .text_color(rgb(theme.primary)),
-                )
-            })
-    }
-
     /// The numeric value of a cell as the user currently sees it: a staged edit or pending
     /// insert wins over the loaded row, so the sum tracks in-flight typing. `None` for `NULL`,
     /// text, binary and boolean cells.
@@ -1558,13 +1447,6 @@ impl GridView {
             t!("grid.selection_stat_columns", cols = cols).to_string(),
             t!("grid.selection_stat_cells", cells = rows * cols).to_string()
         ))
-    }
-
-    pub(super) fn limit_records(&self, cx: &Context<'_, Self>) -> bool {
-        self.app
-            .upgrade()
-            .map(|app| app.read(cx).limit_records)
-            .unwrap_or(true)
     }
 }
 
