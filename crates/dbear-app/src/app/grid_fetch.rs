@@ -25,6 +25,11 @@ pub(super) fn make_fetch_size_input(
     let options = TextInputOptions {
         accepts: Some(Rc::new(|character: char| character.is_ascii_digit())),
         text_size: Some(12.0),
+        // The footer box is a compact 20px field: XSmall matches its height (the Small default
+        // is 24px and pushed the digits against the bottom edge), and the value is centered
+        // horizontally and vertically inside the box.
+        size: Some(gpui_kit::component::Size::XSmall),
+        text_align: Some(gpui::TextAlign::Center),
         bare: true,
         ..Default::default()
     };

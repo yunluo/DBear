@@ -946,7 +946,10 @@ impl GridView {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .h_full()
+                    // A 20px child centered in the shell's 18px content box (20px minus the
+                    // 1px border top and bottom) centres the XSmall input's text line in the
+                    // visible box.
+                    .h(px(20.0))
                     .child(self.fetch_size_view.clone()),
             )
         } else {
@@ -955,6 +958,7 @@ impl GridView {
                     .flex_1()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.text_muted))
+                    .text_align(gpui::TextAlign::Center)
                     .child(size.to_string()),
             )
         }
