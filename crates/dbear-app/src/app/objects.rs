@@ -1315,8 +1315,9 @@ impl AppView {
         }
     }
 
-    /// The content of the object status shown in the window's bottom status bar: item count on the
-    /// left, connection and database on the right (Navicat layout).
+    /// The content of the object status shown in the window's bottom status bar: the connection /
+    /// database breadcrumb on the left (matching the active tab's breadcrumb), item count on the
+    /// right.
     pub(super) fn render_object_status(
         &self,
         pane: &Entity<ObjectPane>,
@@ -1368,11 +1369,6 @@ impl AppView {
             .text_size(px(12.0))
             .child(
                 div()
-                    .text_color(rgb(theme.text))
-                    .child(format!("{count} {noun}")),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1397,6 +1393,11 @@ impl AppView {
                             .child(tree_icon("icons/database.svg", theme.icon_database))
                             .child(database_name),
                     ),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme.text))
+                    .child(format!("{count} {noun}")),
             )
     }
 
