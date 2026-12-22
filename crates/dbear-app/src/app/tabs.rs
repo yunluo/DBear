@@ -57,9 +57,6 @@ const TAB_MIN_WIDTH: f32 = 120.0;
 const TAB_DRAG_EDGE: f32 = 28.0;
 const TAB_DRAG_SCROLL_STEP: f32 = 14.0;
 
-/// The ◀ / ▶ pager's width.
-const TAB_SCROLL_ARROW_WIDTH: f32 = 18.0;
-
 /// The background fill of a tab (`0xRRGGBBAA`). Every tab of a connection with an environment
 /// colour is tinted with it (a stronger shade on the active tab), so the whole tab strip reads as
 /// that environment (参考 Navicat); the bar itself stays neutral so tabs never blend into it.
@@ -3066,19 +3063,14 @@ impl TabBar {
             app,
             scroll: ScrollHandle::new(),
             overflow: Rc::new(Cell::new(false)),
+            scroll_x: Rc::new(Cell::new(0.0)),
             last_active_tab: None,
             tab_list_open: false,
             tab_list_menu: None,
             tab_list_sub: None,
             tab_list_anchor: Rc::new(RefCell::new(None)),
+            chevron_shown: false,
         }
-    }
-
-    fn theme(&self, cx: &Context<'_, Self>) -> Theme {
-        self.app
-            .upgrade()
-            .map(|app| app.read(cx).theme)
-            .unwrap_or_else(Theme::dark)
     }
 
     /// The window-space rectangle of the tab at display position `index` in the last layout, if it
@@ -3119,9 +3111,16 @@ impl TabBar {
     }
 
     /// The rows of the overflow tab list: every open tab in strip order with the same mark and
-    /// caption as its tab. Tabs hidden from the strip render italic (DBeaver's `DBeaverPartList`
-    /// italicizes non-showing parts), and the active tab is bold.
-    fn tab_list_items(&self, entries: &[TabListEntry], visible: &[bool]) -> Vec<PopupMenuItem> {
+    /// caption as its tab plus a trailing close button, like the tab itself. Tabs hidden from the
+    /// strip render italic (DBeaver's `DBeaverPartList` italicizes non-showing parts), and the
+    /// active tab is bold. Clicking the row activates the tab; clicking the trailing ✕ closes it
+    /// without activating it and dismisses the list.
+    fn tab_list_items(
+        &self,
+        theme: Theme,
+        entries: &[TabListEntry],
+        visible: &[bool],
+    ) -> Vec<PopupMenuItem> {
         entries
             .iter()
             .enumerate()
@@ -3134,7 +3133,10 @@ impl TabBar {
                 let hidden = !visible.get(index).copied().unwrap_or(true);
                 let app = self.app.clone();
                 let target = entry.target;
+                let close_app = self.app.clone();
+                let close_id = SharedString::from(format!("tab-list-close-{index}"));
                 PopupMenuItem::element(move |_, _| {
+                    let close_app = close_app.clone();
                     div()
                         .flex()
                         .flex_1()
@@ -3150,6 +3152,32 @@ impl TabBar {
                                 .when(active, |style| style.font_weight(FontWeight::SEMIBOLD))
                                 .when(hidden, |style| style.italic())
                                 .child(title.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(close_id.clone())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_none()
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .rounded(px(3.0))
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                                .on_click(move |_event, window, cx| {
+                                    // The row itself activates the tab on click; the close
+                                    // button must only close (and dismiss the list).
+                                    cx.stop_propagation();
+                                    if let Some(app) = close_app.upgrade() {
+                                        let _ = app.update(cx, |app, cx| app.close_tab(target, cx));
+                                    }
+                                    window.dispatch_action(
+                                        Box::new(gpui_kit::base::actions::Cancel),
+                                        cx,
+                                    );
+                                })
+                                .child("✕"),
                         )
                 })
                 .on_click(move |_event, _window, cx| {
@@ -3227,42 +3255,6 @@ impl TabBar {
                                     .child(hidden_count.to_string()),
                             ),
                     ),
-            )
-    }
-
-    fn scroll_button(
-        &self,
-        id: &'static str,
-        left: bool,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let theme = self.theme(cx);
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(TAB_SCROLL_ARROW_WIDTH))
-            .h_full()
-            .flex_none()
-            .bg(rgb(theme.toolbar_bg))
-            .text_color(rgb(theme.text_muted))
-            .cursor_pointer()
-            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(move |this, _event, _window, cx| {
-                this.scroll_tabs(if left { -180.0 } else { 180.0 }, cx);
-            }))
-            .child(
-                svg()
-                    .path(if left {
-                        "icons/tab-prev.svg"
-                    } else {
-                        "icons/tab-next.svg"
-                    })
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .flex_none()
-                    .text_color(rgb(theme.text_muted)),
             )
     }
 
@@ -3965,8 +3957,8 @@ impl Render for TabBar {
 
         // The tabs keep their natural width (auto, capped at `TAB_MAX_WIDTH`, floored at
         // `TAB_MIN_WIDTH`) and never shrink: once their total width passes the strip's, the strip
-        // scrolls instead of compressing them (DBeaver-style). The ◀ / ▶ pagers are drawn from
-        // the previous frame's overflow measurement.
+        // scrolls instead of compressing them (DBeaver-style). The overflow chevron's count is
+        // computed from the previous frame's overflow measurement and tab bounds.
         let needs_scroll = self.overflow.get();
 
         // Draw the tabs in their display order (the same order Ctrl+Tab walks): the opening order,
@@ -4110,22 +4102,38 @@ impl Render for TabBar {
         // strip currently hides (`CTabItem !showing`). The list itself opens the kit part list.
         let viewport = self.scroll.bounds();
         let visible: Vec<bool> = (0..tab_entries.len())
-            .map(|index| match self.tab_bounds(index) {
-                Some(bounds) => {
-                    bounds.left() >= viewport.left() - px(0.5)
-                        && bounds.right() <= viewport.right() + px(0.5)
+            .map(|index| {
+                if !needs_scroll {
+                    return true;
                 }
-                None => true,
+                match self.tab_bounds(index) {
+                    Some(bounds) => {
+                        bounds.left() >= viewport.left() - px(0.5)
+                            && bounds.right() <= viewport.right() + px(0.5)
+                    }
+                    None => true,
+                }
             })
             .collect();
         let hidden_count = visible.iter().filter(|visible| !**visible).count();
+        // The chevron takes 30px from the strip's trailing edge; when it appears or disappears,
+        // reveal the active tab again so it stays fully visible beside it.
+        let chevron_shown = hidden_count > 0;
+        if self.chevron_shown != chevron_shown {
+            self.chevron_shown = chevron_shown;
+            if let Some(target) = active_target
+                && let Some(position) = order.iter().position(|tab| *tab == target)
+            {
+                self.scroll.scroll_to_item(position);
+            }
+        }
         if hidden_count == 0 && self.tab_list_open {
             self.tab_list_open = false;
             self.tab_list_menu = None;
             self.tab_list_sub = None;
         }
         if self.tab_list_open && self.tab_list_menu.is_none() && !tab_entries.is_empty() {
-            let items = self.tab_list_items(&tab_entries, &visible);
+            let items = self.tab_list_items(theme, &tab_entries, &visible);
             let view = PopupMenu::build(window, cx, move |menu, _, _| {
                 let mut menu = menu.min_w(px(220.0)).max_w(px(380.0)).max_h(px(420.0));
                 for item in items {
@@ -4189,19 +4197,23 @@ impl Render for TabBar {
             .children(tabs.into_iter().map(|(_, tab)| tab))
             .child(strip_end);
 
-        // Whether the tabs overflow is known only after layout, so a paint-only canvas over the
-        // wrapper (which the strip fills) compares the strip's scroll range with the last frame's
-        // state and asks for one more frame when it changed. The pagers are drawn from that
+        // Whether the tabs overflow is known only after layout, and scrolling the strip changes
+        // which tabs are hidden, so a paint-only canvas over the wrapper (which the strip fills)
+        // compares the strip's scroll range and offset with the last frame's state and asks for
+        // one more frame when either changed. The overflow chevron's count is drawn from that
         // previous measurement.
         let overflow = self.overflow.clone();
+        let scroll_x = self.scroll_x.clone();
         let scroll = self.scroll.clone();
         let weak = cx.entity().downgrade();
         let measure = canvas(
             |_bounds, _window: &mut Window, _cx: &mut App| {},
             move |_bounds, _state, window: &mut Window, cx: &mut App| {
                 let overflows = scroll.max_offset().x > px(0.0);
-                if overflow.get() != overflows {
+                let offset_x = f32::from(scroll.offset().x);
+                if overflow.get() != overflows || scroll_x.get() != offset_x {
                     overflow.set(overflows);
+                    scroll_x.set(offset_x);
                     window.request_animation_frame();
                     let _ = weak.update(cx, |_, cx| cx.notify());
                 }
@@ -4221,11 +4233,10 @@ impl Render for TabBar {
             }
         }
 
-        // The arrows only appear (and wrap the scrollable tab strip) once the tabs' natural widths
-        // no longer fit.
-        //
         // The bar itself stays neutral; the environment colour lives on the active tab, so tabs
-        // never blend into the bar.
+        // never blend into the bar. The overflow chevron (DBeaver's CTabFolder chevron) is the
+        // strip's only trailing control once tabs stop fitting; the strip itself scrolls by wheel
+        // and while dragging a tab near an edge.
         let mut bar = div()
             .flex()
             .flex_row()
@@ -4235,9 +4246,6 @@ impl Render for TabBar {
             .w_full()
             .flex_none()
             .bg(rgb(theme.toolbar_bg));
-        if needs_scroll {
-            bar = bar.child(self.scroll_button("tab-scroll-left", true, cx));
-        }
         // `ScrollableMask` maps a plain mouse wheel's vertical lines onto the strip's horizontal
         // scroll, as gpui gives an `overflow_x_scroll` container only a horizontal delta. The
         // wrapper keeps the mask over the viewport rather than sliding with the content.
@@ -4253,9 +4261,6 @@ impl Render for TabBar {
                 .child(gpui_kit::base::ScrollableMask::vertical_wheel(&self.scroll))
                 .child(measure),
         );
-        if needs_scroll {
-            bar = bar.child(self.scroll_button("tab-scroll-right", false, cx));
-        }
         if hidden_count > 0 {
             bar = bar.child(self.tab_list_button(theme, hidden_count, cx));
         }
@@ -4437,9 +4442,9 @@ mod tests {
 
     /// The tab strip's layout contract (DBeaver-style): a tab sizes itself to its title, stops at
     /// [`TAB_MAX_WIDTH`], keeps short titles at [`TAB_MIN_WIDTH`] and never shrinks — once the
-    /// tabs no longer fit, the strip scrolls (the ◀ / ▶ pagers' condition). Widths come from the
-    /// flexbox, so they depend only on the tab's content, never on how wide the strip happens to
-    /// be.
+    /// tabs no longer fit, the strip scrolls (the overflow chevron's condition). Widths come from
+    /// the flexbox, so they depend only on the tab's content, never on how wide the strip happens
+    /// to be.
     struct StripHarness {
         scroll: ScrollHandle,
         count: usize,

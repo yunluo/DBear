@@ -2198,9 +2198,13 @@ struct TabBar {
     app: WeakEntity<AppView>,
     scroll: ScrollHandle,
     /// Whether the strip currently scrolls (the tabs no longer fit at their minimum width). Written
-    /// by the strip's measurement canvas after each layout and read on the next render, which is
-    /// when the ◀ / ▶ pagers are drawn.
+    /// by the strip's measurement canvas after each layout and read on the next render, when the
+    /// overflow chevron's hidden-tab count is computed.
     overflow: Rc<Cell<bool>>,
+    /// The horizontal scroll offset seen by the measurement canvas. Scrolling the strip changes
+    /// which tabs are hidden, so an offset change asks the bar to re-render and refresh the
+    /// overflow chevron's count.
+    scroll_x: Rc<Cell<f32>>,
     /// The active tab on the last frame, so switching tabs (or opening one at the far end) scrolls
     /// the strip to reveal it.
     last_active_tab: Option<TabTarget>,
@@ -2211,6 +2215,10 @@ struct TabBar {
     tab_list_sub: Option<Subscription>,
     /// The chevron button's window-space bounds, so the dropdown opens under its right edge.
     tab_list_anchor: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    /// Whether the overflow chevron took its trailing slot on the last frame. Its appearance
+    /// narrows the strip by the button's width, so the active tab is revealed again when it
+    /// toggles (instead of ending up clipped behind the new button).
+    chevron_shown: bool,
 }
 
 /// The left connection tree (connections -> databases -> categories -> tables). Owns the tree
