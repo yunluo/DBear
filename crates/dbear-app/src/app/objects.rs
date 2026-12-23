@@ -1502,6 +1502,23 @@ impl AppView {
     }
 }
 
+/// `(name, status)` pairs indexed by name once per render, so per-table status lookups stay O(1)
+/// instead of scanning the whole status list for every table.
+type TableStatusIndex<'a> = std::collections::HashMap<&'a str, &'a dbear_core::TableStatus>;
+
+fn table_status_index(
+    statuses: Option<&[(String, dbear_core::TableStatus)]>,
+) -> Option<TableStatusIndex<'_>> {
+    statuses.map(|list| {
+        let mut index = TableStatusIndex::with_capacity(list.len());
+        for (name, status) in list {
+            // Keep the first match, matching the old `iter().find(...)` lookup.
+            index.entry(name.as_str()).or_insert(status);
+        }
+        index
+    })
+}
+
 impl ObjectPane {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -1668,12 +1685,11 @@ impl ObjectPane {
                 let category = self.category;
                 let key_value = self.key_value;
                 let sort = self.effective_table_sort();
+                let status_index = table_status_index(table_statuses.as_deref());
                 sort.sort_by(&mut items, |table| {
-                    let status = table_statuses.as_ref().and_then(|list| {
-                        list.iter()
-                            .find(|(name, _)| name == &table.name)
-                            .map(|(_, status)| status)
-                    });
+                    let status = status_index
+                        .as_ref()
+                        .and_then(|index| index.get(table.name.as_str()).copied());
                     if key_value && category == Category::Tables {
                         key_sort_key(table, status, sort.column)
                     } else {
@@ -1723,6 +1739,7 @@ impl ObjectPane {
     ) -> Vec<f32> {
         let yes = t!("common.yes").to_string();
         let no = t!("common.no").to_string();
+        let status_index = table_status_index(statuses);
         let mut longest = vec![ui::approx_text_width(&t!("common.name")) + 30.0];
         match self.category {
             Category::Views => {
@@ -1742,11 +1759,9 @@ impl ObjectPane {
             longest[0] = longest[0].max(
                 ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0,
             );
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = status_index
+                .as_ref()
+                .and_then(|index| index.get(table.name.as_str()).copied());
             match self.category {
                 Category::Views => {
                     longest[1] = longest[1].max(ui::approx_text_width(if table.updatable {
@@ -1863,13 +1878,12 @@ impl ObjectPane {
             ui::detail_content_width(&widths),
             header,
         );
+        let status_index = table_status_index(statuses);
         for table in tables {
             let key = table.name.clone();
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = status_index
+                .as_ref()
+                .and_then(|index| index.get(table.name.as_str()).copied());
             let row = self.table_row(
                 table,
                 status,
@@ -1910,12 +1924,11 @@ impl ObjectPane {
             ui::approx_text_width(&labels[4]),
             ui::approx_text_width(&labels[5]),
         ];
+        let status_index = table_status_index(statuses);
         for table in tables {
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = status_index
+                .as_ref()
+                .and_then(|index| index.get(table.name.as_str()).copied());
             longest[0] = longest[0].max(ui::approx_text_width(&key_group(&table.name)));
             longest[1] = longest[1].max(
                 ui::approx_text_width(&object_label(&table.name, self.schema.as_deref())) + 30.0,
@@ -1984,11 +1997,9 @@ impl ObjectPane {
         );
         for table in tables {
             let key = table.name.clone();
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = status_index
+                .as_ref()
+                .and_then(|index| index.get(table.name.as_str()).copied());
             let row = self.key_row(
                 table,
                 status,
@@ -3187,22 +3198,37 @@ impl Render for ObjectPane {
                     Loadable::Loaded(databases) => databases.get(self.database_index),
                     _ => None,
                 });
-            let tables = database.map(|database| match &database.tables {
-                Loadable::Idle => Loadable::Idle,
-                Loadable::Loading => Loadable::Loading,
-                Loadable::Failed(error) => Loadable::Failed(error.clone()),
-                Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
-            });
-            let table_statuses = database.and_then(|database| match &database.table_statuses {
-                Loadable::Loaded(items) => Some(items.clone()),
-                _ => None,
-            });
-            let routines = database.map(|database| match &database.routines {
-                Loadable::Idle => Loadable::Idle,
-                Loadable::Loading => Loadable::Loading,
-                Loadable::Failed(error) => Loadable::Failed(error.clone()),
-                Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
-            });
+            // Only clone the collection the current page draws: the routines page never touches
+            // the table list and the table/view pages never touch the routine list.
+            let functions_page = self.category == Category::Functions;
+            let tables = (!functions_page)
+                .then(|| {
+                    database.map(|database| match &database.tables {
+                        Loadable::Idle => Loadable::Idle,
+                        Loadable::Loading => Loadable::Loading,
+                        Loadable::Failed(error) => Loadable::Failed(error.clone()),
+                        Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
+                    })
+                })
+                .flatten();
+            let table_statuses = (!functions_page)
+                .then(|| {
+                    database.and_then(|database| match &database.table_statuses {
+                        Loadable::Loaded(items) => Some(items.clone()),
+                        _ => None,
+                    })
+                })
+                .flatten();
+            let routines = functions_page
+                .then(|| {
+                    database.map(|database| match &database.routines {
+                        Loadable::Idle => Loadable::Idle,
+                        Loadable::Loading => Loadable::Loading,
+                        Loadable::Failed(error) => Loadable::Failed(error.clone()),
+                        Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
+                    })
+                })
+                .flatten();
             // A key list is always the detailed key table (键名 / 类型 / TTL / 内存); the SQL
             // tile grid is not one of its layouts.
             let mode = if self.key_value && self.category == Category::Tables {

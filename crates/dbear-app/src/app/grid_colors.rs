@@ -97,16 +97,6 @@ fn like_regex(pattern: &str, case_insensitive: bool) -> Option<Regex> {
         .ok()
 }
 
-/// Compare a cell's text with a rule's value: numeric when both sides are numbers, otherwise
-/// string comparison. Mixed numeric/text pairs are incomparable (`None`).
-fn compare_values(text: &str, rule_value: &str) -> Option<Ordering> {
-    match (parse_number(text), parse_number(rule_value)) {
-        (Some(a), Some(b)) => a.partial_cmp(&b),
-        (None, None) => Some(text.cmp(rule_value)),
-        _ => None,
-    }
-}
-
 /// The foreground/background override a rule or row produces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct RuleColors {
@@ -141,6 +131,9 @@ struct PreparedRule {
     column: usize,
     operator: GridColorOperator,
     value: String,
+    /// `parse_number` cached once for the rule's comparison value, so comparing a cell never
+    /// re-parses the rule text.
+    value_number: Option<f64>,
     range: bool,
     range_min: Option<f64>,
     range_max: Option<f64>,
@@ -187,23 +180,24 @@ impl PreparedRule {
             };
         }
 
+        let compare = |text: &str| -> Option<Ordering> {
+            match (parse_number(text), self.value_number) {
+                (Some(a), Some(b)) => a.partial_cmp(&b),
+                (None, None) => Some(text.cmp(&self.value)),
+                _ => None,
+            }
+        };
         let matched = match self.operator {
-            GridColorOperator::Equals => compare_values(text, &self.value) == Some(Ordering::Equal),
-            GridColorOperator::NotEquals => {
-                compare_values(text, &self.value) != Some(Ordering::Equal)
+            GridColorOperator::Equals => compare(text) == Some(Ordering::Equal),
+            GridColorOperator::NotEquals => compare(text) != Some(Ordering::Equal),
+            GridColorOperator::Greater => compare(text) == Some(Ordering::Greater),
+            GridColorOperator::GreaterEquals => {
+                matches!(compare(text), Some(Ordering::Greater | Ordering::Equal))
             }
-            GridColorOperator::Greater => {
-                compare_values(text, &self.value) == Some(Ordering::Greater)
+            GridColorOperator::Less => compare(text) == Some(Ordering::Less),
+            GridColorOperator::LessEquals => {
+                matches!(compare(text), Some(Ordering::Less | Ordering::Equal))
             }
-            GridColorOperator::GreaterEquals => matches!(
-                compare_values(text, &self.value),
-                Some(Ordering::Greater | Ordering::Equal)
-            ),
-            GridColorOperator::Less => compare_values(text, &self.value) == Some(Ordering::Less),
-            GridColorOperator::LessEquals => matches!(
-                compare_values(text, &self.value),
-                Some(Ordering::Less | Ordering::Equal)
-            ),
             GridColorOperator::Like | GridColorOperator::ILike | GridColorOperator::Regex => self
                 .matcher
                 .as_ref()
@@ -283,6 +277,7 @@ impl PreparedColorRules {
                 column,
                 operator: rule.operator,
                 value: rule.value.clone(),
+                value_number: parse_number(&rule.value),
                 range: rule.range,
                 range_min,
                 range_max,

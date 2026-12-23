@@ -209,6 +209,7 @@ impl GridView {
                 self.find_in_selection = true;
                 self.find_scoped = self.selection_row_scope();
             } else if !text.is_empty() {
+                let text = text.into_owned();
                 self.find_query = text.clone();
                 self.find_input.update(cx, |input, cx| {
                     input.set_text(text, cx);
@@ -555,35 +556,39 @@ impl GridView {
 
     /// The effective text of a displayed cell for matching and replacement: staged edits and
     /// pending inserts participate, SQL NULL reads as the empty string (DBeaver's
-    /// `CommonUtils.toString(null)` / added-row values).
-    pub(super) fn find_cell_text(&self, row: usize, col: usize) -> Option<String> {
+    /// `CommonUtils.toString(null)` / added-row values). Borrows the stored text when it can, so
+    /// a search over a large grid does not allocate a string for every cell it examines.
+    pub(super) fn find_cell_text(
+        &self,
+        row: usize,
+        col: usize,
+    ) -> Option<std::borrow::Cow<'_, str>> {
         match self.row_at(row)? {
             GridRow::Data(data) => {
                 if let Some(staged) = self.state.edits.get(&(data, col)) {
-                    return Some(staged.clone().unwrap_or_default());
+                    return Some(std::borrow::Cow::Borrowed(staged.as_deref().unwrap_or("")));
                 }
                 let source = self.state.source_col(col);
-                Some(
-                    self.state
-                        .rows
-                        .get(data)
-                        .and_then(|values| values.get(source))
-                        .map(|cell| match cell {
-                            CellValue::Null => String::new(),
-                            cell => cell.as_display(),
-                        })
-                        .unwrap_or_default(),
-                )
+                let cell = self
+                    .state
+                    .rows
+                    .get(data)
+                    .and_then(|values| values.get(source));
+                Some(match cell {
+                    None | Some(CellValue::Null) => std::borrow::Cow::Borrowed(""),
+                    Some(CellValue::Text(text)) => std::borrow::Cow::Borrowed(text.as_str()),
+                    Some(other) => std::borrow::Cow::Owned(other.as_display()),
+                })
             }
             GridRow::Insert(index) => {
                 let insert = self.inserts.get(index)?;
-                Some(
+                Some(std::borrow::Cow::Borrowed(
                     insert
                         .values
                         .get(&col)
-                        .and_then(|value| value.clone())
-                        .unwrap_or_default(),
-                )
+                        .and_then(|value| value.as_deref())
+                        .unwrap_or(""),
+                ))
             }
             GridRow::ComplexChild { .. } => None,
         }
@@ -860,7 +865,7 @@ impl GridView {
                 &self.find_replace_text.clone(),
                 self.find_regex,
             );
-            if new_text != old {
+            if new_text.as_str() != old.as_ref() {
                 self.find_stage_cell_text(row, col, &new_text, cx);
             }
             self.find_step(true, false, cx);
@@ -904,7 +909,7 @@ impl GridView {
                     continue;
                 }
                 let new_text = regex_replace(&regex, &old, &replacement, is_regex);
-                if new_text == old {
+                if new_text.as_str() == old.as_ref() {
                     continue;
                 }
                 match self.row_at(row) {

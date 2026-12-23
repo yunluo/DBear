@@ -973,7 +973,7 @@ impl GridView {
             &self.state.frozen_columns,
             &self.state.all_columns,
         );
-        self.state.reproject_fields();
+        self.reproject_fields();
         self.column_scroll = scroll.clamp(0.0, self.grid_scroll_max());
         self.persist_field_layout(cx);
         cx.notify();

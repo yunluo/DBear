@@ -80,7 +80,7 @@ impl GridView {
         if !self.state.frozen_columns.contains(&name) {
             self.state.frozen_columns.push(name);
         }
-        self.state.reproject_fields();
+        self.reproject_fields();
         self.column_scroll = scroll.clamp(0.0, self.grid_scroll_max());
         cx.notify();
     }
@@ -117,7 +117,7 @@ impl GridView {
     /// one still frozen the offset stays in `column_scroll`.
     fn finish_unfreeze(&mut self, cx: &mut Context<'_, Self>) {
         let scroll = self.grid_column_scroll();
-        self.state.reproject_fields();
+        self.reproject_fields();
         if self.state.frozen_columns.is_empty() {
             self.column_scroll = 0.0;
             let y = self.hscroll.offset().y;
@@ -146,7 +146,7 @@ impl GridView {
         // honest for this frame.
         self.state.frozen_columns.retain(|frozen| *frozen != name);
         self.state.field_layout.set_hidden(&name, true);
-        self.state.reproject_fields();
+        self.reproject_fields();
         self.column_scroll = self.column_scroll.min(self.grid_scroll_max());
         cx.notify();
         true

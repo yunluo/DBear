@@ -490,16 +490,36 @@ impl GridView {
             .unwrap_or("")
     }
 
-    /// The parsed expression of virtual column `index`, preferring the grid's cached parse.
-    pub(super) fn virtual_expr_at(&self, index: usize) -> Option<super::grid_expr::VirtualExpr> {
+    /// The display index of `name` (case-insensitive), using the cached column-name index when
+    /// current and falling back to a scan otherwise.
+    fn virtual_column_position(&self, name: &str) -> Option<usize> {
+        if let Some(cached) = self.column_derivatives.as_ref() {
+            return cached.column_index(name);
+        }
+        self.state
+            .columns
+            .iter()
+            .position(|column| column.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Run `f` with the parsed expression of virtual column `index`, borrowing the grid's cached
+    /// parse when it is current and parsing on the fly only as a fallback.
+    fn with_virtual_expr<R>(
+        &self,
+        index: usize,
+        f: impl FnOnce(&super::grid_expr::VirtualExpr) -> R,
+    ) -> Option<R> {
         let column = self.virtual_structure.columns.get(index)?;
         if let Some(cached) = self.column_derivatives.as_ref()
             && cached.matches_structure(&self.virtual_structure)
-            && let Some(expr) = cached.virtual_expr(index)
         {
-            return Some(expr.clone());
+            // The cache was built for this exact virtual structure, so a missing expression
+            // means the expression failed to parse; re-parsing would fail the same way.
+            let expr = cached.virtual_expr(index)?;
+            return Some(f(expr));
         }
-        super::grid_expr::VirtualExpr::parse(&column.expression).ok()
+        let expr = super::grid_expr::VirtualExpr::parse(&column.expression).ok()?;
+        Some(f(&expr))
     }
 
     /// Evaluate `expr` against a grid row's live values (staged edits and pending inserts win, so
@@ -510,11 +530,7 @@ impl GridView {
         origin: GridRow,
     ) -> CellValue {
         let lookup = |name: &str| -> Option<CellValue> {
-            let position = self
-                .state
-                .columns
-                .iter()
-                .position(|column| column.name.eq_ignore_ascii_case(name))?;
+            let position = self.virtual_column_position(name)?;
             match origin {
                 GridRow::Data(data) => {
                     if let Some(edited) = self.state.edits.get(&(data, position)) {
@@ -548,24 +564,27 @@ impl GridView {
         expr.eval(&lookup)
     }
 
+    /// Evaluate virtual column `vindex` against one display row's origin.
+    fn evaluate_virtual_row(&self, vindex: usize, origin: GridRow) -> Option<CellValue> {
+        self.with_virtual_expr(vindex, |expr| {
+            self.evaluate_virtual_on_grid_row(expr, origin)
+        })
+    }
+
     /// Evaluate virtual column `vindex` on display row `row` (data row, pending insert or complex
     /// child).
     pub(super) fn evaluate_virtual_cell_at_row(&self, row: usize, vindex: usize) -> CellValue {
-        let Some(expr) = self.virtual_expr_at(vindex) else {
-            return CellValue::Null;
-        };
         let Some(origin) = self.row_at(row) else {
             return CellValue::Null;
         };
-        self.evaluate_virtual_on_grid_row(&expr, origin)
+        self.evaluate_virtual_row(vindex, origin)
+            .unwrap_or(CellValue::Null)
     }
 
     /// Evaluate virtual column `vindex` on one page data row (ignoring display filters).
     pub(super) fn evaluate_virtual_on_data_row(&self, data: usize, vindex: usize) -> CellValue {
-        let Some(expr) = self.virtual_expr_at(vindex) else {
-            return CellValue::Null;
-        };
-        self.evaluate_virtual_on_grid_row(&expr, GridRow::Data(data))
+        self.evaluate_virtual_row(vindex, GridRow::Data(data))
+            .unwrap_or(CellValue::Null)
     }
 
     /// The page data rows whose value in `filter`'s virtual column is one of its checked values.
@@ -578,16 +597,15 @@ impl GridView {
         else {
             return Vec::new();
         };
-        let Some(expr) = self.virtual_expr_at(vindex) else {
-            return Vec::new();
-        };
         let mut rows = Vec::new();
-        for data in 0..self.state.rows.len() {
-            let value = self.evaluate_virtual_on_grid_row(&expr, GridRow::Data(data));
-            if filter.values.contains(&value.as_display()) {
-                rows.push(data);
+        let _ = self.with_virtual_expr(vindex, |expr| {
+            for data in 0..self.state.rows.len() {
+                let value = self.evaluate_virtual_on_grid_row(expr, GridRow::Data(data));
+                if filter.values.contains(&value.as_display()) {
+                    rows.push(data);
+                }
             }
-        }
+        });
         rows
     }
 
@@ -768,23 +786,29 @@ impl GridView {
         if rules.is_empty() {
             return None;
         }
-        let keys: Vec<Vec<CellValue>> = rows
+        let names = std::sync::Arc::new(
+            columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect::<Vec<_>>(),
+        );
+        let name_index = super::grid_view::ColumnNameIndex::new(names);
+        let keys: Vec<Vec<VirtualSortKey>> = rows
             .iter()
             .map(|row| {
                 rules
                     .iter()
                     .map(|(expr, _)| match expr {
-                        Some(expr) => expr.eval(&|name| {
+                        Some(expr) => VirtualSortKey::new(&expr.eval(&|name| {
                             Some(
-                                columns
-                                    .iter()
-                                    .position(|column| column.name.eq_ignore_ascii_case(name))
+                                name_index
+                                    .get(name)
                                     .and_then(|position| row.get(position))
                                     .cloned()
                                     .unwrap_or(CellValue::Null),
                             )
-                        }),
-                        None => CellValue::Null,
+                        })),
+                        None => VirtualSortKey::null(),
                     })
                     .collect()
             })
@@ -793,8 +817,7 @@ impl GridView {
         let mut order: Vec<usize> = (0..rows.len()).collect();
         order.sort_by(|&left, &right| {
             for (index, descending) in descending.iter().enumerate() {
-                let mut ordering =
-                    compare_virtual_sort_values(&keys[left][index], &keys[right][index]);
+                let mut ordering = keys[left][index].compare(&keys[right][index]);
                 if *descending {
                     ordering = ordering.reverse();
                 }
@@ -808,36 +831,72 @@ impl GridView {
     }
 }
 
+/// The precomputed comparison inputs of one virtual sort key value: doing the `as_display`,
+/// numeric parse and lowercase once per row instead of on every comparison keeps the sort free
+/// of allocations in its O(n log n) comparator.
+#[derive(Clone)]
+struct VirtualSortKey {
+    is_null: bool,
+    number: Option<f64>,
+    lower: String,
+}
+
+impl VirtualSortKey {
+    fn null() -> Self {
+        Self {
+            is_null: true,
+            number: None,
+            lower: String::new(),
+        }
+    }
+
+    fn new(value: &CellValue) -> Self {
+        if matches!(value, CellValue::Null) {
+            return Self::null();
+        }
+        let text = value.as_display();
+        let number = text.trim().parse::<f64>().ok();
+        let lower = text.to_lowercase();
+        Self {
+            is_null: false,
+            number,
+            lower,
+        }
+    }
+
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if self.is_null && other.is_null {
+            return Ordering::Equal;
+        }
+        if self.is_null {
+            return Ordering::Greater;
+        }
+        if other.is_null {
+            return Ordering::Less;
+        }
+        if let (Some(left), Some(right)) = (self.number, other.number) {
+            return left.partial_cmp(&right).unwrap_or(Ordering::Equal);
+        }
+        self.lower.cmp(&other.lower)
+    }
+}
+
 /// DBeaver's `DBUtils.compareDataValues`: NULL sorts after non-NULL values ascending, numbers
 /// compare numerically, everything else case-insensitively as text.
+#[cfg(test)]
 fn compare_virtual_sort_values(left: &CellValue, right: &CellValue) -> std::cmp::Ordering {
-    let left_null = matches!(left, CellValue::Null);
-    let right_null = matches!(right, CellValue::Null);
-    if left_null && right_null {
-        return std::cmp::Ordering::Equal;
-    }
-    if left_null {
-        return std::cmp::Ordering::Greater;
-    }
-    if right_null {
-        return std::cmp::Ordering::Less;
-    }
-    let left_text = left.as_display();
-    let right_text = right.as_display();
-    if let (Ok(left_number), Ok(right_number)) = (
-        left_text.trim().parse::<f64>(),
-        right_text.trim().parse::<f64>(),
-    ) {
-        return left_number
-            .partial_cmp(&right_number)
-            .unwrap_or(std::cmp::Ordering::Equal);
-    }
-    left_text.to_lowercase().cmp(&right_text.to_lowercase())
+    VirtualSortKey::new(left).compare(&VirtualSortKey::new(right))
 }
 
 impl AppView {
     /// The virtual structure remembered for a grid's table (empty when none is configured).
     pub(super) fn virtual_structure_for_state(&self, state: &GridState) -> GridVirtualStructure {
+        // Most sessions have no virtual structures at all: skip the per-frame composite key
+        // allocation and map lookup in that common case.
+        if self.grid_virtual_structures.is_empty() {
+            return GridVirtualStructure::default();
+        }
         virtual_structure_key_for_state(state)
             .and_then(|key| self.grid_virtual_structures.get(&key).cloned())
             .unwrap_or_default()

@@ -795,6 +795,10 @@ impl OdbcApi {
         on_row: &mut dyn FnMut(Vec<CellValue>) -> Result<(), String>,
     ) -> Result<(), String> {
         let count = types.len();
+        // Reused across every cell of the result set: each cell used to allocate and zero a fresh
+        // 2 KB text chunk / 4 KB binary chunk even when it was NULL or a few bytes long.
+        let mut text_chunk = vec![0u16; 1024];
+        let mut binary_chunk = vec![0u8; 4096];
         loop {
             // SAFETY: `stmt` is live.
             let fetch = unsafe { (self.fetch)(stmt) };
@@ -807,27 +811,45 @@ impl OdbcApi {
             let mut values = Vec::with_capacity(count);
             for index in 1..=count as u16 {
                 let data_type = types.get(index as usize - 1).copied().unwrap_or(0);
-                values.push(self.read_column(stmt, index, data_type)?);
+                values.push(self.read_column(
+                    stmt,
+                    index,
+                    data_type,
+                    &mut text_chunk,
+                    &mut binary_chunk,
+                )?);
             }
             on_row(values)?;
         }
         Ok(())
     }
 
-    fn read_column(&self, stmt: Hstmt, index: u16, data_type: i16) -> Result<CellValue, String> {
+    fn read_column(
+        &self,
+        stmt: Hstmt,
+        index: u16,
+        data_type: i16,
+        text_chunk: &mut [u16],
+        binary_chunk: &mut [u8],
+    ) -> Result<CellValue, String> {
         if is_binary_type(data_type) {
-            self.read_binary_column(stmt, index)
+            self.read_binary_column(stmt, index, binary_chunk)
         } else {
-            self.read_text_column(stmt, index)
+            self.read_text_column(stmt, index, text_chunk)
         }
     }
 
     /// Read a character/other column as text. The driver NUL-terminates every chunk, so the chunk
     /// is truncated at its NUL instead of trusting the indicator: some drivers report the *total*
     /// length on every partial call, which used to append stale bytes from the previous chunk.
-    fn read_text_column(&self, stmt: Hstmt, index: u16) -> Result<CellValue, String> {
+    fn read_text_column(
+        &self,
+        stmt: Hstmt,
+        index: u16,
+        chunk: &mut [u16],
+    ) -> Result<CellValue, String> {
         let mut units: Vec<u16> = Vec::new();
-        let mut chunk = vec![0u16; 1024];
+        chunk.fill(0);
         loop {
             let mut indicator: isize = 0;
             // SAFETY: `stmt` is live and the chunk is valid for its byte length.
@@ -864,9 +886,14 @@ impl OdbcApi {
 
     /// Read a binary column as raw bytes. Fetching a `BLOB`/`IMAGE`/`BYTEA` value as text used to
     /// run every byte through a UTF-16 conversion, losing (or corrupting) the data.
-    fn read_binary_column(&self, stmt: Hstmt, index: u16) -> Result<CellValue, String> {
+    fn read_binary_column(
+        &self,
+        stmt: Hstmt,
+        index: u16,
+        chunk: &mut [u8],
+    ) -> Result<CellValue, String> {
         let mut bytes: Vec<u8> = Vec::new();
-        let mut chunk = vec![0u8; 4096];
+        chunk.fill(0);
         loop {
             let mut indicator: isize = 0;
             // SAFETY: `stmt` is live and the chunk is valid for its byte length.

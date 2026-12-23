@@ -729,6 +729,7 @@ impl GridView {
                         );
                         grid.state
                             .install_page(page.columns, page.rows, widths, page.row_keys);
+                        grid.invalidate_column_derivatives();
                         // The virtual-column value filter is client-side over the loaded rows, so
                         // a reload recomputes which rows it keeps.
                         grid.refresh_filtered_data_rows();
@@ -1039,6 +1040,7 @@ impl GridView {
                             widths,
                             Vec::new(),
                         );
+                        grid.invalidate_column_derivatives();
                         grid.open_requested_new_row(cx);
                         let grouping_rebuilt = grid.sync_grouping_with_base(cx);
                         if !grouping_rebuilt

@@ -35,10 +35,10 @@ pub(crate) use text_input::{InputDecorator, TextInput, TextInputOptions, TextKey
 pub(crate) use titlebar::{action_cluster, bar_title, title_bar, window_options, window_title_bar};
 pub(super) use views::{
     ColumnGrid, DETAIL_BADGE_SIZE, DetailColumns, DetailList, DetailScroll, DetailSort, SortKey,
-    ViewMode, approx_text_width, detail_cell_text, detail_column_width, detail_content_width,
-    detail_header_cell, detail_header_column, detail_header_row, detail_row, grid_column,
-    grid_columns, grid_item_sized, grid_item_width, leading_icon_badge, marquee_rect, rename_field,
-    reveal_vertically, tag_chip, view_mode_toggle,
+    ViewMode, approx_text_wider_than, approx_text_width, detail_cell_text, detail_column_width,
+    detail_content_width, detail_header_cell, detail_header_column, detail_header_row, detail_row,
+    grid_column, grid_columns, grid_item_sized, grid_item_width, leading_icon_badge, marquee_rect,
+    rename_field, reveal_vertically, tag_chip, view_mode_toggle,
 };
 
 /// Blend `over` onto `base` by `percent` (0–100), matching the theme's derived-color rule.

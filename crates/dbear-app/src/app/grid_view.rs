@@ -155,6 +155,12 @@ impl ColumnDerivatives {
     pub(super) fn has_fk(&self, col: usize) -> bool {
         self.fk_map.contains_key(&col)
     }
+
+    /// The first display index whose column name matches `name` case-insensitively (using the
+    /// cached lookup built alongside the display columns).
+    pub(super) fn column_index(&self, name: &str) -> Option<usize> {
+        self.name_index.get(name)
+    }
 }
 
 /// Case-insensitive ASCII lookup of a display column name to its first display index. Matches
@@ -169,7 +175,7 @@ pub(super) struct ColumnNameIndex {
 }
 
 impl ColumnNameIndex {
-    fn new(names: Arc<Vec<String>>) -> Self {
+    pub(super) fn new(names: Arc<Vec<String>>) -> Self {
         let mut buckets: std::collections::HashMap<u64, Vec<usize>> =
             std::collections::HashMap::with_capacity(names.len());
         for (index, name) in names.iter().enumerate() {
@@ -181,7 +187,7 @@ impl ColumnNameIndex {
         Self { buckets, names }
     }
 
-    fn get(&self, name: &str) -> Option<usize> {
+    pub(super) fn get(&self, name: &str) -> Option<usize> {
         let bucket = self.buckets.get(&ascii_lower_hash(name))?;
         bucket
             .iter()
@@ -202,6 +208,18 @@ fn ascii_lower_hash(name: &str) -> u64 {
 }
 
 impl GridView {
+    /// Re-project the field layout and drop the render derivative cache, which is keyed on the
+    /// previous display column order.
+    pub(super) fn reproject_fields(&mut self) {
+        self.state.reproject_fields();
+        self.column_derivatives = None;
+    }
+
+    /// Drop the cached column derivatives after replacing the grid's columns/rows.
+    pub(super) fn invalidate_column_derivatives(&mut self) {
+        self.column_derivatives = None;
+    }
+
     /// The key-value detail header above the grid: type badge, key name, type, TTL and memory.
     /// Shown only for a Redis key (a SQL table grid has no `key_status`).
     fn render_key_header(&self, theme: Theme) -> AnyElement {
@@ -1908,9 +1926,8 @@ impl Render for GridView {
                             // DBeaver's complex-column display (`formatValue`): an empty array
                             // renders blank and an expanded non-empty array renders `[N]`; a
                             // collapsed array / composite renders its native literal text.
-                            let mut complex_display = display.clone();
                             let mut complex_state: Option<CellComplexState> = None;
-                            let mut is_complex = false;
+                            let mut complex_display: Option<String> = None;
                             if complex_enabled
                                 && insert.is_none()
                                 && let Some(data) = data_row
@@ -1923,7 +1940,6 @@ impl Render for GridView {
                                     ty,
                                 )
                             {
-                                is_complex = true;
                                 let expanded = grid_complex::complex_cell_expanded(
                                     &complex_expanded,
                                     data,
@@ -1935,7 +1951,6 @@ impl Render for GridView {
                                     None,
                                     expanded,
                                 );
-                                complex_display = view.display;
                                 let count = parsed.child_count();
                                 if count > 0 {
                                     complex_state = Some(CellComplexState {
@@ -1943,24 +1958,34 @@ impl Render for GridView {
                                         expanded,
                                     });
                                 }
+                                complex_display = Some(view.display);
                             }
-                            let multiline = complex_display.contains(['\r', '\n', '\t']);
                             // Keep the native literal for the full-value tooltip of a complex
-                            // cell even when the painted text switched to `[N]`.
-                            let tooltip_source = if is_complex {
-                                display
-                            } else {
-                                complex_display.clone()
+                            // cell even when the painted text switched to `[N]`; plain cells only
+                            // clone the display text when a tooltip actually needs it.
+                            let (display, raw_text) = match complex_display {
+                                Some(painted) => {
+                                    let multiline = painted.contains(['\r', '\n', '\t']);
+                                    let painted_text = if multiline {
+                                        single_line(&painted)
+                                    } else {
+                                        painted
+                                    };
+                                    (painted_text, Some(display))
+                                }
+                                None => {
+                                    let multiline = display.contains(['\r', '\n', '\t']);
+                                    let raw_text =
+                                        (show_whitespace || multiline).then(|| display.clone());
+                                    let display = if multiline {
+                                        single_line(&display)
+                                    } else {
+                                        display
+                                    };
+                                    (display, raw_text)
+                                }
                             };
-                            raw_texts.push(
-                                (show_whitespace || multiline || is_complex)
-                                    .then_some(tooltip_source),
-                            );
-                            let display = if multiline {
-                                single_line(&complex_display)
-                            } else {
-                                complex_display
-                            };
+                            raw_texts.push(raw_text);
                             display_texts.push(display);
                             null_flags.push(is_null);
                             complex_states.push(complex_state);
@@ -2274,7 +2299,10 @@ impl Render for GridView {
                             // The displayed text was resolved in the row's pre-pass (rules need
                             // every column before rendering); needed before the background so the
                             // find session and same-value marking can test it.
-                            let mut display = display_texts.get(index).cloned().unwrap_or_default();
+                            let mut display = display_texts
+                                .get_mut(index)
+                                .map(std::mem::take)
+                                .unwrap_or_default();
                             // DBeaver's BooleanStyleSet: when booleans are shown as checkboxes,
                             // the style set decides between the check icons and custom text per
                             // state (checked / unchecked / NULL), including that state's
@@ -2486,13 +2514,14 @@ impl Render for GridView {
                                 };
                                 let link_extra = if hyperlink { 16.0 } else { 0.0 };
                                 let available = (width - 12.0 - fk_extra - link_extra).max(1.0);
-                                let too_wide =
-                                    ui::approx_text_width(text.lines().next().unwrap_or(""))
-                                        > available;
+                                let too_wide = ui::approx_text_wider_than(
+                                    text.lines().next().unwrap_or(""),
+                                    available,
+                                );
                                 let multiline = text.contains(['\n', '\r']);
                                 (too_wide || multiline).then(|| {
                                     let mut tip: String = text.chars().take(250).collect();
-                                    if text.chars().count() > 250 {
+                                    if text.chars().nth(250).is_some() {
                                         tip.push_str("...");
                                     }
                                     tip

@@ -404,6 +404,44 @@ impl CellSelection {
         }
         cols.into_iter().collect()
     }
+
+    /// The number of distinct row indices covered by any range, without materializing them.
+    pub fn distinct_row_count(&self) -> usize {
+        distinct_interval_count(self.ranges.iter().map(|range| range.rows()))
+    }
+
+    /// The number of distinct column indices covered by any range, without materializing them.
+    pub fn distinct_col_count(&self) -> usize {
+        distinct_interval_count(self.ranges.iter().map(|range| range.cols()))
+    }
+}
+
+/// Count the integer indices covered by closed `(start, end)` intervals, merging overlaps so
+/// callers never build a per-index set for a whole-grid selection.
+fn distinct_interval_count<I>(intervals: I) -> usize
+where
+    I: Iterator<Item = (usize, usize)>,
+{
+    let mut sorted: Vec<(usize, usize)> = intervals.collect();
+    sorted.sort_unstable();
+    let mut count = 0usize;
+    let mut current: Option<(usize, usize)> = None;
+    for (start, end) in sorted {
+        match current {
+            Some((run_start, run_end)) if start <= run_end.saturating_add(1) => {
+                current = Some((run_start, run_end.max(end)));
+            }
+            Some((run_start, run_end)) => {
+                count += run_end - run_start + 1;
+                current = Some((start, end));
+            }
+            None => current = Some((start, end)),
+        }
+    }
+    if let Some((start, end)) = current {
+        count += end - start + 1;
+    }
+    count
 }
 
 /// Which sub-tab of a routine editor is showing.
@@ -2816,6 +2854,26 @@ mod tests {
             "SELECT * FROM [app].[dbo].[users] WHERE [name] = 'ann' ORDER BY [id] DESC \
              OFFSET 0 ROWS FETCH NEXT 20 ROWS ONLY"
         );
+    }
+
+    #[test]
+    fn distinct_selection_counts_match_index_lists_for_overlapping_ranges() {
+        let mut selection = CellSelection::single((0, 0), (3, 2));
+        selection.ranges.push(CellRange {
+            anchor: (6, 4),
+            cursor: (2, 1),
+        });
+        assert_eq!(
+            selection.distinct_row_count(),
+            selection.row_indices().len()
+        );
+        assert_eq!(
+            selection.distinct_col_count(),
+            selection.col_indices().len()
+        );
+        assert_eq!(selection.distinct_row_count(), 7);
+        assert_eq!(selection.distinct_col_count(), 5);
+        assert_eq!(distinct_interval_count(std::iter::empty()), 0);
     }
 
     #[test]

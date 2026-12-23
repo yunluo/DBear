@@ -1040,6 +1040,23 @@ pub(crate) fn approx_text_width(text: &str) -> f32 {
         .sum()
 }
 
+/// Whether `text` measures wider than `limit` at the same metrics as [`approx_text_width`],
+/// stopping as soon as the limit is crossed so a long cell value never needs a full scan.
+pub(crate) fn approx_text_wider_than(text: &str, limit: f32) -> bool {
+    let mut width = 0.0;
+    for character in text.chars() {
+        width += if is_wide_character(character) {
+            13.0
+        } else {
+            7.5
+        };
+        if width > limit {
+            return true;
+        }
+    }
+    false
+}
+
 /// The tile width for a 平铺网格 whose longest name is `longest` pixels wide: the default/minimum
 /// plus the leading icon, the gap and the horizontal padding, capped at
 /// [`GRID_ITEM_MAX_WIDTH`]. The extra room keeps a name measured by [`approx_text_width`] from

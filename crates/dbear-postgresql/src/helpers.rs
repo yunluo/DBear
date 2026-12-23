@@ -624,25 +624,55 @@ pub(crate) fn cell_from_text(type_name: &str, text: String) -> CellValue {
 
 /// Map a value read from a `::text` projection to a [`CellValue`], using the column's
 /// `format_type` (e.g. `integer`, `boolean`, `numeric(10,2)`, `timestamp with time zone`).
+#[cfg(test)]
 pub(crate) fn cell_from_format_type(format_type: &str, text: String) -> CellValue {
+    format_type_decoder(format_type).decode(text)
+}
+
+/// The decoder `cell_from_format_type` selects for a column's `format_type`, resolved once per
+/// column so a result set never re-parses the type name for every cell.
+#[derive(Clone, Copy)]
+pub(crate) enum FormatTypeDecoder {
+    Boolean,
+    Int,
+    Uint,
+    Float,
+    Bytea,
+    Text,
+}
+
+pub(crate) fn format_type_decoder(format_type: &str) -> FormatTypeDecoder {
     let base = format_type.trim();
     let base = base.split('(').next().unwrap_or(base).trim();
     match base {
-        "boolean" => CellValue::Bool(text == "t" || text.eq_ignore_ascii_case("true")),
-        "smallint" | "integer" | "bigint" => match text.trim().parse::<i64>() {
-            Ok(value) => CellValue::Int(value),
-            Err(_) => CellValue::Text(text),
-        },
-        "oid" | "xid" | "cid" => match text.trim().parse::<u64>() {
-            Ok(value) => CellValue::Uint(value),
-            Err(_) => CellValue::Text(text),
-        },
-        "real" | "double precision" => match text.trim().parse::<f64>() {
-            Ok(value) => CellValue::Float(value),
-            Err(_) => CellValue::Text(text),
-        },
-        "bytea" => decode_bytea_text(&text),
-        _ => CellValue::Text(text),
+        "boolean" => FormatTypeDecoder::Boolean,
+        "smallint" | "integer" | "bigint" => FormatTypeDecoder::Int,
+        "oid" | "xid" | "cid" => FormatTypeDecoder::Uint,
+        "real" | "double precision" => FormatTypeDecoder::Float,
+        "bytea" => FormatTypeDecoder::Bytea,
+        _ => FormatTypeDecoder::Text,
+    }
+}
+
+impl FormatTypeDecoder {
+    pub(crate) fn decode(self, text: String) -> CellValue {
+        match self {
+            Self::Boolean => CellValue::Bool(text == "t" || text.eq_ignore_ascii_case("true")),
+            Self::Int => match text.trim().parse::<i64>() {
+                Ok(value) => CellValue::Int(value),
+                Err(_) => CellValue::Text(text),
+            },
+            Self::Uint => match text.trim().parse::<u64>() {
+                Ok(value) => CellValue::Uint(value),
+                Err(_) => CellValue::Text(text),
+            },
+            Self::Float => match text.trim().parse::<f64>() {
+                Ok(value) => CellValue::Float(value),
+                Err(_) => CellValue::Text(text),
+            },
+            Self::Bytea => decode_bytea_text(&text),
+            Self::Text => CellValue::Text(text),
+        }
     }
 }
 
@@ -651,14 +681,13 @@ fn decode_bytea_text(text: &str) -> CellValue {
     if let Some(hex) = text.strip_prefix("\\x")
         && hex.len() % 2 == 0
     {
-        let mut bytes = Vec::with_capacity(hex.len() / 2);
-        let chars: Vec<char> = hex.chars().collect();
+        let input = hex.as_bytes();
+        let mut bytes = Vec::with_capacity(input.len() / 2);
         let mut ok = true;
-        for pair in chars.chunks(2) {
-            let value = u8::from_str_radix(&format!("{}{}", pair[0], pair[1]), 16);
-            match value {
-                Ok(byte) => bytes.push(byte),
-                Err(_) => {
+        for pair in input.chunks_exact(2) {
+            match (hex_nibble(pair[0]), hex_nibble(pair[1])) {
+                (Some(high), Some(low)) => bytes.push((high << 4) | low),
+                _ => {
                     ok = false;
                     break;
                 }
@@ -669,6 +698,15 @@ fn decode_bytea_text(text: &str) -> CellValue {
         }
     }
     CellValue::Text(text.to_string())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Render one decoded cell as a PostgreSQL SQL literal, for the backup container.
@@ -693,10 +731,11 @@ pub(crate) fn render_literal(value: &CellValue) -> String {
         }
         CellValue::Text(text) => quote_literal(text),
         CellValue::Bytes(bytes) => {
+            use std::fmt::Write;
             let mut hex = String::with_capacity(bytes.len() * 2 + 3);
             hex.push_str("'\\x");
             for byte in bytes {
-                hex.push_str(&format!("{byte:02x}"));
+                let _ = write!(hex, "{byte:02x}");
             }
             hex.push('\'');
             hex
@@ -998,6 +1037,22 @@ mod tests {
         assert!(matches!(
             cell_from_text("BYTEA", "\\x0aff".into()),
             CellValue::Bytes(bytes) if bytes == vec![0x0a, 0xff]
+        ));
+    }
+
+    #[test]
+    fn decodes_bytea_hex_and_keeps_invalid_text() {
+        assert!(matches!(
+            decode_bytea_text("\\x0AFF"),
+            CellValue::Bytes(bytes) if bytes == vec![0x0a, 0xff]
+        ));
+        assert!(matches!(
+            decode_bytea_text("\\x0g"),
+            CellValue::Text(text) if text == "\\x0g"
+        ));
+        assert!(matches!(
+            decode_bytea_text("\\x0"),
+            CellValue::Text(text) if text == "\\x0"
         ));
     }
 

@@ -4597,21 +4597,22 @@ impl AppView {
                 (TabKey::Design(design.read(cx).id), TabTarget::Design(index))
             }),
         );
+        let mut targets: std::collections::HashMap<TabKey, TabTarget> =
+            std::collections::HashMap::with_capacity(present.len());
+        for (key, target) in &present {
+            targets.insert(*key, *target);
+        }
         let mut sequence = self.tab_sequence.borrow_mut();
-        sequence.retain(|key| present.iter().any(|(present, _)| present == key));
+        sequence.retain(|key| targets.contains_key(key));
+        let mut in_sequence: std::collections::HashSet<TabKey> = sequence.iter().copied().collect();
         for (key, _) in &present {
-            if !sequence.contains(key) {
+            if in_sequence.insert(*key) {
                 sequence.push(*key);
             }
         }
         sequence
             .iter()
-            .filter_map(|key| {
-                present
-                    .iter()
-                    .find(|(present, _)| present == key)
-                    .map(|(_, target)| *target)
-            })
+            .filter_map(|key| targets.get(key).copied())
             .collect()
     }
 

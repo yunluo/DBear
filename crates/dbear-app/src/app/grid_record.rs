@@ -816,11 +816,11 @@ impl GridView {
     /// Keep record view consistent with the page after a reload, a field layout change or a
     /// save: drop records/selection cells that no longer exist and clamp the pan.
     pub(super) fn sync_record_view(&mut self) {
-        let rows = self.display_row_count();
-        let cols = self.state.visible_columns;
         if self.record_view.is_none() {
             return;
         }
+        let rows = self.display_row_count();
+        let cols = self.state.visible_columns;
         if rows == 0 || cols == 0 || self.state.columns.is_empty() {
             self.record_view = None;
             return;

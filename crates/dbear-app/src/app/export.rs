@@ -618,9 +618,9 @@ impl AppView {
             })
             .collect();
         let combined = sources.len() > 1;
-        let snapshots: BTreeMap<String, ExportSnapshot> = sources
+        let snapshots: BTreeMap<String, std::sync::Arc<ExportSnapshot>> = sources
             .into_iter()
-            .map(|source| (source.name.clone(), source))
+            .map(|source| (source.name.clone(), std::sync::Arc::new(source)))
             .collect();
 
         let weak = cx.weak_entity();
@@ -1456,8 +1456,12 @@ impl AppView {
             if combined {
                 // One workbook, one sheet per selected query result. All sources are already in
                 // memory, so the sheet data is projected here and written in one `save`.
-                let mut sheets_data: Vec<(String, Vec<String>, Vec<String>, Vec<Vec<CellValue>>)> =
-                    Vec::new();
+                let mut sheets_data: Vec<(
+                    String,
+                    Vec<String>,
+                    Vec<String>,
+                    std::sync::Arc<Vec<Vec<CellValue>>>,
+                )> = Vec::new();
                 let mut stop = false;
                 for plan in plans {
                     if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1509,14 +1513,18 @@ impl AppView {
                         }
                     };
                     let identity = projection_is_identity(&projection, snapshot.columns.len());
-                    let rows: Vec<Vec<CellValue>> = if identity {
-                        snapshot.rows.as_ref().clone()
+                    let rows: std::sync::Arc<Vec<Vec<CellValue>>> = if identity {
+                        // The snapshot already owns an immutable row buffer; share it instead of
+                        // deep-cloning every row into the workbook sheet list.
+                        snapshot.rows.clone()
                     } else {
-                        snapshot
-                            .rows
-                            .iter()
-                            .map(|row| project_export_row(row, &snapshot.columns, &projection))
-                            .collect()
+                        std::sync::Arc::new(
+                            snapshot
+                                .rows
+                                .iter()
+                                .map(|row| project_export_row(row, &snapshot.columns, &projection))
+                                .collect(),
+                        )
                     };
                     let written = rows.len();
                     sheets_data.push((name, columns, column_types, rows));
@@ -1539,7 +1547,7 @@ impl AppView {
                             name,
                             columns,
                             column_types,
-                            rows,
+                            rows: rows.as_slice(),
                         })
                         .collect();
                     match write_workbook(Path::new(&workbook_path), &sheets, options) {

@@ -1206,7 +1206,7 @@ struct ExportPlan {
     filter: Vec<FilterNode>,
     /// The table's virtual (expression) columns, evaluated client-side for each exported row.
     virtual_columns: Vec<dbear_config::VirtualColumn>,
-    snapshot: Option<ExportSnapshot>,
+    snapshot: Option<std::sync::Arc<ExportSnapshot>>,
 }
 
 /// The P3 field selection of one table.
@@ -1374,7 +1374,7 @@ struct ExportWizard {
     fields: BTreeMap<String, ExportFields>,
     /// In-memory sources, keyed by the same name as `tables`. A table without an entry is paged
     /// from the server while the export runs.
-    snapshots: BTreeMap<String, ExportSnapshot>,
+    snapshots: BTreeMap<String, std::sync::Arc<ExportSnapshot>>,
     /// Per-table WHERE carried from the table grid a live export was opened over, so
     /// "all records" exports the filtered result rather than the whole table.
     table_filters: BTreeMap<String, Vec<FilterNode>>,
@@ -1985,7 +1985,7 @@ enum TabKey {
     Design(u64),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TabTarget {
     Grid(usize),
     Query(usize),
@@ -3353,7 +3353,7 @@ pub struct AppView {
     /// Cached 变量 panel rows per query tab (`sql_revision`, MySQL lexer, rows). Cleared when the
     /// tab's remembered parameter values change (Bind parameters submit).
     query_variables_cache:
-        std::collections::HashMap<u64, (u64, bool, Vec<query_panels::SqlVariableRow>)>,
+        std::collections::HashMap<u64, (u64, bool, std::rc::Rc<Vec<query_panels::SqlVariableRow>>)>,
     /// Cached 大纲 panel entries per query tab (`sql_revision`, MySQL lexer, dialect, entries).
     query_outline_cache: std::collections::HashMap<
         u64,
@@ -3361,7 +3361,7 @@ pub struct AppView {
             u64,
             bool,
             dbear_core::DriverDialect,
-            Vec<query_panels::OutlineEntry>,
+            std::rc::Rc<Vec<query_panels::OutlineEntry>>,
         ),
     >,
     /// Debounce generation for the per-keystroke completion-catalog warm (`on_query_editor_changed`

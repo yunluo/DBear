@@ -19,8 +19,8 @@ use sqlx::{AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, 
 use sqlx::{Postgres, pool::PoolConnection};
 
 use crate::helpers::{
-    build_fetch_page_sql, cell_from_format_type, decode_text_cell_with_type, filter_clause,
-    qualify, quote_identifier, split_qualified, split_statements,
+    build_fetch_page_sql, decode_text_cell_with_type, filter_clause, format_type_decoder, qualify,
+    quote_identifier, split_qualified, split_statements,
 };
 
 /// The largest number of lazily-created (non-default) per-database pools kept alive at once.
@@ -694,14 +694,18 @@ impl Connection for PostgresConnection {
         }
         let rows = query.fetch_all(&pool).await.map_err(map_query_error)?;
 
+        let decoders: Vec<_> = columns
+            .iter()
+            .map(|column| format_type_decoder(&column.data_type))
+            .collect();
         let mut decoded = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut values = Vec::with_capacity(columns.len());
-            for (index, column) in columns.iter().enumerate() {
+            for (index, decoder) in decoders.iter().enumerate() {
                 let value = row
                     .try_get::<Option<String>, _>(index)
                     .unwrap_or(None)
-                    .map(|text| cell_from_format_type(&column.data_type, text))
+                    .map(|text| decoder.decode(text))
                     .unwrap_or(CellValue::Null);
                 values.push(value);
             }

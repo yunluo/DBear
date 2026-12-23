@@ -987,7 +987,13 @@ impl AppView {
                         engine: wizard.engine,
                         source: fields.source.clone(),
                         rows: fields.rows.clone(),
-                        columns: fields.mapping_columns(),
+                        columns: fields
+                            .mapping_columns()
+                            .into_iter()
+                            .map(|(index, target, data_type)| {
+                                (index, target, NormalizeKind::for_type(&data_type))
+                            })
+                            .collect(),
                         primary_key: fields.primary_key.clone(),
                     })
                 })
@@ -2039,8 +2045,9 @@ struct ImportRunSheet {
     engine: TargetEngine,
     source: Vec<String>,
     rows: Vec<Vec<Option<String>>>,
-    /// `(source column index, destination column, destination type)`.
-    columns: Vec<(usize, String, String)>,
+    /// `(source column index, destination column, normalisation kind)`; the destination type is
+    /// classified once here instead of on every imported cell.
+    columns: Vec<(usize, String, NormalizeKind)>,
     primary_key: Vec<String>,
 }
 
@@ -2051,9 +2058,9 @@ impl ImportRunSheet {
         let values = self
             .columns
             .iter()
-            .filter_map(|(index, target, data_type)| {
+            .filter_map(|(index, target, kind)| {
                 row.get(*index).cloned().map(|value| {
-                    let value = value.map(|value| normalize_value(&value, data_type, self.engine));
+                    let value = value.map(|value| normalize_owned(value, *kind, self.engine));
                     (target.clone(), value)
                 })
             })
@@ -2081,46 +2088,76 @@ fn create_columns(plan: &ImportRunSheet) -> Vec<ColumnDef> {
     columns
 }
 
+/// Which date/time canonicalisation a destination column needs, classified from its type once
+/// when the import plan is built.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NormalizeKind {
+    None,
+    Date,
+    Timestamp,
+    Time,
+}
+
+impl NormalizeKind {
+    fn for_type(data_type: &str) -> Self {
+        let base = data_type
+            .split('(')
+            .next()
+            .unwrap_or(data_type)
+            .trim()
+            .to_ascii_lowercase();
+        if base == "date" {
+            Self::Date
+        } else if matches!(
+            base.as_str(),
+            "datetime" | "datetime2" | "datetimeoffset" | "smalldatetime" | "timestamp"
+        ) || base.starts_with("timestamp ")
+        {
+            Self::Timestamp
+        } else if base == "time" || base.starts_with("time ") {
+            Self::Time
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// Normalise a text value for a destination column: date/time columns get the canonical form
 /// the engine accepts (text sources use many conventions, e.g. `26/6/2025`; Oracle DATE needs a
 /// time part and TIMESTAMP a fractional part because of how the Oracle driver binds them),
 /// everything else is left untouched. An unparseable value is passed through so the server reports
 /// it rather than the wizard silently dropping data.
+#[cfg(test)]
 fn normalize_value(value: &str, data_type: &str, engine: TargetEngine) -> String {
-    let base = data_type
-        .split('(')
-        .next()
-        .unwrap_or(data_type)
-        .trim()
-        .to_ascii_lowercase();
-    if base == "date" {
-        return parse_date_value(value)
+    normalize_owned(
+        value.to_string(),
+        NormalizeKind::for_type(data_type),
+        engine,
+    )
+}
+
+/// The owned-value form used by the import loop: non-temporal columns keep the string as-is.
+fn normalize_owned(value: String, kind: NormalizeKind, engine: TargetEngine) -> String {
+    match kind {
+        NormalizeKind::None => value,
+        NormalizeKind::Date => parse_date_value(&value)
             .map(|parsed| match engine {
                 // Oracle DATE carries a time component and the driver binds it through
                 // TO_DATE(.., 'YYYY-MM-DD HH24:MI:SS'), so a date-only string would fail.
                 TargetEngine::Oracle => parsed.format("%Y-%m-%d %H:%M:%S").to_string(),
                 _ => parsed.format("%Y-%m-%d").to_string(),
             })
-            .unwrap_or_else(|| value.to_string());
-    }
-    let timestamp = matches!(
-        base.as_str(),
-        "datetime" | "datetime2" | "datetimeoffset" | "smalldatetime" | "timestamp"
-    ) || base.starts_with("timestamp ");
-    if timestamp {
-        return parse_date_value(value)
+            .unwrap_or(value),
+        NormalizeKind::Timestamp => parse_date_value(&value)
             .map(|parsed| match engine {
                 TargetEngine::Oracle => parsed.format("%Y-%m-%d %H:%M:%S.000000").to_string(),
                 _ => parsed.format("%Y-%m-%d %H:%M:%S").to_string(),
             })
-            .unwrap_or_else(|| value.to_string());
-    }
-    if base == "time" || base.starts_with("time ") {
-        return parse_date_value(value)
+            .unwrap_or(value),
+        NormalizeKind::Time => parse_date_value(&value)
             .map(|parsed| parsed.format("%H:%M:%S").to_string())
-            .unwrap_or_else(|| value.to_string());
+            .unwrap_or(value),
     }
-    value.to_string()
 }
 
 /// Parse a date/time string with `dtparse` (a port of Python's `dateutil`), day-first so
@@ -2309,8 +2346,8 @@ mod tests {
             source: vec!["id".to_string(), "name".to_string()],
             rows: vec![vec![Some("1".to_string()), Some("a".to_string())]],
             columns: vec![
-                (0, "id".to_string(), "bigint".to_string()),
-                (1, "name".to_string(), "varchar".to_string()),
+                (0, "id".to_string(), NormalizeKind::for_type("bigint")),
+                (1, "name".to_string(), NormalizeKind::for_type("varchar")),
             ],
             primary_key: vec!["id".to_string()],
         };

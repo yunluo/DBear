@@ -11,7 +11,7 @@
 //! early rows with a small delimiter-aware parser that understands RFC 4180 quoting; both decode
 //! as UTF-8, UTF-16 with a BOM, or fall back to GB18030 for legacy Chinese files.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use calamine::{Data, Reader, open_workbook_auto};
@@ -170,16 +170,19 @@ fn json_to_sheet(value: &serde_json::Value) -> SheetData {
         return SheetData::default();
     }
     let mut names: Vec<String> = Vec::new();
+    let mut name_index: HashMap<String, usize> = HashMap::new();
     let mut rows: Vec<Vec<Option<String>>> = Vec::with_capacity(records.len());
     for record in records {
         if let serde_json::Value::Object(map) = record {
             let mut row: Vec<Option<String>> = Vec::new();
             for (key, value) in map {
-                let index = match names.iter().position(|name| name == key) {
-                    Some(index) => index,
+                let index = match name_index.get(key.as_str()) {
+                    Some(&index) => index,
                     None => {
+                        let index = names.len();
                         names.push(key.clone());
-                        names.len() - 1
+                        name_index.insert(key.clone(), index);
+                        index
                     }
                 };
                 if row.len() <= index {
@@ -189,12 +192,13 @@ fn json_to_sheet(value: &serde_json::Value) -> SheetData {
             }
             rows.push(row);
         } else {
-            let name = "value".to_string();
-            let index = match names.iter().position(|candidate| candidate == &name) {
-                Some(index) => index,
+            let index = match name_index.get("value") {
+                Some(&index) => index,
                 None => {
-                    names.push(name);
-                    names.len() - 1
+                    let index = names.len();
+                    names.push("value".to_string());
+                    name_index.insert("value".to_string(), index);
+                    index
                 }
             };
             let mut row = vec![None; index + 1];
@@ -367,18 +371,22 @@ fn xml_to_sheet(roots: &[XmlNode]) -> SheetData {
         return SheetData::default();
     }
     let mut names: Vec<String> = Vec::new();
+    let mut name_index: HashMap<String, usize> = HashMap::new();
     let mut rows: Vec<Vec<Option<String>>> = Vec::with_capacity(records.len());
     for record in records {
         let mut row: Vec<Option<String>> = Vec::new();
         let put = |name: &str,
                    value: Option<String>,
                    names: &mut Vec<String>,
+                   name_index: &mut HashMap<String, usize>,
                    row: &mut Vec<Option<String>>| {
-            let index = match names.iter().position(|candidate| candidate == name) {
-                Some(index) => index,
+            let index = match name_index.get(name) {
+                Some(&index) => index,
                 None => {
+                    let index = names.len();
                     names.push(name.to_string());
-                    names.len() - 1
+                    name_index.insert(name.to_string(), index);
+                    index
                 }
             };
             if row.len() <= index {
@@ -392,6 +400,7 @@ fn xml_to_sheet(roots: &[XmlNode]) -> SheetData {
                 &child.name,
                 (!text.is_empty()).then_some(text),
                 &mut names,
+                &mut name_index,
                 &mut row,
             );
         }
@@ -400,6 +409,7 @@ fn xml_to_sheet(roots: &[XmlNode]) -> SheetData {
                 name,
                 (!value.is_empty()).then(|| value.clone()),
                 &mut names,
+                &mut name_index,
                 &mut row,
             );
         }
@@ -409,6 +419,7 @@ fn xml_to_sheet(roots: &[XmlNode]) -> SheetData {
                 "value",
                 (!text.is_empty()).then_some(text),
                 &mut names,
+                &mut name_index,
                 &mut row,
             );
         }
@@ -469,14 +480,14 @@ fn read_sql(path: &Path, table: &str) -> Result<SheetData> {
 fn sql_inserts_to_sheet(inserts: &[SqlInsert]) -> SheetData {
     let has_explicit = inserts.iter().any(|insert| insert.columns.is_some());
     let mut header_names: Vec<String> = Vec::new();
+    let mut header_index: HashMap<String, usize> = HashMap::new();
     if has_explicit {
         for insert in inserts {
             if let Some(columns) = &insert.columns {
                 for column in columns {
-                    if !header_names
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(column))
-                    {
+                    let key = column.to_ascii_lowercase();
+                    if !header_index.contains_key(&key) {
+                        header_index.insert(key, header_names.len());
                         header_names.push(column.clone());
                     }
                 }
@@ -497,20 +508,28 @@ fn sql_inserts_to_sheet(inserts: &[SqlInsert]) -> SheetData {
     }
     let mut rows: Vec<Vec<Option<String>>> = Vec::new();
     for insert in inserts {
+        // Resolve the statement's column list to sheet columns once instead of scanning the
+        // header union for every cell of every row.
+        let positions: Option<Vec<(usize, usize)>> = insert.columns.as_ref().map(|columns| {
+            columns
+                .iter()
+                .enumerate()
+                .filter_map(|(position, column)| {
+                    header_index
+                        .get(&column.to_ascii_lowercase())
+                        .map(|&index| (position, index))
+                })
+                .collect()
+        });
         for values in &insert.rows {
             let mut row = vec![None; header_names.len()];
-            match &insert.columns {
-                Some(columns) => {
-                    for (position, column) in columns.iter().enumerate() {
+            match &positions {
+                Some(positions) => {
+                    for &(position, index) in positions {
                         let Some(value) = values.get(position) else {
                             break;
                         };
-                        if let Some(index) = header_names
-                            .iter()
-                            .position(|name| name.eq_ignore_ascii_case(column))
-                        {
-                            row[index] = value.clone();
-                        }
+                        row[index] = value.clone();
                     }
                 }
                 None => {

@@ -1226,10 +1226,10 @@ impl GridView {
         let theme = self.theme;
         let has_row = self.record_view.is_none()
             && self.state.selection.as_ref().is_some_and(|selection| {
-                selection
-                    .row_indices()
-                    .into_iter()
-                    .any(|row| matches!(self.row_at(row), Some(GridRow::Data(_))))
+                selection.ranges.iter().any(|range| {
+                    let (start, end) = range.rows();
+                    (start..=end).any(|row| matches!(self.row_at(row), Some(GridRow::Data(_))))
+                })
             });
         let open = self.record_view.is_none()
             && self.app.upgrade().is_some_and(|app| app.read(cx).form_open);
@@ -1440,8 +1440,8 @@ impl GridView {
         } else {
             self.state.selection.as_ref()?
         };
-        let rows = selection.row_indices().len();
-        let cols = selection.col_indices().len();
+        let rows = selection.distinct_row_count();
+        let cols = selection.distinct_col_count();
         if rows == 0 || cols == 0 {
             return None;
         }

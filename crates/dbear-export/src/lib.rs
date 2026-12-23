@@ -502,15 +502,14 @@ pub fn write_workbook(
             worksheet.set_freeze_panes(1, 0)?;
             row += 1;
         }
+        let column_kinds: Vec<XlsxColumnKind> = sheet
+            .column_types
+            .iter()
+            .map(|column_type| XlsxColumnKind::from_type(Some(column_type)))
+            .collect();
         for cells in sheet.rows {
             for (col, value) in cells.iter().enumerate() {
-                write_xlsx_cell(
-                    worksheet,
-                    row,
-                    col,
-                    value,
-                    sheet.column_types.get(col).map(String::as_str),
-                )?;
+                write_xlsx_cell(worksheet, row, col, value, column_kinds.get(col))?;
             }
             row += 1;
         }
@@ -529,9 +528,9 @@ struct XlsxSink {
     workbook: Workbook,
     sheet: usize,
     next_row: u32,
-    /// Engine types of the columns, parallel to them; `None` entries fall back to the value's own
-    /// kind.
-    column_types: Vec<String>,
+    /// Precomputed Excel cell kinds of the columns, parallel to them; a missing entry falls back
+    /// to the value's own kind.
+    column_kinds: Vec<XlsxColumnKind>,
     /// Widest display width seen per column (in Excel character units).
     widths: Vec<f64>,
 }
@@ -568,7 +567,10 @@ impl XlsxSink {
             workbook,
             sheet: 0,
             next_row,
-            column_types: column_types.to_vec(),
+            column_kinds: column_types
+                .iter()
+                .map(|column_type| XlsxColumnKind::from_type(Some(column_type)))
+                .collect(),
             widths,
         })
     }
@@ -577,12 +579,17 @@ impl XlsxSink {
         let worksheet = self.workbook.worksheet_from_index(self.sheet)?;
         for row in rows {
             for (col, value) in row.iter().enumerate() {
-                let column_type = self.column_types.get(col).map(String::as_str);
-                write_xlsx_cell(worksheet, self.next_row, col, value, column_type)?;
+                write_xlsx_cell(
+                    worksheet,
+                    self.next_row,
+                    col,
+                    value,
+                    self.column_kinds.get(col),
+                )?;
                 if let Some(width) = self.widths.get_mut(col) {
                     let text_width = match value {
                         CellValue::Null => 0,
-                        other => display_width(&other.as_display()),
+                        other => cell_value_display_width(other),
                     };
                     if text_width as f64 > *width {
                         *width = text_width as f64;
@@ -660,9 +667,34 @@ fn numeric_type(column_type: &str) -> bool {
     ];
     NUMERIC.iter().any(|name| {
         base == *name
-            || base.starts_with(&format!("{name} "))
-            || base.starts_with(&format!("{name}("))
+            || base
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('('))
     })
+}
+
+/// The Excel value kind a column's engine type implies, resolved once per column instead of
+/// re-classifying the type for every cell.
+enum XlsxColumnKind {
+    Text,
+    Numeric,
+    Temporal(TemporalKind, Format),
+}
+
+impl XlsxColumnKind {
+    fn from_type(column_type: Option<&str>) -> Self {
+        let Some(column_type) = column_type else {
+            return Self::Text;
+        };
+        if let Some(kind) = temporal_kind(column_type) {
+            let format = Format::new().set_num_format(temporal_number_format(kind));
+            Self::Temporal(kind, format)
+        } else if numeric_type(column_type) {
+            Self::Numeric
+        } else {
+            Self::Text
+        }
+    }
 }
 
 /// Expand a two-digit time-zone offset (`+08`) to the `+08:00` spelling chrono's `%:z` parses.
@@ -760,7 +792,7 @@ fn write_xlsx_cell(
     row: u32,
     col: usize,
     value: &CellValue,
-    column_type: Option<&str>,
+    column_kind: Option<&XlsxColumnKind>,
 ) -> Result<()> {
     let col = col as u16;
     match value {
@@ -780,14 +812,14 @@ fn write_xlsx_cell(
             }
         }
         CellValue::Text(value) => {
-            if let Some(column_type) = column_type {
-                if let Some(kind) = temporal_kind(column_type) {
-                    if let Some(datetime) = parse_temporal(value, kind) {
-                        let format = Format::new().set_num_format(temporal_number_format(kind));
-                        worksheet.write_datetime_with_format(row, col, datetime, &format)?;
+            match column_kind {
+                Some(XlsxColumnKind::Temporal(kind, format)) => {
+                    if let Some(datetime) = parse_temporal(value, *kind) {
+                        worksheet.write_datetime_with_format(row, col, datetime, format)?;
                         return Ok(());
                     }
-                } else if numeric_type(column_type) {
+                }
+                Some(XlsxColumnKind::Numeric) => {
                     // A text-encoded number (arbitrary-precision decimal) becomes a number when
                     // it round-trips cleanly; exponential or non-finite spellings stay text.
                     if let Ok(number) = value.trim().parse::<f64>()
@@ -797,6 +829,7 @@ fn write_xlsx_cell(
                         return Ok(());
                     }
                 }
+                Some(XlsxColumnKind::Text) | None => {}
             }
             worksheet.write_string(row, col, truncate(value))?;
         }
@@ -805,6 +838,47 @@ fn write_xlsx_cell(
         }
     }
     Ok(())
+}
+
+/// The display width of a non-NULL [`CellValue`] without materializing its display string.
+fn cell_value_display_width(value: &CellValue) -> usize {
+    use std::fmt::Write;
+
+    struct WidthCounter(usize);
+    impl Write for WidthCounter {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 += display_width(text);
+            Ok(())
+        }
+    }
+
+    match value {
+        CellValue::Null => 4,
+        CellValue::Bool(value) => {
+            if *value {
+                4
+            } else {
+                5
+            }
+        }
+        CellValue::Int(value) => {
+            let mut counter = WidthCounter(0);
+            let _ = write!(counter, "{value}");
+            counter.0
+        }
+        CellValue::Uint(value) => {
+            let mut counter = WidthCounter(0);
+            let _ = write!(counter, "{value}");
+            counter.0
+        }
+        CellValue::Float(value) => {
+            let mut counter = WidthCounter(0);
+            let _ = write!(counter, "{value}");
+            counter.0
+        }
+        CellValue::Text(text) => display_width(text),
+        CellValue::Bytes(bytes) => bytes.len() * 2,
+    }
 }
 
 /// The display width of a string in Excel character units: East Asian wide characters take two
@@ -855,8 +929,11 @@ fn unique_sheet_name(name: &str, used: &mut Vec<String>) -> String {
     candidate
 }
 
-fn truncate(value: &str) -> String {
-    value.chars().take(XLSX_MAX_CELL_CHARS).collect()
+fn truncate(value: &str) -> &str {
+    match value.char_indices().nth(XLSX_MAX_CELL_CHARS) {
+        Some((index, _)) => &value[..index],
+        None => value,
+    }
 }
 
 /// Write delimiter-separated text (CSV with RFC 4180 quoting, or tab-separated plain text).
@@ -1778,6 +1855,29 @@ mod tests {
         .unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn xlsx_display_width_matches_display_string_and_truncate_borrows() {
+        let values = [
+            CellValue::Null,
+            CellValue::Bool(true),
+            CellValue::Bool(false),
+            CellValue::Int(-12345),
+            CellValue::Uint(9),
+            CellValue::Float(1.5),
+            CellValue::Text("中文ab".to_string()),
+            CellValue::Bytes(vec![0x0a, 0xff]),
+        ];
+        for value in values {
+            assert_eq!(
+                cell_value_display_width(&value),
+                display_width(&value.as_display())
+            );
+        }
+        let long = "a".repeat(XLSX_MAX_CELL_CHARS + 10);
+        assert_eq!(truncate(&long).chars().count(), XLSX_MAX_CELL_CHARS);
+        assert_eq!(truncate("short"), "short");
     }
 
     #[test]

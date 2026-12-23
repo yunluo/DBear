@@ -1307,19 +1307,21 @@ impl AppView {
                     let Some(query) = self.queries.get(query_index) else {
                         return div().into_any_element();
                     };
-                    let rows: Vec<SqlVariableRow> = query_variable_rows(query, mysql)
-                        .into_iter()
-                        .map(|mut row| {
-                            row.value = query
-                                .param_values
-                                .get(&row.name)
-                                .cloned()
-                                .unwrap_or_default();
-                            row
-                        })
-                        .collect();
+                    let rows: std::rc::Rc<Vec<SqlVariableRow>> = std::rc::Rc::new(
+                        query_variable_rows(query, mysql)
+                            .into_iter()
+                            .map(|mut row| {
+                                row.value = query
+                                    .param_values
+                                    .get(&row.name)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                row
+                            })
+                            .collect(),
+                    );
                     self.query_variables_cache
-                        .insert(tab_id, (sql_revision, mysql, rows.clone()));
+                        .insert(tab_id, (sql_revision, mysql, std::rc::Rc::clone(&rows)));
                     rows
                 }
             }
@@ -1459,9 +1461,12 @@ impl AppView {
                     let Some(query) = self.queries.get(query_index) else {
                         return div().into_any_element();
                     };
-                    let entries = query_outline_entries(&query.sql, mysql, dialect);
-                    self.query_outline_cache
-                        .insert(tab_id, (sql_revision, mysql, dialect, entries.clone()));
+                    let entries: std::rc::Rc<Vec<OutlineEntry>> =
+                        std::rc::Rc::new(query_outline_entries(&query.sql, mysql, dialect));
+                    self.query_outline_cache.insert(
+                        tab_id,
+                        (sql_revision, mysql, dialect, std::rc::Rc::clone(&entries)),
+                    );
                     entries
                 }
             }

@@ -3928,11 +3928,18 @@ impl Render for TabBar {
             .upgrade()
             .map(|app| app.read(cx).ordered_tabs(cx))
             .unwrap_or_default();
+        // O(1) display position lookups (the tab bar used to scan `order` per tab, in every tab
+        // kind and again inside the final sort comparison).
+        let mut order_positions: std::collections::HashMap<TabTarget, usize> =
+            std::collections::HashMap::with_capacity(order.len());
+        for (position, target) in order.iter().enumerate() {
+            order_positions.insert(*target, position);
+        }
         let mut tabs: Vec<(TabTarget, AnyElement)> = Vec::new();
         let mut tab_entries: Vec<TabListEntry> = Vec::new();
         for (index, id, title, tooltip, is_view, is_key, color) in grid_tabs {
             let target = TabTarget::Grid(index);
-            let display_index = order.iter().position(|tab| *tab == target).unwrap_or(0);
+            let display_index = order_positions.get(&target).copied().unwrap_or(0);
             let drag_width = self
                 .tab_bounds(display_index)
                 .map(|bounds| f32::from(bounds.size.width))
@@ -3975,7 +3982,7 @@ impl Render for TabBar {
         }
         for (index, id, title, tooltip, is_view, color) in design_tabs {
             let target = TabTarget::Design(index);
-            let display_index = order.iter().position(|tab| *tab == target).unwrap_or(0);
+            let display_index = order_positions.get(&target).copied().unwrap_or(0);
             let drag_width = self
                 .tab_bounds(display_index)
                 .map(|bounds| f32::from(bounds.size.width))
@@ -4015,7 +4022,7 @@ impl Render for TabBar {
         }
         for (index, id, title, tooltip, icon, icon_color, color) in query_tabs {
             let target = TabTarget::Query(index);
-            let display_index = order.iter().position(|tab| *tab == target).unwrap_or(0);
+            let display_index = order_positions.get(&target).copied().unwrap_or(0);
             let drag_width = self
                 .tab_bounds(display_index)
                 .map(|bounds| f32::from(bounds.size.width))
@@ -4049,12 +4056,8 @@ impl Render for TabBar {
                 .into_any_element(),
             ));
         }
-        let order_key = |target: &TabTarget| {
-            order
-                .iter()
-                .position(|ordered| ordered == target)
-                .unwrap_or(usize::MAX)
-        };
+        let order_key =
+            |target: &TabTarget| order_positions.get(target).copied().unwrap_or(usize::MAX);
         tabs.sort_by_key(|(target, _)| order_key(target));
         tab_entries.sort_by_key(|entry| order_key(&entry.target));
 

@@ -82,7 +82,10 @@ impl GridView {
             return;
         }
         let visible = self.state.visible_columns.min(self.state.columns.len());
-        let (name, existing_values, seen) = if let Some(vindex) = index.checked_sub(visible) {
+        // Distinct values in first-seen order, with a set for O(1) membership so scanning a large
+        // page does not degrade into an O(rows × distinct) comparison loop.
+        let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let (name, existing_values, mut seen) = if let Some(vindex) = index.checked_sub(visible) {
             // A virtual (expression) column: filter client-side over its evaluated values.
             let Some(vcolumn) = self.virtual_structure.columns.get(vindex) else {
                 return;
@@ -95,7 +98,8 @@ impl GridView {
                 }
                 let value = self.evaluate_virtual_cell_at_row(row, vindex);
                 let text = value.as_display();
-                if !seen.contains(&text) {
+                if !seen_set.contains(text.as_str()) {
+                    seen_set.insert(text.clone());
                     seen.push(text);
                 }
             }
@@ -117,8 +121,9 @@ impl GridView {
             let mut seen: Vec<String> = Vec::new();
             for row in self.state.rows.iter() {
                 if let Some(cell) = row.get(source) {
-                    let text = cell.as_display().to_string();
-                    if !seen.contains(&text) {
+                    let text = cell.as_display();
+                    if !seen_set.contains(text.as_str()) {
+                        seen_set.insert(text.clone());
                         seen.push(text);
                     }
                 }
@@ -126,11 +131,11 @@ impl GridView {
             let existing_values = self.column_in_list_values(&name).unwrap_or_default();
             (name, existing_values, seen)
         };
-        let mut seen = seen;
         // Values an existing filter keeps but the current page no longer shows: listing them is
         // how the user can un-check them.
         for value in &existing_values {
-            if !seen.contains(value) {
+            if !seen_set.contains(value.as_str()) {
+                seen_set.insert(value.clone());
                 seen.push(value.clone());
             }
         }
