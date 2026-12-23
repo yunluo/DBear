@@ -630,7 +630,7 @@ impl AppView {
             } else {
                 dialog.failed += 1;
             }
-            dialog.log.push(message);
+            dialog.log.push_log(message);
             dialog.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -641,7 +641,7 @@ impl AppView {
             dialog.running = false;
             if let Some(error) = &fatal {
                 dialog.error = Some(error.clone());
-                dialog.log.push(error.clone());
+                dialog.log.push_log(error.clone());
             }
             if let Some(started) = dialog.started.take() {
                 let elapsed = started.elapsed();
@@ -650,7 +650,7 @@ impl AppView {
                     .log
                     .push(t!("backup.log.elapsed", time = format_hms(elapsed)).to_string());
             }
-            dialog.log.push(
+            dialog.log.push_log(
                 t!(
                     "backup.log.summary",
                     total = dialog.total,

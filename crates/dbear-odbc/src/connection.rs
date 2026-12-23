@@ -116,6 +116,19 @@ impl OdbcConnection {
         self.with_handle(|api, dbc| run_prepared(api, dbc, sql, params))
     }
 
+    /// Run one statement, keeping only a window of the result rows (Access paging skips the
+    /// `TOP offset + size` prefix without decoding it).
+    #[allow(clippy::type_complexity)]
+    fn run_prepared_window(
+        &self,
+        sql: &str,
+        params: &[Option<String>],
+        skip_rows: usize,
+        max_rows: Option<usize>,
+    ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>)> {
+        self.with_handle(|api, dbc| run_prepared_window(api, dbc, sql, params, skip_rows, max_rows))
+    }
+
     /// Quote an identifier with the pair the driver reports (or the engine's own).
     fn quote(&self, name: &str) -> String {
         let (open, close) = self.quote;
@@ -1014,11 +1027,12 @@ impl Connection for OdbcConnection {
                 page_size
             };
             let sql = format!("SELECT TOP {top} * FROM {table}{where_sql}{order_sql}");
-            let (columns, mut rows, _affected) = self.run_prepared(&sql, &params)?;
-            if offset > 0 {
-                let skipped = rows.len().min(offset.min(usize::MAX as u64) as usize);
-                rows.drain(0..skipped);
-            }
+            // Skip the leading offset rows while fetching instead of decoding and buffering them
+            // only to drop them afterwards (deep pages used to hold O(offset) rows).
+            let skip_rows = offset.min(usize::MAX as u64) as usize;
+            let keep_rows = page_size.min(usize::MAX as u64) as usize;
+            let (columns, rows, _affected) =
+                self.run_prepared_window(&sql, &params, skip_rows, Some(keep_rows))?;
             (columns, rows, _affected)
         } else {
             match self.run_prepared(&sql, &params) {
@@ -1484,7 +1498,7 @@ impl Connection for OdbcConnection {
             let streamed = (|| -> Result<()> {
                 let (_columns, types) = api.describe_columns(statement).map_err(Error::Query)?;
                 let _ = api
-                    .stream_rows(statement, &types, None, &mut |values| {
+                    .stream_rows(statement, &types, 0, None, &mut |values| {
                         let tuple = format!(
                             "({})",
                             values
@@ -1702,7 +1716,7 @@ fn run_text(
     dbc: Hdbc,
     sql: &str,
 ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>)> {
-    let (columns, rows, affected, _truncated) = run_text_limited(api, dbc, sql, None)?;
+    let (columns, rows, affected, _truncated) = run_text_window(api, dbc, sql, 0, None)?;
     Ok((columns, rows, affected))
 }
 
@@ -1714,17 +1728,53 @@ fn run_text_limited(
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>, bool)> {
+    run_text_window(api, dbc, sql, 0, max_rows)
+}
+
+/// `run_text` reading a result window (`skip_rows` leading rows are fetched but not decoded).
+#[allow(clippy::type_complexity)]
+fn run_text_window(
+    api: &api::OdbcApi,
+    dbc: Hdbc,
+    sql: &str,
+    skip_rows: usize,
+    max_rows: Option<usize>,
+) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>, bool)> {
     let statement = api.execute(dbc, sql).map_err(Error::Query)?;
-    let result = match max_rows {
-        Some(max_rows) => api.read_result_limited(statement, max_rows),
-        None => api
-            .read_result(statement)
-            .map(|(columns, rows)| (columns, rows, false)),
+    let result = if skip_rows == 0 && max_rows.is_none() {
+        api.read_result(statement)
+            .map(|(columns, rows)| (columns, rows, false))
+    } else {
+        api.read_result_window(statement, skip_rows, max_rows)
     };
     let affected = api.rows_affected(statement);
     api.free_statement(statement);
     let (columns, rows, truncated) = result.map_err(Error::Query)?;
     Ok((columns, rows, affected, truncated))
+}
+
+/// [`run_prepared`] reading a result window; the text path handles no-bind access pages too.
+#[allow(clippy::type_complexity)]
+fn run_prepared_window(
+    api: &api::OdbcApi,
+    dbc: Hdbc,
+    sql: &str,
+    params: &[Option<String>],
+    skip_rows: usize,
+    max_rows: Option<usize>,
+) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>)> {
+    if params.is_empty() {
+        let (columns, rows, affected, _truncated) =
+            run_text_window(api, dbc, sql, skip_rows, max_rows)?;
+        return Ok((columns, rows, affected));
+    }
+    let statement = api.prepare(dbc, sql).map_err(Error::Query)?;
+    let executed = api.execute_bound(statement, params);
+    let result = executed.and_then(|()| api.read_result_window(statement, skip_rows, max_rows));
+    let affected = api.rows_affected(statement);
+    api.free_statement(statement);
+    let (columns, rows, _truncated) = result.map_err(Error::Query)?;
+    Ok((columns, rows, affected))
 }
 
 /// Run `sql` with the given text binds. With no binds the text path is used, because some drivers

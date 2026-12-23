@@ -691,7 +691,7 @@ impl AppView {
             names.extend(schemas.iter().cloned());
         }
         if let Loadable::Loaded(tables) = &database.tables {
-            for table in tables {
+            for table in tables.iter() {
                 if let Some((schema, _)) = table.name.split_once('.')
                     && !schema.is_empty()
                 {
@@ -700,7 +700,7 @@ impl AppView {
             }
         }
         if let Loadable::Loaded(routines) = &database.routines {
-            for routine in routines {
+            for routine in routines.iter() {
                 if let Some((schema, _)) = routine.name.split_once('.')
                     && !schema.is_empty()
                 {
@@ -3231,6 +3231,7 @@ impl AppView {
         let database = database.to_string();
         let table = table.to_string();
         let runtime = self.runtime.clone();
+        let expected_connection = connection.clone();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.columns(&database, &table).await })
@@ -3240,6 +3241,21 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |view, cx| {
+                // The connection may have disconnected or been removed while the column query
+                // ran; drop the result rather than caching metadata under a reused index.
+                let still_current =
+                    view.connections
+                        .get(connection_index)
+                        .is_some_and(|node| match &node.status {
+                            ConnectionStatus::Connected(current) => {
+                                Arc::ptr_eq(current, &expected_connection)
+                            }
+                            _ => false,
+                        });
+                if !still_current {
+                    view.query_column_cache.borrow_mut().remove(&key);
+                    return;
+                }
                 view.query_column_cache.borrow_mut().insert(
                     key,
                     match result {

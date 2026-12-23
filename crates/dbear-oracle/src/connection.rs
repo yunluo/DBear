@@ -750,7 +750,7 @@ impl Connection for OracleConnection {
                         let rowid = decode_cell(&row, columns_for_order.len())
                             .as_edit_value()
                             .unwrap_or_default();
-                        row_keys.push(vec![("ROWID".to_string(), Some(rowid))]);
+                        row_keys.push(vec![(std::sync::Arc::<str>::from("ROWID"), Some(rowid))]);
                     }
                 }
                 Ok((rows, row_keys))

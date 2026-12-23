@@ -24,6 +24,14 @@ impl AppView {
             self.close_database_designs(&connection, database, cx);
             self.settle_after_tab_closed(cx);
         }
+        self.forget_info_database(connection_index, database_index);
+        self.clear_oracle_database(connection_index, database_index);
+        if self.catalog_page.as_ref().is_some_and(|page| {
+            page.connection == connection_index
+                && page.database.as_deref() == database_name.as_deref()
+        }) {
+            self.catalog_page = None;
+        }
         if let Some(node) = self.connections.get_mut(connection_index)
             && let Loadable::Loaded(databases) = &mut node.databases
             && let Some(database) = databases.get_mut(database_index)
@@ -1033,6 +1041,8 @@ impl AppView {
         }
 
         let runtime = self.runtime.clone();
+        let identity_connection = connection.clone();
+        let expected_database = database_name.clone();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.list_schemas(&database_name).await })
@@ -1043,9 +1053,18 @@ impl AppView {
             };
 
             let _ = this.update(cx, |view, cx| {
+                if !view.database_connection_matches(
+                    connection_index,
+                    database_index,
+                    &identity_connection,
+                    &expected_database,
+                ) {
+                    return;
+                }
                 if let Some(node) = view.connections.get_mut(connection_index)
                     && let Loadable::Loaded(databases) = &mut node.databases
                     && let Some(database) = databases.get_mut(database_index)
+                    && matches!(database.schemas, Some(Loadable::Loading))
                 {
                     database.schemas = Some(match result {
                         Ok(schemas) => Loadable::Loaded(schemas),

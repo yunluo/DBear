@@ -728,11 +728,23 @@ impl OdbcApi {
         stmt: Hstmt,
         max_rows: usize,
     ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, bool), String> {
+        self.read_result_window(stmt, 0, Some(max_rows))
+    }
+
+    /// Read a result-set window: skip the first `skip_rows` rows without decoding their cells,
+    /// then decode up to `max_rows`. Used by Access paging, where Jet SQL's `TOP offset + size`
+    /// fetches the leading rows only to be discarded (they used to be decoded and buffered too).
+    pub(crate) fn read_result_window(
+        &self,
+        stmt: Hstmt,
+        skip_rows: usize,
+        max_rows: Option<usize>,
+    ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, bool), String> {
         let (columns, types) = self.describe_columns(stmt)?;
         let mut rows = Vec::new();
         let mut truncated = false;
         if !columns.is_empty() {
-            truncated = self.stream_rows(stmt, &types, Some(max_rows), &mut |values| {
+            truncated = self.stream_rows(stmt, &types, skip_rows, max_rows, &mut |values| {
                 rows.push(values);
                 Ok(())
             })?;
@@ -800,12 +812,14 @@ impl OdbcApi {
     }
 
     /// Fetch rows of the described result set, calling `on_row` for each one as it is decoded.
-    /// `max_rows` stops after that many rows and returns `true` when another row was waiting;
-    /// `None` (or a callback error) reads the whole result set as before.
+    /// `skip_rows` advances past leading rows without reading their columns; `max_rows` stops
+    /// after that many decoded rows and returns `true` when another row was waiting; `None` (or a
+    /// callback error) reads the whole result set as before.
     pub(crate) fn stream_rows(
         &self,
         stmt: Hstmt,
         types: &[i16],
+        skip_rows: usize,
         max_rows: Option<usize>,
         on_row: &mut dyn FnMut(Vec<CellValue>) -> Result<(), String>,
     ) -> Result<bool, String> {
@@ -814,6 +828,7 @@ impl OdbcApi {
         // 2 KB text chunk / 4 KB binary chunk even when it was NULL or a few bytes long.
         let mut text_chunk = vec![0u16; 1024];
         let mut binary_chunk = vec![0u8; 4096];
+        let mut skipped = 0usize;
         let mut seen = 0usize;
         loop {
             // SAFETY: `stmt` is live.
@@ -823,6 +838,12 @@ impl OdbcApi {
             }
             if !is_success(fetch) {
                 return Err(self.error_message(SQL_HANDLE_STMT, stmt));
+            }
+            if skipped < skip_rows {
+                // The row was fetched only so the cursor advances; its columns are never read or
+                // allocated, turning Access's deep-page prefix fetch into O(page) memory.
+                skipped += 1;
+                continue;
             }
             if let Some(max_rows) = max_rows
                 && seen >= max_rows

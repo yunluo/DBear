@@ -59,9 +59,9 @@ fn object_message(color: u32, text: String) -> AnyElement {
 struct ObjectRenderData {
     mode: ViewMode,
     schema: Option<String>,
-    tables: Option<Loadable<Vec<dbear_core::TableInfo>>>,
-    table_statuses: Option<Vec<(String, dbear_core::TableStatus)>>,
-    routines: Option<Loadable<Vec<RoutineInfo>>>,
+    tables: Option<Loadable<std::sync::Arc<Vec<dbear_core::TableInfo>>>>,
+    table_statuses: Option<std::sync::Arc<Vec<(String, dbear_core::TableStatus)>>>,
+    routines: Option<Loadable<std::sync::Arc<Vec<RoutineInfo>>>>,
     search: String,
     selected: std::collections::HashSet<String>,
     rename: Option<RenameRow>,
@@ -1685,7 +1685,8 @@ impl ObjectPane {
                 let category = self.category;
                 let key_value = self.key_value;
                 let sort = self.effective_table_sort();
-                let status_index = table_status_index(table_statuses.as_deref());
+                let status_slice = table_statuses.as_ref().map(|statuses| statuses.as_slice());
+                let status_index = table_status_index(status_slice);
                 sort.sort_by(&mut items, |table| {
                     let status = status_index
                         .as_ref()
@@ -1702,7 +1703,7 @@ impl ObjectPane {
                     return match mode {
                         ViewMode::Detail => self.render_key_detail(
                             &items,
-                            table_statuses.as_deref(),
+                            status_slice,
                             &selected,
                             rename.as_ref(),
                             theme,
@@ -1716,7 +1717,7 @@ impl ObjectPane {
                 match mode {
                     ViewMode::Detail => self.render_table_detail(
                         &items,
-                        table_statuses.as_deref(),
+                        status_slice,
                         &selected,
                         rename.as_ref(),
                         theme,
@@ -3207,14 +3208,14 @@ impl Render for ObjectPane {
                         Loadable::Idle => Loadable::Idle,
                         Loadable::Loading => Loadable::Loading,
                         Loadable::Failed(error) => Loadable::Failed(error.clone()),
-                        Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
+                        Loadable::Loaded(items) => Loadable::Loaded(std::sync::Arc::clone(items)),
                     })
                 })
                 .flatten();
             let table_statuses = (!functions_page)
                 .then(|| {
                     database.and_then(|database| match &database.table_statuses {
-                        Loadable::Loaded(items) => Some(items.clone()),
+                        Loadable::Loaded(items) => Some(std::sync::Arc::clone(items)),
                         _ => None,
                     })
                 })
@@ -3225,7 +3226,7 @@ impl Render for ObjectPane {
                         Loadable::Idle => Loadable::Idle,
                         Loadable::Loading => Loadable::Loading,
                         Loadable::Failed(error) => Loadable::Failed(error.clone()),
-                        Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
+                        Loadable::Loaded(items) => Loadable::Loaded(std::sync::Arc::clone(items)),
                     })
                 })
                 .flatten();

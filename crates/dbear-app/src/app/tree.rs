@@ -665,7 +665,37 @@ impl AppView {
             self.database_remarks.remove(&id);
             self.connection_remarks.remove(&id);
             self.table_remarks.remove(&id);
+            // Per-profile caches and pending session entries must not outlive the profile (or
+            // point at a reused connection index).
+            self.database_cache.remove(&id);
+            self.remembered_db_expansion.remove(&id);
+            self.connection_colors.remove(&id);
+            self.pending_open_databases.remove(&id);
+            let pending_before =
+                self.pending_session_tables.len() + self.pending_session_databases.len();
+            self.pending_session_tables
+                .retain(|table| table.connection_id != id);
+            self.pending_session_databases
+                .retain(|database| database.connection_id != id);
+            if self.pending_session_tables.len() + self.pending_session_databases.len()
+                < pending_before
+            {
+                self.pending_session_active = None;
+            }
         }
+        self.forget_info_connection(index, true);
+        let catalog_removed = self
+            .catalog_page
+            .as_ref()
+            .is_some_and(|page| page.connection == index);
+        if catalog_removed {
+            self.catalog_page = None;
+        } else if let Some(page) = self.catalog_page.as_mut()
+            && page.connection > index
+        {
+            page.connection -= 1;
+        }
+        self.remove_oracle_connection(index);
 
         let active_query_id = self
             .active_query
@@ -1064,6 +1094,16 @@ impl AppView {
             .retain(|(connection_index, _, _), _| *connection_index != index);
         self.completion_generation = self.completion_generation.wrapping_add(1);
         self.refresh_completion_catalog();
+        // Info/Oracle/catalog state tied to this connection is dead once it disconnects.
+        self.forget_info_connection(index, false);
+        if self
+            .catalog_page
+            .as_ref()
+            .is_some_and(|page| page.connection == index)
+        {
+            self.catalog_page = None;
+        }
+        self.clear_oracle_connection(index);
 
         self.notify_object_pane(cx);
         self.redraw_tree(cx);
@@ -1109,6 +1149,11 @@ impl AppView {
 
         let runtime = self.runtime.clone();
         let objects_connection = connection.clone();
+        let expected_profile_id = self
+            .connections
+            .get(index)
+            .map(|node| node.profile.id.clone())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.list_databases().await })
@@ -1119,6 +1164,16 @@ impl AppView {
             };
 
             let _ = this.update(cx, move |view, cx| {
+                // The connection may have been disconnected, removed or replaced at this index
+                // while the listing ran; do not repopulate a dead node or a reused slot.
+                let still_current = view.connections.get(index).is_some_and(|node| {
+                    node.profile.id == expected_profile_id
+                        && matches!(&node.status, ConnectionStatus::Connected(current)
+                            if Arc::ptr_eq(current, &objects_connection))
+                });
+                if !still_current {
+                    return;
+                }
                 let profile_id = view
                     .connections
                     .get(index)
@@ -2348,6 +2403,28 @@ impl AppView {
         }
     }
 
+    /// Whether an in-flight metadata load still belongs to the same live connection and database.
+    /// Late results must not repopulate a node that was disconnected, removed or had its index
+    /// reused by another connection.
+    pub(super) fn database_connection_matches(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        connection: &Arc<dyn Connection>,
+        database_name: &str,
+    ) -> bool {
+        self.connections.get(connection_index).is_some_and(|node| {
+            matches!(&node.status, ConnectionStatus::Connected(current)
+                if Arc::ptr_eq(current, connection))
+                && match &node.databases {
+                    Loadable::Loaded(databases) => databases
+                        .get(database_index)
+                        .is_some_and(|database| database.name == database_name),
+                    _ => false,
+                }
+        })
+    }
+
     pub(super) fn load_tables(
         &mut self,
         connection_index: usize,
@@ -2381,6 +2458,8 @@ impl AppView {
                 });
 
         let runtime = self.runtime.clone();
+        let identity_connection = connection.clone();
+        let expected_database = database_name.clone();
         cx.spawn(async move |this, cx| {
             // The key-value namespace list (a full bounded SCAN) runs alongside the first page.
             let namespaces_handle = key_value.then(|| {
@@ -2409,13 +2488,22 @@ impl AppView {
             };
             let failed = tables.is_err();
             let _ = this.update(cx, |view, cx| {
+                if !view.database_connection_matches(
+                    connection_index,
+                    database_index,
+                    &identity_connection,
+                    &expected_database,
+                ) {
+                    return;
+                }
                 if let Some(node) = view.connections.get_mut(connection_index)
                     && let Loadable::Loaded(databases) = &mut node.databases
                     && let Some(database) = databases.get_mut(database_index)
+                    && matches!(database.tables, Loadable::Loading)
                 {
                     match tables {
                         Ok((tables, cursor)) => {
-                            database.tables = Loadable::Loaded(tables);
+                            database.tables = Loadable::Loaded(Arc::new(tables));
                             database.object_cursor = cursor;
                         }
                         Err(error) => {
@@ -2452,9 +2540,18 @@ impl AppView {
                     Err(error) => Loadable::Failed(error.to_string()),
                 };
                 let _ = this.update(cx, |view, cx| {
+                    if !view.database_connection_matches(
+                        connection_index,
+                        database_index,
+                        &identity_connection,
+                        &expected_database,
+                    ) {
+                        return;
+                    }
                     if let Some(node) = view.connections.get_mut(connection_index)
                         && let Loadable::Loaded(databases) = &mut node.databases
                         && let Some(database) = databases.get_mut(database_index)
+                        && matches!(database.namespaces, Loadable::Loading)
                     {
                         database.namespaces = namespaces;
                     }
@@ -2474,11 +2571,20 @@ impl AppView {
                 .await
                 .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
+                if !view.database_connection_matches(
+                    connection_index,
+                    database_index,
+                    &identity_connection,
+                    &expected_database,
+                ) {
+                    return;
+                }
                 if let Some(node) = view.connections.get_mut(connection_index)
                     && let Loadable::Loaded(databases) = &mut node.databases
                     && let Some(database) = databases.get_mut(database_index)
+                    && matches!(database.table_statuses, Loadable::Loading)
                 {
-                    database.table_statuses = Loadable::Loaded(statuses);
+                    database.table_statuses = Loadable::Loaded(Arc::new(statuses));
                 }
                 view.notify_object_pane(cx);
                 // The navigator snapshot keys off the tree epoch, so without a redraw the size
@@ -2507,6 +2613,8 @@ impl AppView {
         }
 
         let runtime = self.runtime.clone();
+        let identity_connection = connection.clone();
+        let expected_database = database_name.clone();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.list_routine_infos(&database_name).await })
@@ -2517,13 +2625,22 @@ impl AppView {
             };
 
             let _ = this.update(cx, |view, cx| {
+                if !view.database_connection_matches(
+                    connection_index,
+                    database_index,
+                    &identity_connection,
+                    &expected_database,
+                ) {
+                    return;
+                }
                 let routines_ok = result.is_ok();
                 if let Some(node) = view.connections.get_mut(connection_index)
                     && let Loadable::Loaded(databases) = &mut node.databases
                     && let Some(database) = databases.get_mut(database_index)
+                    && matches!(database.routines, Loadable::Loading)
                 {
                     database.routines = match result {
-                        Ok(routines) => Loadable::Loaded(routines),
+                        Ok(routines) => Loadable::Loaded(Arc::new(routines)),
                         Err(error) => Loadable::Failed(error.to_string()),
                     };
                 }
@@ -2555,6 +2672,8 @@ impl AppView {
         }
 
         let runtime = self.runtime.clone();
+        let identity_connection = connection.clone();
+        let expected_database = database_name.clone();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.list_sequences(&database_name).await })
@@ -2565,9 +2684,18 @@ impl AppView {
             };
 
             let _ = this.update(cx, |view, cx| {
+                if !view.database_connection_matches(
+                    connection_index,
+                    database_index,
+                    &identity_connection,
+                    &expected_database,
+                ) {
+                    return;
+                }
                 if let Some(node) = view.connections.get_mut(connection_index)
                     && let Loadable::Loaded(databases) = &mut node.databases
                     && let Some(database) = databases.get_mut(database_index)
+                    && matches!(database.sequences, Loadable::Loading)
                 {
                     database.sequences = match result {
                         Ok(sequences) => Loadable::Loaded(sequences),

@@ -1160,7 +1160,7 @@ impl AppView {
             execution.success = success;
             execution.failed = failed;
         }
-        dialog.log.push(line);
+        dialog.log.push_log(line);
         dialog.log_scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -1204,7 +1204,7 @@ impl AppView {
                 time = time
             )
         };
-        dialog.log.push(summary.to_string());
+        dialog.log.push_log(summary.to_string());
         dialog.log_scroll.scroll_to_bottom();
         cx.notify();
         // Refresh the database metrics after the maintenance run.

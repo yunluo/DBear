@@ -742,6 +742,25 @@ impl InfoPane {
         self.width
     }
 
+    /// Release the per-row JSON editor/text and the remembered editor heights; the pane rebuilds
+    /// them on demand when a form opens again.
+    fn clear_form_buffers(&mut self) {
+        self.form_json_editor = None;
+        self.form_json_text.clear();
+        self.form_json_row = None;
+        self.form_json_loaded = None;
+        self.form_heights.clear();
+    }
+
+    /// Drop the row-form caches when the info pane is hidden or the form is closed.
+    pub(super) fn clear_transient_caches(&mut self) {
+        self.clear_form_buffers();
+        self.form = None;
+        self.form_picker = None;
+        self.form_resize = None;
+        self.form_resize_scroll.stop();
+    }
+
     pub(super) fn new(
         app: WeakEntity<AppView>,
         app_entity: &Entity<AppView>,
@@ -856,7 +875,9 @@ impl InfoPane {
         self.form_picker = None;
         self.form_resize = None;
         self.form_resize_scroll.stop();
-        self.form_json_loaded = None;
+        self.clear_form_buffers();
+        self.form_heights
+            .retain(|(grid_id, _), _| Some(*grid_id) == id);
         if let Some(grid) = grid {
             // A document-store grid opens on the JSON view (the row is a document); other
             // engines keep the per-field form.
@@ -1304,6 +1325,7 @@ impl InfoPane {
         self.form_picker = None;
         self.form_resize = None;
         self.form_resize_scroll.stop();
+        self.clear_form_buffers();
         if let Some(app) = self.app.upgrade() {
             cx.defer(move |cx| {
                 app.update(cx, |app, cx| {
@@ -1908,6 +1930,64 @@ impl AppView {
     pub(super) fn clear_info_selection(&mut self) {
         self.info_table_selected = None;
         self.info_routine_selected = None;
+        self.info_loaded_for = None;
+        self.info_server = Loadable::Idle;
+        self.info_database = Loadable::Idle;
+        self.info_table_status = Loadable::Idle;
+        self.info_table_ddl = Loadable::Idle;
+        self.info_table_ddl_view = false;
+        self.info_routine = Loadable::Idle;
+        self.info_user = Loadable::Idle;
+        self.info_ddl_editor = None;
+        self.info_ddl_loaded = None;
+        self.info_ddl_dirty = false;
+        self.info_ddl_status = None;
+    }
+
+    /// Drop cached info state that belongs to a connection being disconnected or removed. For a
+    /// connection removal, selections of later connections shift down with the connection list.
+    pub(super) fn forget_info_connection(&mut self, connection_index: usize, removed: bool) {
+        let matches_table = self
+            .info_table_selected
+            .as_ref()
+            .is_some_and(|(connection, _, _)| *connection == connection_index);
+        let matches_routine = self
+            .info_routine_selected
+            .as_ref()
+            .is_some_and(|(connection, _, _, _)| *connection == connection_index);
+        if matches_table || matches_routine {
+            self.clear_info_selection();
+        } else if removed {
+            if let Some((connection, _, _)) = &mut self.info_table_selected
+                && *connection > connection_index
+            {
+                *connection -= 1;
+            }
+            if let Some((connection, _, _, _)) = &mut self.info_routine_selected
+                && *connection > connection_index
+            {
+                *connection -= 1;
+            }
+        }
+    }
+
+    /// Drop cached info state scoped to one database being closed.
+    pub(super) fn forget_info_database(&mut self, connection_index: usize, database_index: usize) {
+        let matches_table =
+            self.info_table_selected
+                .as_ref()
+                .is_some_and(|(connection, database, _)| {
+                    *connection == connection_index && *database == database_index
+                });
+        let matches_routine =
+            self.info_routine_selected
+                .as_ref()
+                .is_some_and(|(connection, database, _, _)| {
+                    *connection == connection_index && *database == database_index
+                });
+        if matches_table || matches_routine {
+            self.clear_info_selection();
+        }
     }
 
     /// Drop only the routine info selection, leaving any table selection in place. Used when the
@@ -1937,6 +2017,12 @@ impl AppView {
         self.info_table_ddl_view = false;
         self.info_routine = Loadable::Idle;
         self.info_user = Loadable::Idle;
+        // Switching the inspected object rebuilds the DDL editor from the new script; holding the
+        // previous object's editor/text would keep a whole script resident after navigation.
+        self.info_ddl_editor = None;
+        self.info_ddl_loaded = None;
+        self.info_ddl_dirty = false;
+        self.info_ddl_status = None;
         // A freshly opened table is still fetching its first page: let those rows arrive before
         // the pane's status/DDL queries take the connection.
         let wait_grid = matches!(&target, InfoTarget::Table(..))

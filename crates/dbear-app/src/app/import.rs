@@ -285,7 +285,7 @@ impl AppView {
         if self
             .import_wizard
             .as_ref()
-            .is_some_and(|wizard| wizard.running)
+            .is_some_and(|wizard| wizard.running || wizard.elapsed.is_some())
         {
             return;
         }
@@ -1245,7 +1245,7 @@ impl AppView {
 
     fn import_log(&mut self, message: String, cx: &mut Context<'_, Self>) {
         if let Some(wizard) = self.import_wizard.as_mut() {
-            wizard.log.push(message);
+            wizard.log.push_log(message);
             wizard.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -1275,10 +1275,14 @@ impl AppView {
                 .log
                 .push(t!("import.log.done", count = imported_tables, errors = errors).to_string());
             if suppressed_errors > 0 {
-                wizard.log.push(
+                wizard.log.push_log(
                     t!("import.log.errors_suppressed", count = suppressed_errors).to_string(),
                 );
             }
+            // The finished page only offers Close; release the loaded sheet rows and mapping
+            // controls now instead of keeping them until the window closes.
+            wizard.fields.clear();
+            wizard.mapping_rows.clear();
             wizard.log_scroll.scroll_to_bottom();
         }
         // Re-fetch the database's tables so a newly created table shows up in the object tree, and
@@ -1954,7 +1958,7 @@ impl AppView {
                 }),
             ));
         }
-        if step != ImportStep::Format {
+        if step != ImportStep::Format && !finished {
             right = right.child(self.wizard_footer_button(
                 "import-back",
                 t!("import.prev").to_string(),

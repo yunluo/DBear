@@ -253,9 +253,11 @@ impl AppView {
                 }
             } else if self.main_tab == MainTab::Users {
                 main_zoom = true;
+                self.clear_row_rects(MarqueeTarget::Users);
                 self.render_users(cx).into_any_element()
             } else if self.main_tab == MainTab::Queries {
                 main_zoom = true;
+                self.clear_row_rects(MarqueeTarget::Queries);
                 div()
                     .flex()
                     .flex_col()
@@ -266,6 +268,7 @@ impl AppView {
                     .into_any_element()
             } else if self.main_tab == MainTab::Backups {
                 main_zoom = true;
+                self.clear_row_rects(MarqueeTarget::Backups);
                 self.render_backups(cx).into_any_element()
             } else if self.main_tab == MainTab::History {
                 main_zoom = true;

@@ -3863,6 +3863,10 @@ pub struct AppView {
     /// what they read from `AppView` actually changed (they are embedded with `.cached`, which
     /// otherwise freezes them until they are explicitly notified).
     tree_revision: u64,
+    /// Content-only revision for the tree snapshot: excludes view-only state (selection, theme,
+    /// active tab, rename edits) so selecting a row re-renders the cached tree without rebuilding
+    /// the deep-copied connection/database/table snapshot.
+    tree_snapshot_revision: u64,
     /// Bumped by every [`Self::redraw_tree`]: tree data can change through paths the revision
     /// hash does not cover (per-table column branches, Oracle folders, the sequence list), so
     /// the tree's snapshot cache keys on this too.
@@ -5067,6 +5071,7 @@ impl AppView {
             options_window: None,
             options_focus: cx.focus_handle(),
             tree_revision: 0,
+            tree_snapshot_revision: 0,
             tree_epoch: 0,
             tab_revision: 0,
             tree_layout,
@@ -5498,6 +5503,20 @@ impl AppView {
             return;
         }
         self.info_open = open;
+        if !open {
+            // A hidden info pane keeps no DDL editor/text or row-form buffers; reopening reloads
+            // the selected object and rebuilds them on demand.
+            self.info_loaded_for = None;
+            self.info_table_status = Loadable::Idle;
+            self.info_table_ddl = Loadable::Idle;
+            self.info_table_ddl_view = false;
+            self.info_ddl_editor = None;
+            self.info_ddl_loaded = None;
+            self.info_ddl_dirty = false;
+            self.info_ddl_status = None;
+            let pane = self.info_pane.clone();
+            pane.update(cx, |pane, _| pane.clear_transient_caches());
+        }
         self.schedule_settings_save(cx);
         if form_closed {
             self.notify_grids(cx);
@@ -6403,9 +6422,21 @@ impl AppView {
     /// A cheap revision of everything [`TreePane`] reads from `AppView`. Notifying the tree only
     /// when this changes lets it stay cached across unrelated frames (e.g. grid scrolling).
     fn tree_revision(&self) -> u64 {
+        self.tree_revision_hash(true)
+    }
+
+    /// The content-only part of [`Self::tree_revision`]: everything the cached tree snapshot
+    /// depends on, without selection/theme/tab/rename state (which only changes painting).
+    fn tree_snapshot_revision(&self) -> u64 {
+        self.tree_revision_hash(false)
+    }
+
+    fn tree_revision_hash(&self, view_state: bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.theme.is_dark().hash(&mut hasher);
+        if view_state {
+            self.theme.is_dark().hash(&mut hasher);
+        }
         self.tree_layout.hash(&mut hasher);
         // The tree's search box filters every row, so its text is part of what the tree shows;
         // while it is active an opened database's tables are read even when that database is
@@ -6418,10 +6449,12 @@ impl AppView {
         self.database_remarks.hash(&mut hasher);
         self.connection_remarks.hash(&mut hasher);
         self.table_remarks.hash(&mut hasher);
-        self.group_rename
-            .as_ref()
-            .map(|edit| edit.id)
-            .hash(&mut hasher);
+        if view_state {
+            self.group_rename
+                .as_ref()
+                .map(|edit| edit.id)
+                .hash(&mut hasher);
+        }
         self.connections.len().hash(&mut hasher);
         for node in &self.connections {
             node.profile.name.hash(&mut hasher);
@@ -6459,7 +6492,7 @@ impl AppView {
                                 Loadable::Loaded(tables) => {
                                     3u8.hash(&mut hasher);
                                     tables.len().hash(&mut hasher);
-                                    for table in tables {
+                                    for table in tables.iter() {
                                         table.name.hash(&mut hasher);
                                     }
                                 }
@@ -6476,7 +6509,7 @@ impl AppView {
                                 Loadable::Loaded(routines) => {
                                     3u8.hash(&mut hasher);
                                     routines.len().hash(&mut hasher);
-                                    for routine in routines {
+                                    for routine in routines.iter() {
                                         routine.name.hash(&mut hasher);
                                         routine.kind.hash(&mut hasher);
                                     }
@@ -6487,8 +6520,6 @@ impl AppView {
                 }
             }
         }
-        // The multi-selection changes the row highlight, so it must invalidate the cached tree.
-        self.tree_selection.items().hash(&mut hasher);
         // Saved queries and backups are tree leaves: a save, rename or delete must redraw them,
         // and the leaves paint the same selection their list does.
         for file in &self.query_files {
@@ -6497,7 +6528,6 @@ impl AppView {
             file.database.hash(&mut hasher);
             file.schema.hash(&mut hasher);
         }
-        self.query_selection.items().hash(&mut hasher);
         for file in &self.backup_files {
             file.name.hash(&mut hasher);
             file.database.hash(&mut hasher);
@@ -6508,19 +6538,25 @@ impl AppView {
             config.database.hash(&mut hasher);
             config.connection_id.hash(&mut hasher);
         }
-        self.backups_selection.items().hash(&mut hasher);
-        self.main_tab.hash(&mut hasher);
-        self.query_rename
-            .as_ref()
-            .map(|edit| edit.index)
-            .hash(&mut hasher);
-        self.backup_rename
-            .as_ref()
-            .map(|edit| match edit.target {
-                BackupSelection::File(index) => (0u8, index),
-                BackupSelection::Config(index) => (1u8, index),
-            })
-            .hash(&mut hasher);
+        if view_state {
+            // The multi-selection changes the row highlight, so it must invalidate the cached
+            // tree; it does not change the snapshot's contents.
+            self.tree_selection.items().hash(&mut hasher);
+            self.query_selection.items().hash(&mut hasher);
+            self.backups_selection.items().hash(&mut hasher);
+            self.main_tab.hash(&mut hasher);
+            self.query_rename
+                .as_ref()
+                .map(|edit| edit.index)
+                .hash(&mut hasher);
+            self.backup_rename
+                .as_ref()
+                .map(|edit| match edit.target {
+                    BackupSelection::File(index) => (0u8, index),
+                    BackupSelection::Config(index) => (1u8, index),
+                })
+                .hash(&mut hasher);
+        }
         hasher.finish()
     }
 
@@ -6593,6 +6629,10 @@ impl AppView {
 
     /// Re-render the cached long-lived children only when their inputs changed.
     fn sync_cached_children(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        let tree_snapshot_revision = self.tree_snapshot_revision();
+        if tree_snapshot_revision != self.tree_snapshot_revision {
+            self.tree_snapshot_revision = tree_snapshot_revision;
+        }
         let tree_revision = self.tree_revision();
         if tree_revision != self.tree_revision {
             self.tree_revision = tree_revision;
@@ -7646,6 +7686,25 @@ fn next_ui_font_size(current: f32, step: f32) -> Option<f32> {
 }
 
 /// A compact human-readable byte size for list columns, e.g. `512 B`, `2 KB`, `1.5 MB`.
+/// Cap operation dialog logs at this many lines; older lines are dropped so a long-running
+/// backup/restore/dump/Run SQL/optimize session cannot grow its log without bound.
+const LOG_LINE_LIMIT: usize = 2_000;
+
+/// Extension for the operation log `Vec<String>`s in the dialogs.
+pub(super) trait LogVec {
+    fn push_log(&mut self, line: String);
+}
+
+impl LogVec for Vec<String> {
+    fn push_log(&mut self, line: String) {
+        self.push(line);
+        if self.len() > LOG_LINE_LIMIT {
+            let excess = self.len() - LOG_LINE_LIMIT;
+            self.drain(0..excess);
+        }
+    }
+}
+
 pub(super) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {

@@ -11,6 +11,7 @@ use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
 use gpui_kit::component::{Icon, IconName};
+use std::borrow::Cow;
 
 /// A cell's complex-expansion state resolved during the row pre-pass: whether the cell can expand
 /// (it holds a non-empty complex value) and whether it is currently expanded.
@@ -1704,7 +1705,7 @@ impl Render for GridView {
                         // Resolve every cell's displayed text once, so the row's color rules can
                         // test any column before the cell loop renders them (staged edits, previews
                         // and pending inserts participate, so the colors follow the live values).
-                        let mut display_texts: Vec<String> = Vec::with_capacity(column_count);
+                        let mut display_texts: Vec<Cow<'_, str>> = Vec::with_capacity(column_count);
                         // Raw (not single-lined) text for the whitespace decoration and the
                         // multi-line tooltip; only kept for the cells that need it.
                         let mut raw_texts: Vec<Option<String>> = Vec::with_capacity(column_count);
@@ -1712,15 +1713,6 @@ impl Render for GridView {
                         // Parsed complex values of this row for the expand icon / display text.
                         let mut complex_states: Vec<Option<CellComplexState>> =
                             Vec::with_capacity(column_count);
-                        let effective_text = |data: usize, col: usize| -> Option<String> {
-                            if let Some(edited) = edits.get(&(data, col)) {
-                                return edited.clone();
-                            }
-                            match source_cell(&rows, &column_order, data, col) {
-                                Some(CellValue::Null) | None => None,
-                                Some(cell) => Some(cell.as_display()),
-                            }
-                        };
                         for index in 0..column_count {
                             if let Some((data, path)) = complex_child {
                                 if index >= visible_count
@@ -1733,7 +1725,7 @@ impl Render for GridView {
                                     )
                                 {
                                     raw_texts.push(None);
-                                    display_texts.push(String::new());
+                                    display_texts.push(Cow::Borrowed(""));
                                     null_flags.push(true);
                                     complex_states.push(None);
                                     continue;
@@ -1742,11 +1734,17 @@ impl Render for GridView {
                                     .get(index)
                                     .and_then(|ty| ty.as_ref())
                                     .and_then(|ty| {
-                                        let text = effective_text(data, index)?;
+                                        let text = effective_cell_text(
+                                            &rows,
+                                            &column_order,
+                                            &edits,
+                                            data,
+                                            index,
+                                        )?;
                                         GridView::parse_complex_cached(
                                             &complex_cache,
                                             (data, index),
-                                            &text,
+                                            text.as_ref(),
                                             ty,
                                         )
                                     })
@@ -1766,7 +1764,7 @@ impl Render for GridView {
                                     });
                                 let Some((view, literal, child_count, expanded)) = resolved else {
                                     raw_texts.push(None);
-                                    display_texts.push(String::new());
+                                    display_texts.push(Cow::Borrowed(""));
                                     null_flags.push(true);
                                     complex_states.push(None);
                                     continue;
@@ -1785,9 +1783,9 @@ impl Render for GridView {
                                         .then_some(tooltip_source),
                                 );
                                 let display = if multiline {
-                                    single_line(&display)
+                                    Cow::Owned(single_line(&display))
                                 } else {
-                                    display
+                                    Cow::Owned(display)
                                 };
                                 display_texts.push(display);
                                 null_flags.push(is_null);
@@ -1865,9 +1863,9 @@ impl Render for GridView {
                                 raw_texts
                                     .push((show_whitespace || multiline).then(|| rendered.clone()));
                                 display_texts.push(if multiline {
-                                    single_line(&rendered)
+                                    Cow::Owned(single_line(&rendered))
                                 } else {
-                                    rendered
+                                    Cow::Owned(rendered)
                                 });
                                 null_flags.push(is_null);
                                 complex_states.push(None);
@@ -1891,34 +1889,38 @@ impl Render for GridView {
                                     (None, None) => matches!(cell, Some(CellValue::Null)),
                                 }
                             };
-                            let display = if insert.is_some() {
+                            let display: Cow<'_, str> = if insert.is_some() {
                                 match staged {
-                                    Some(Some(value)) => value.clone(),
-                                    Some(None) => String::new(),
-                                    None => column_names
-                                        .get(index)
-                                        .and_then(|name| {
-                                            new_row_hints.as_ref().and_then(|hints| hints.get(name))
-                                        })
-                                        .map(|column| column.hint.clone())
-                                        .unwrap_or_else(|| "(Null)".to_string()),
+                                    Some(Some(value)) => Cow::Owned(value.clone()),
+                                    Some(None) => Cow::Borrowed(""),
+                                    None => Cow::Owned(
+                                        column_names
+                                            .get(index)
+                                            .and_then(|name| {
+                                                new_row_hints
+                                                    .as_ref()
+                                                    .and_then(|hints| hints.get(name))
+                                            })
+                                            .map(|column| column.hint.clone())
+                                            .unwrap_or_else(|| "(Null)".to_string()),
+                                    ),
                                 }
                             } else if let Some(value) = previewed {
-                                value.to_string()
+                                Cow::Borrowed(value)
                             } else {
                                 match edited {
-                                    Some(Some(value)) => value.clone(),
-                                    Some(None) => String::new(),
+                                    Some(Some(value)) => Cow::Borrowed(value.as_str()),
+                                    Some(None) => Cow::Borrowed(""),
                                     None => {
                                         if is_null {
-                                            String::new()
+                                            Cow::Borrowed("")
                                         } else {
                                             data_row
                                                 .and_then(|data| {
                                                     source_cell(&rows, &column_order, data, index)
                                                 })
-                                                .map(|cell| cell.as_display())
-                                                .unwrap_or_default()
+                                                .map(cell_display_cow)
+                                                .unwrap_or_else(|| Cow::Borrowed(""))
                                         }
                                     }
                                 }
@@ -1936,7 +1938,7 @@ impl Render for GridView {
                                 && let Some(parsed) = GridView::parse_complex_cached(
                                     &complex_cache,
                                     (data, index),
-                                    &display,
+                                    display.as_ref(),
                                     ty,
                                 )
                             {
@@ -1967,18 +1969,18 @@ impl Render for GridView {
                                 Some(painted) => {
                                     let multiline = painted.contains(['\r', '\n', '\t']);
                                     let painted_text = if multiline {
-                                        single_line(&painted)
+                                        Cow::Owned(single_line(&painted))
                                     } else {
-                                        painted
+                                        Cow::Owned(painted)
                                     };
-                                    (painted_text, Some(display))
+                                    (painted_text, Some(display.into_owned()))
                                 }
                                 None => {
                                     let multiline = display.contains(['\r', '\n', '\t']);
                                     let raw_text =
-                                        (show_whitespace || multiline).then(|| display.clone());
+                                        (show_whitespace || multiline).then(|| display.to_string());
                                     let display = if multiline {
-                                        single_line(&display)
+                                        Cow::Owned(single_line(&display))
                                     } else {
                                         display
                                     };
@@ -2301,8 +2303,8 @@ impl Render for GridView {
                             // find session and same-value marking can test it.
                             let mut display = display_texts
                                 .get_mut(index)
-                                .map(std::mem::take)
-                                .unwrap_or_default();
+                                .map(|slot| std::mem::replace(slot, Cow::Borrowed("")))
+                                .unwrap_or(Cow::Borrowed(""));
                             // DBeaver's BooleanStyleSet: when booleans are shown as checkboxes,
                             // the style set decides between the check icons and custom text per
                             // state (checked / unchecked / NULL), including that state's
@@ -2319,7 +2321,7 @@ impl Render for GridView {
                                 && boolean_column
                                 && !editing_here
                                 && !pressing_here
-                                && let Some(state) = boolean_style_state(is_null, &display)
+                                && let Some(state) = boolean_style_state(is_null, display.as_ref())
                             {
                                 let style = boolean_value_style(&boolean_style, state);
                                 match boolean_style.mode {
@@ -2343,7 +2345,7 @@ impl Render for GridView {
                                             .color
                                             .as_deref()
                                             .and_then(parse_boolean_style_color);
-                                        display = boolean_style_text(style, state);
+                                        display = Cow::Owned(boolean_style_text(style, state));
                                         bool_text_style = Some((style.font, color));
                                     }
                                 }
@@ -2380,13 +2382,13 @@ impl Render for GridView {
                                     !(*source_row == row_index && *source_col == index)
                                         && *source_null == is_null
                                         && *source_kind == align
-                                        && source_text == &display
+                                        && source_text.as_str() == display.as_ref()
                                 },
                             );
                             let find_match = find_active
                                 && find_in_scope
                                 && find_regex.as_ref().is_some_and(|regex| {
-                                    !display.is_empty() && regex.is_match(&display)
+                                    !display.is_empty() && regex.is_match(display.as_ref())
                                 });
                             let find_scope_bg =
                                 find_active && find_scoped.is_some() && find_in_scope;
@@ -2477,7 +2479,7 @@ impl Render for GridView {
                                 && !editing_here
                                 && !pressing_here
                                 && !is_null
-                                && is_hyperlink_text(&display);
+                                && is_hyperlink_text(display.as_ref());
                             // Whitespace decoration (DBeaver's STATE_DECORATED): left-aligned text
                             // cells only, replacing spaces and control characters with visible
                             // symbols drawn in the blended disabled foreground.
@@ -2490,7 +2492,7 @@ impl Render for GridView {
                                 && !is_null
                                 && !display.is_empty())
                             .then(|| {
-                                let text = raw_source.unwrap_or(display.as_str());
+                                let text = raw_source.unwrap_or(display.as_ref());
                                 decorate_whitespace(text)
                             });
                             // DBeaver's LightGrid tooltip: a cell whose text is wider than the
@@ -2502,7 +2504,7 @@ impl Render for GridView {
                                 && !is_null
                                 && !display.is_empty()
                             {
-                                let text = raw_source.unwrap_or(display.as_str());
+                                let text = raw_source.unwrap_or(display.as_ref());
                                 let fk_extra = if fk_column_indices.contains_key(&index)
                                     && data_row.is_some()
                                     && insert.is_none()
@@ -2775,7 +2777,7 @@ impl Render for GridView {
                                             .justify_center()
                                             .child(img(icon).w(px(16.0)).h(px(16.0)).flex_none());
                                     } else if hyperlink {
-                                        let url = display.clone();
+                                        let url = display.to_string();
                                         let hint = link_open_hint.clone();
                                         cell_element = cell_element.child(
                                             div()
@@ -2823,7 +2825,7 @@ impl Render for GridView {
                                                     div()
                                                         .min_w(px(0.0))
                                                         .overflow_hidden()
-                                                        .child(display),
+                                                        .child(display.into_owned()),
                                                 ),
                                         );
                                     } else if matches!(align, GridColumnAlign::Right) {
@@ -2832,12 +2834,12 @@ impl Render for GridView {
                                         // keeping the digits that matter (DBeaver's behaviour).
                                         cell_element = cell_element
                                             .justify_end()
-                                            .child(div().flex_none().child(display));
+                                            .child(div().flex_none().child(display.into_owned()));
                                     } else if matches!(align, GridColumnAlign::Center) {
                                         // DBeaver's centered boolean text style.
                                         cell_element = cell_element
                                             .justify_center()
-                                            .child(div().flex_none().child(display));
+                                            .child(div().flex_none().child(display.into_owned()));
                                     } else if let Some((decorated, ranges)) = decorated {
                                         let special_color =
                                             ui::blend_color(fg_color, cell_background, 50);
@@ -2869,7 +2871,7 @@ impl Render for GridView {
                                                 .w_full()
                                                 .min_w(px(0.0))
                                                 .overflow_hidden()
-                                                .child(display),
+                                                .child(display.into_owned()),
                                         );
                                     }
                                 }
@@ -3629,6 +3631,37 @@ pub(super) fn source_cell<'a>(
 ) -> Option<&'a CellValue> {
     let source = column_order.get(col).copied().unwrap_or(col);
     rows.get(row)?.get(source)
+}
+
+/// A cell's display text, borrowing text/bool/null cells instead of cloning the whole string
+/// into every rendered frame (a large CLOB/JSON cell used to be cloned once per visible row per
+/// frame; only numeric/binary values need a formatting allocation).
+pub(super) fn cell_display_cow(cell: &CellValue) -> Cow<'_, str> {
+    match cell {
+        CellValue::Null => Cow::Borrowed("NULL"),
+        CellValue::Bool(true) => Cow::Borrowed("true"),
+        CellValue::Bool(false) => Cow::Borrowed("false"),
+        CellValue::Text(text) => Cow::Borrowed(text.as_str()),
+        other => Cow::Owned(other.as_display()),
+    }
+}
+
+/// The effective display text of one grid cell (staged edit, then the row value), borrowing from
+/// the row buffer when possible.
+fn effective_cell_text<'a>(
+    rows: &'a [Vec<CellValue>],
+    column_order: &[usize],
+    edits: &'a std::collections::BTreeMap<(usize, usize), Option<String>>,
+    data: usize,
+    col: usize,
+) -> Option<Cow<'a, str>> {
+    if let Some(edited) = edits.get(&(data, col)) {
+        return edited.as_deref().map(Cow::Borrowed);
+    }
+    match source_cell(rows, column_order, data, col) {
+        Some(CellValue::Null) | None => None,
+        Some(cell) => Some(cell_display_cow(cell)),
+    }
 }
 
 /// DBeaver's `UIStyles.getContrastColor`: white on a dark background, black on a bright one.

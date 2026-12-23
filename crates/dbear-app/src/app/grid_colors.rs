@@ -295,7 +295,7 @@ impl PreparedColorRules {
     /// Evaluate every rule against one display row. `texts` and `nulls` are aligned with the
     /// columns slice the rules were compiled against; `nulls` marks SQL `NULL` cells (which never
     /// match a rule, matching SQL comparison semantics).
-    pub(super) fn evaluate(&self, texts: &[String], nulls: &[bool]) -> RowRuleColors {
+    pub(super) fn evaluate<T: AsRef<str>>(&self, texts: &[T], nulls: &[bool]) -> RowRuleColors {
         if self.rules.is_empty() {
             return RowRuleColors::default();
         }
@@ -310,7 +310,7 @@ impl PreparedColorRules {
             if nulls.get(rule.column).copied().unwrap_or(false) {
                 continue;
             }
-            let colors = rule.colors_for(text);
+            let colors = rule.colors_for(text.as_ref());
             if colors.is_empty() {
                 continue;
             }

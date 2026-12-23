@@ -730,7 +730,7 @@ impl GridView {
     pub(super) fn sort_page_by_virtual_columns(
         &self,
         rows: &mut Vec<Vec<CellValue>>,
-        row_keys: &mut Vec<Vec<(String, Option<String>)>>,
+        row_keys: &mut Vec<Vec<(std::sync::Arc<str>, Option<String>)>>,
         columns: &[ColumnInfo],
     ) {
         let Some(order) = self.virtual_sort_order(rows, columns) else {
@@ -745,7 +745,7 @@ impl GridView {
         }
         if row_keys.len() == order.len() {
             let old_keys = std::mem::take(row_keys);
-            let mut key_slots: Vec<Option<Vec<(String, Option<String>)>>> =
+            let mut key_slots: Vec<Option<Vec<(std::sync::Arc<str>, Option<String>)>>> =
                 old_keys.into_iter().map(Some).collect();
             for index in order {
                 if let Some(key) = key_slots[index].take() {

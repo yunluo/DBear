@@ -165,6 +165,26 @@ impl RestoredObject {
                 .collect(),
         }
     }
+
+    /// Consuming version of [`Self::to_object_dump`]: moves the metadata strings and drops the
+    /// restored object instead of cloning its DDL/field/trigger lists.
+    pub fn into_object_dump(self) -> ObjectDump {
+        ObjectDump {
+            name: self.name,
+            kind: self.kind,
+            ddl: self.ddl,
+            drop_ddl: self.drop_ddl,
+            references: Vec::new(),
+            fields: self.fields,
+            trigger_ddl: self.trigger_ddl,
+            rows: self
+                .data
+                .lines()
+                .map(str::to_string)
+                .filter(|line| !line.trim().is_empty())
+                .collect(),
+        }
+    }
 }
 
 impl BackupArchive {
@@ -467,7 +487,19 @@ pub fn read_backup_selected(
 /// Read and decompress every chunk of one object, joining them with newlines.
 fn read_object_data(file: &mut File, meta: &BackupObjectMeta) -> Result<String> {
     let file_len = file.metadata()?.len();
-    let mut data = String::new();
+    // Chunk lengths are validated below; reserving up front avoids repeated large reallocations
+    // of the joined object text (the sum is bounded by the manifest's chunk count × 128 MiB).
+    let capacity = meta
+        .chunks
+        .iter()
+        .fold(0usize, |sum, chunk| {
+            sum.saturating_add(u32::from(chunk.uncompressed_len) as usize)
+        })
+        .saturating_add(meta.chunks.len().saturating_sub(1))
+        // Cap the reservation so a malformed manifest cannot force a huge allocation before
+        // its chunk bounds are validated below.
+        .min(16 * 1024 * 1024);
+    let mut data = String::with_capacity(capacity);
     for (index, chunk) in meta.chunks.iter().enumerate() {
         let compressed_len = u64::from(chunk.compressed_len);
         let uncompressed_len = u64::from(chunk.uncompressed_len);
@@ -518,33 +550,39 @@ fn read_object_data(file: &mut File, meta: &BackupObjectMeta) -> Result<String> 
 /// the `CREATE` and the `INSERT`s so the rows can load before the tables they reference. Session
 /// switches (MySQL, SQLite) are written by the caller around the whole script.
 pub fn object_sql(object: &RestoredObject, dialect: DriverDialect) -> String {
-    let mut sql = String::new();
+    let mut bytes = Vec::new();
+    let _ = write_object_sql(object, dialect, &mut bytes);
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// Streaming counterpart of [`object_sql`]: writes the DDL and batched `INSERT`s straight to `out`
+/// so extracting a large table never materializes the whole script string in memory.
+pub fn write_object_sql<W: Write>(
+    object: &RestoredObject,
+    dialect: DriverDialect,
+    out: &mut W,
+) -> std::io::Result<()> {
     let ddl = object.ddl.trim().trim_end_matches(';').trim_end();
     if !ddl.is_empty() {
         // A script that replaces existing objects must drop them first, exactly like the SQL dump.
         let drop = object_drop_sql(object, dialect);
         if !drop.is_empty() {
-            sql.push_str(&drop);
-            sql.push_str(";\n");
+            out.write_all(drop.as_bytes())?;
+            out.write_all(b";\n")?;
         }
-        sql.push_str(ddl);
-        sql.push_str(";\n");
+        out.write_all(ddl.as_bytes())?;
+        out.write_all(b";\n")?;
     }
 
     if object.kind == BackupObjectKind::Table
         && let Some(switch) =
             dialect.table_foreign_keys_sql(&dialect.quote_table_name(&object.name), false)
     {
-        sql.push_str(&switch);
-        sql.push('\n');
+        out.write_all(switch.as_bytes())?;
+        out.write_all(b"\n")?;
     }
 
-    let rows: Vec<&str> = object
-        .data
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    if !rows.is_empty() && !object.fields.is_empty() {
+    if !object.fields.is_empty() {
         let columns = object
             .fields
             .iter()
@@ -554,14 +592,33 @@ pub fn object_sql(object: &RestoredObject, dialect: DriverDialect) -> String {
         // The archive is engine-agnostic, so quote with the source engine's own syntax: backticks
         // for a MySQL archive break PostgreSQL (`42601 syntax error at or near "`"`).
         let table = dialect.quote_table_name(&object.name);
-        for batch in rows.chunks(INSERT_BATCH_ROWS) {
-            sql.push_str(&format!(
-                "INSERT INTO {table} ({columns}) VALUES\n{}\n;\n",
-                batch.join(",\n")
-            ));
+        let mut rows = object.data.lines().filter(|line| !line.trim().is_empty());
+        let mut batch: Vec<&str> = Vec::with_capacity(INSERT_BATCH_ROWS);
+        loop {
+            batch.clear();
+            while batch.len() < INSERT_BATCH_ROWS {
+                let Some(row) = rows.next() else {
+                    break;
+                };
+                batch.push(row);
+            }
+            if batch.is_empty() {
+                break;
+            }
+            write!(out, "INSERT INTO {table} ({columns}) VALUES\n")?;
+            for (index, row) in batch.iter().enumerate() {
+                if index > 0 {
+                    out.write_all(b",\n")?;
+                }
+                out.write_all(row.as_bytes())?;
+            }
+            out.write_all(b"\n;\n")?;
+            if batch.len() < INSERT_BATCH_ROWS {
+                break;
+            }
         }
     }
-    sql
+    Ok(())
 }
 
 /// Rows per `INSERT` statement in [`object_sql`].
@@ -824,6 +881,24 @@ mod tests {
         let drop_at = sql.find("DROP TABLE IF EXISTS `users`").expect("drop");
         let create_at = sql.find("CREATE TABLE `users`").expect("create");
         assert!(drop_at < create_at, "drop must precede create:\n{sql}");
+    }
+
+    #[test]
+    fn streamed_object_sql_matches_in_memory_string() {
+        let object = sample_objects().remove(0);
+        let restored = RestoredObject {
+            name: object.name,
+            kind: object.kind,
+            ddl: object.ddl,
+            drop_ddl: object.drop_ddl,
+            fields: object.fields,
+            trigger_ddl: object.trigger_ddl,
+            data: object.rows.join("\n"),
+        };
+        let expected = object_sql(&restored, DriverDialect::Mysql);
+        let mut streamed = Vec::new();
+        write_object_sql(&restored, DriverDialect::Mysql, &mut streamed).unwrap();
+        assert_eq!(String::from_utf8(streamed).unwrap(), expected);
     }
 
     /// An archive written before `drop_ddl` was stored still extracts a usable script: the drop is

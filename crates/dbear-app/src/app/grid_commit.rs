@@ -144,8 +144,11 @@ impl GridView {
         if set.is_empty() {
             return None;
         }
-        let keys = match self.state.row_keys.get(row) {
-            Some(keys) if !keys.is_empty() => keys.clone(),
+        let keys: Vec<(String, Option<String>)> = match self.state.row_keys.get(row) {
+            Some(keys) if !keys.is_empty() => keys
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.clone()))
+                .collect(),
             _ => key_columns
                 .iter()
                 .filter_map(|&col| {
@@ -230,7 +233,10 @@ impl GridView {
         if let Some(keys) = self.state.row_keys.get(row)
             && !keys.is_empty()
         {
-            return keys.clone();
+            return keys
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.clone()))
+                .collect();
         }
         let Some(values) = self.state.rows.get(row) else {
             return Vec::new();

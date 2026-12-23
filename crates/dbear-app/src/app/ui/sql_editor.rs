@@ -599,7 +599,7 @@ impl SqlEditor {
             return;
         };
         let text = state.read(cx).value().to_string();
-        self.text = text.clone();
+        self.text = text;
         // The full-text relex is debounced (`HIGHLIGHT_SETTLE`): every keystroke used to rescan
         // the whole document synchronously on top of the editor's own tree-sitter pass (每键
         // 全文重词法分析). Only the last edit within the settle window repaints; a theme or
@@ -612,8 +612,10 @@ impl SqlEditor {
                 if editor.highlight_generation != generation {
                     return;
                 }
-                let text = editor.text.clone();
+                // Lex the current mirror without cloning the whole document into a temporary.
+                let text = std::mem::take(&mut editor.text);
                 editor.paint_highlights(&text, cx);
+                editor.text = text;
             });
         })
         .detach();
@@ -622,7 +624,7 @@ impl SqlEditor {
             return;
         }
         if let Some(callback) = self.on_change.clone() {
-            callback(&text, cx);
+            callback(&self.text, cx);
         }
         cx.notify();
     }

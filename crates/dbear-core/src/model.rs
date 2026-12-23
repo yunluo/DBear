@@ -820,7 +820,10 @@ pub struct TablePage {
     /// when the table declares no primary key (e.g. Oracle `ROWID`), so an edit matches exactly
     /// one row without comparing every column. Empty when the driver has none.
     #[serde(default)]
-    pub row_keys: Vec<Vec<(String, Option<String>)>>,
+    /// Driver-supplied row identities parallel to `rows` (e.g. Oracle `ROWID`). The column name
+    /// is shared as an `Arc<str>` so engines supplying a constant pseudo-column do not allocate a
+    /// fresh name string for every row.
+    pub row_keys: Vec<Vec<(std::sync::Arc<str>, Option<String>)>>,
 }
 
 /// A single-row update: `SET` assignments plus the key columns used in the `WHERE` clause.

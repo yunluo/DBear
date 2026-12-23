@@ -377,7 +377,7 @@ impl AppView {
                 .log
                 .push(t!("backup.log.started", time = now_timestamp()).to_string());
             if lossy {
-                dialog.log.push(t!("sqlfile.decode_lossy").to_string());
+                dialog.log.push_log(t!("sqlfile.decode_lossy").to_string());
             }
             dialog
                 .log
@@ -489,7 +489,7 @@ impl AppView {
                 Some(error) => {
                     dialog.failed += 1;
                     let snippet = statement_snippet(&statement);
-                    dialog.log.push(
+                    dialog.log.push_log(
                         t!(
                             "sqlfile.run_statement_failed",
                             index = index + 1,
@@ -523,7 +523,7 @@ impl AppView {
             dialog.running = false;
             if let Some(error) = &fatal {
                 dialog.error = Some(error.clone());
-                dialog.log.push(error.clone());
+                dialog.log.push_log(error.clone());
             }
             if let Some(started) = dialog.started.take() {
                 let elapsed = started.elapsed();
@@ -532,7 +532,7 @@ impl AppView {
                     .log
                     .push(t!("backup.log.elapsed", time = format_hms(elapsed)).to_string());
             }
-            dialog.log.push(
+            dialog.log.push_log(
                 t!(
                     "sqlfile.run_done",
                     success = dialog.success,

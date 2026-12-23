@@ -13,6 +13,11 @@
 use super::grid::identity_display_row;
 use super::*;
 
+/// Hard cap on rows a cumulative table grid keeps in memory. Far beyond normal browsing, but it
+/// stops scroll-to-end auto-fetch or repeated 获取所有数据 from growing a single grid without
+/// bound; the export wizard pages the server separately so exporting the full table is unaffected.
+const MAX_LOADED_ROWS: usize = 1_000_000;
+
 /// The footer's 结果集提取大小 box (`ResultSetViewer.resultSetSize`): digits only, Enter commits
 /// and Escape restores the applied value. Typing a valid positive number applies it right away,
 /// like DBeaver's `ModifyListener`, so the next segment read uses the new size.
@@ -136,10 +141,23 @@ impl GridView {
     pub(super) fn can_fetch_more(&self) -> bool {
         self.is_table_segment_grid()
             && self.state.has_more
+            && self.state.rows.len() < MAX_LOADED_ROWS
             && !self.state.loading
             && !self.loading_more
             && self.busy.is_none()
             && self.find_quick_filter.is_none()
+    }
+
+    fn loaded_row_limit_reached(&self) -> bool {
+        self.is_table_segment_grid() && self.state.rows.len() >= MAX_LOADED_ROWS
+    }
+
+    fn toast_loaded_row_limit(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_refresh_toast(
+            ToastKind::Info,
+            t!("grid.loaded_rows_limit", limit = MAX_LOADED_ROWS).to_string(),
+            cx,
+        );
     }
 
     /// DBeaver's Fetch Next Page command (获取下一页): tables read the next segment; key pages
@@ -148,6 +166,10 @@ impl GridView {
         if self.state.key_status.is_some() {
             self.next_page(cx);
         } else {
+            if self.loaded_row_limit_reached() {
+                self.toast_loaded_row_limit(cx);
+                return;
+            }
             self.read_next_segment(cx);
         }
     }
@@ -157,7 +179,12 @@ impl GridView {
         if !self.can_fetch_more() {
             return;
         }
-        let requested = self.state.page_size.clamp(1, MAX_FETCH_SIZE);
+        let remaining = MAX_LOADED_ROWS.saturating_sub(self.state.rows.len()) as u64;
+        let requested = self
+            .state
+            .page_size
+            .clamp(1, MAX_FETCH_SIZE)
+            .min(remaining.max(1));
         let offset = self.state.rows.len() as u64;
         self.start_segment_fetch(offset, requested, cx);
     }
@@ -167,6 +194,10 @@ impl GridView {
     /// one query; if the response fills that cap, `has_more` stays true and the command can be
     /// used again (and scrolling keeps loading segments).
     pub(super) fn read_all_data(&mut self, cx: &mut Context<'_, Self>) {
+        if self.loaded_row_limit_reached() {
+            self.toast_loaded_row_limit(cx);
+            return;
+        }
         if !self.can_fetch_more() {
             return;
         }
@@ -176,7 +207,8 @@ impl GridView {
             Some(_) => return,
             None => MAX_FETCH_SIZE,
         };
-        let requested = requested.clamp(1, MAX_FETCH_SIZE);
+        let remaining = MAX_LOADED_ROWS.saturating_sub(loaded as usize) as u64;
+        let requested = requested.clamp(1, MAX_FETCH_SIZE).min(remaining.max(1));
         self.start_segment_fetch(loaded, requested, cx);
     }
 
@@ -361,7 +393,7 @@ impl GridView {
         self.state.rows_version = self.state.rows_version.wrapping_add(1);
         if self.state.row_keys.len() == order.len() {
             let old_keys = std::mem::take(&mut self.state.row_keys);
-            let mut slots: Vec<Option<Vec<(String, Option<String>)>>> =
+            let mut slots: Vec<Option<Vec<(std::sync::Arc<str>, Option<String>)>>> =
                 old_keys.into_iter().map(Some).collect();
             let mut new_keys = Vec::with_capacity(order.len());
             for &index in &order {

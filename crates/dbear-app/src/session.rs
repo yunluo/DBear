@@ -38,12 +38,14 @@ pub struct ConnectionNode {
 
 pub struct DatabaseNode {
     pub name: String,
-    pub tables: Loadable<Vec<TableInfo>>,
+    /// Shared so per-frame readers (the object list, snapshots) clone an `Arc` instead of deep
+    /// copying thousands of table descriptors.
+    pub tables: Loadable<Arc<Vec<TableInfo>>>,
     /// The database's `SHOW TABLE STATUS`-style table overviews, for the Tables 详细列表.
-    pub table_statuses: Loadable<Vec<(String, TableStatus)>>,
+    pub table_statuses: Loadable<Arc<Vec<(String, TableStatus)>>>,
     /// The database's stored routines (functions and procedures), loaded lazily when the Functions
     /// tab or the connection tree's Functions category needs them.
-    pub routines: Loadable<Vec<RoutineInfo>>,
+    pub routines: Loadable<Arc<Vec<RoutineInfo>>>,
     /// The database's sequences (`schema.name`), loaded lazily when the connection tree's 序列
     /// category first expands (PostgreSQL only).
     pub sequences: Loadable<Vec<String>>,
@@ -1410,7 +1412,7 @@ pub struct GridState {
     pub rows_version: u64,
     /// Driver-supplied row identities parallel to `rows` (e.g. Oracle `ROWID` for a table without
     /// a primary key). Empty when the driver supplies none.
-    pub row_keys: Vec<Vec<(String, Option<String>)>>,
+    pub row_keys: Vec<Vec<(Arc<str>, Option<String>)>>,
     pub column_widths: Vec<f32>,
     /// Set once the user drags a column edge. Keeps the widths for the rest of this grid's life
     /// so paging/refreshing does not snap them back to the auto-fitted values.
@@ -2226,7 +2228,7 @@ impl GridState {
         columns: Vec<ColumnInfo>,
         rows: Vec<Vec<CellValue>>,
         widths: Vec<f32>,
-        row_keys: Vec<Vec<(String, Option<String>)>>,
+        row_keys: Vec<Vec<(Arc<str>, Option<String>)>>,
     ) {
         self.all_columns = columns;
         self.column_order = (0..self.all_columns.len()).collect();
@@ -2246,7 +2248,7 @@ impl GridState {
     pub fn append_rows(
         &mut self,
         rows: Vec<Vec<CellValue>>,
-        row_keys: Vec<Vec<(String, Option<String>)>>,
+        row_keys: Vec<Vec<(Arc<str>, Option<String>)>>,
     ) {
         let old_len = self.rows.len();
         let new_len = rows.len();

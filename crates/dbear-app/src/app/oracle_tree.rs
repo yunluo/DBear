@@ -115,7 +115,62 @@ pub(super) fn parse_oracle_folder_id(
     }
 }
 
+/// Rewrite an `ofolder-…` id after a connection was removed from the list: its own entries are
+/// dropped and later connections shift their index down by one.
+fn renumber_oracle_folder_id(id: &str, removed_index: usize) -> Option<String> {
+    let (connection, database, schema, kind) = parse_oracle_folder_id(id)?;
+    if connection == removed_index {
+        return None;
+    }
+    let connection = if connection > removed_index {
+        connection - 1
+    } else {
+        connection
+    };
+    Some(match (database, schema) {
+        (Some(database), Some(schema)) => {
+            oracle_schema_folder_id(connection, database, &schema, kind)
+        }
+        _ => oracle_connection_folder_id(connection, kind),
+    })
+}
+
 impl AppView {
+    /// Drop one connection's cached Oracle catalog rows and folder expansion state.
+    pub(super) fn clear_oracle_connection(&mut self, connection_index: usize) {
+        self.oracle_tree_catalogs
+            .retain(|id, _| oracle_folder_connection(id) != Some(connection_index));
+        self.oracle_tree_open
+            .retain(|id| oracle_folder_connection(id) != Some(connection_index));
+    }
+
+    /// Drop the Oracle folder caches of one closed database (folder ids carry its index).
+    pub(super) fn clear_oracle_database(&mut self, connection_index: usize, database_index: usize) {
+        let matches = |id: &str| {
+            parse_oracle_folder_id(id).is_some_and(|(connection, database, _, _)| {
+                connection == connection_index && database == Some(database_index)
+            })
+        };
+        self.oracle_tree_catalogs.retain(|id, _| !matches(id));
+        self.oracle_tree_open.retain(|id| !matches(id));
+    }
+
+    /// Remove a deleted connection's Oracle folders and renumber the entries of later connections.
+    pub(super) fn remove_oracle_connection(&mut self, removed_index: usize) {
+        let catalogs = std::mem::take(&mut self.oracle_tree_catalogs);
+        for (id, data) in catalogs {
+            if let Some(id) = renumber_oracle_folder_id(&id, removed_index) {
+                self.oracle_tree_catalogs.insert(id, data);
+            }
+        }
+        let open = std::mem::take(&mut self.oracle_tree_open);
+        for id in open {
+            if let Some(id) = renumber_oracle_folder_id(&id, removed_index) {
+                self.oracle_tree_open.insert(id);
+            }
+        }
+    }
+
     /// Open/close one Oracle catalog folder. Folders start collapsed so opening a schema does not
     /// fire twenty catalog queries at once; the first open loads its rows.
     pub(super) fn toggle_oracle_folder(
@@ -167,6 +222,7 @@ impl AppView {
         let database = database_index
             .and_then(|index| self.database_name(connection_index, index))
             .unwrap_or_default();
+        let expected_connection = connection.clone();
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let result = runtime
@@ -186,6 +242,20 @@ impl AppView {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                // The connection may have been disconnected/removed while the catalog query ran;
+                // do not repopulate a closed folder or a reused connection slot.
+                let still_current =
+                    app.connections
+                        .get(connection_index)
+                        .is_some_and(|node| match &node.status {
+                            ConnectionStatus::Connected(current) => {
+                                Arc::ptr_eq(current, &expected_connection)
+                            }
+                            _ => false,
+                        });
+                if !still_current {
+                    return;
+                }
                 let data = match result {
                     Ok(Ok(list)) => Loadable::Loaded(
                         list.rows

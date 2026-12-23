@@ -148,6 +148,14 @@ impl AppView {
         let database = self.queries.get(index).and_then(|tab| tab.database.clone());
         let schema = self.queries.get(index).and_then(|tab| tab.schema.clone());
         if let Some(tab) = self.queries.get_mut(index) {
+            // The format-undo pair only helps while the formatted text is untouched; after any
+            // real edit it would keep two stale copies of the whole document alive until the next
+            // format, so drop it here (the format operation's own change event still matches).
+            if let Some((_, formatted)) = &tab.format_undo
+                && formatted != text
+            {
+                tab.format_undo = None;
+            }
             tab.sql = text.to_string();
             tab.sql_revision += 1;
         }

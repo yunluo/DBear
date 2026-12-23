@@ -7,8 +7,10 @@
 use dbear_core::{CellValue, ColumnInfo, QueryResult};
 use redis::Value;
 
-/// Builds the result grid for one command's reply.
-pub(crate) fn reply_result(statement: &str, value: &Value) -> QueryResult {
+/// Builds the result grid for one command's reply, consuming the reply so text and byte payloads
+/// move into [`CellValue`] instead of being cloned. `limit` caps the rows kept (`truncated` then
+/// reports that more elements were present).
+pub(crate) fn reply_result(statement: &str, value: Value, limit: Option<usize>) -> QueryResult {
     let mut result = QueryResult {
         statement: statement.to_string(),
         columns: Vec::new(),
@@ -19,7 +21,7 @@ pub(crate) fn reply_result(statement: &str, value: &Value) -> QueryResult {
         truncated: false,
     };
 
-    match unwrap_envelope(value) {
+    match unwrap_envelope_owned(value) {
         Value::Array(items) | Value::Set(items) => {
             if items.is_empty() {
                 result.columns = vec![column("value")];
@@ -28,38 +30,57 @@ pub(crate) fn reply_result(statement: &str, value: &Value) -> QueryResult {
             let nested = items
                 .iter()
                 .any(|item| matches!(item, Value::Array(_) | Value::Map(_) | Value::Set(_)));
-            if nested {
-                result.columns = vec![column("index"), column("value")];
-                result.rows = items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| {
-                        vec![
-                            CellValue::Int(index as i64),
-                            CellValue::Text(nested_text(item)),
-                        ]
-                    })
-                    .collect();
+            result.columns = if nested {
+                vec![column("index"), column("value")]
             } else {
-                result.columns = vec![column("value")];
-                result.rows = items.iter().map(|item| vec![cell(item)]).collect();
+                vec![column("value")]
+            };
+            for (index, item) in items.into_iter().enumerate() {
+                if let Some(limit) = limit
+                    && result.rows.len() >= limit
+                {
+                    result.truncated = true;
+                    break;
+                }
+                let row = if nested {
+                    vec![
+                        CellValue::Int(index as i64),
+                        CellValue::Text(nested_text_owned(item)),
+                    ]
+                } else {
+                    vec![cell_owned(item)]
+                };
+                result.rows.push(row);
             }
         }
         Value::Map(pairs) => {
             result.columns = vec![column("key"), column("value")];
-            result.rows = pairs
-                .iter()
-                .map(|(key, value)| vec![cell(key), cell(value)])
-                .collect();
+            for (key, value) in pairs {
+                if let Some(limit) = limit
+                    && result.rows.len() >= limit
+                {
+                    result.truncated = true;
+                    break;
+                }
+                result.rows.push(vec![cell_owned(key), cell_owned(value)]);
+            }
         }
-        Value::Push { data, .. } => return reply_result(statement, &Value::Array(data.clone())),
+        Value::Push { data, .. } => return reply_result(statement, Value::Array(data), limit),
         other => {
             result.columns = vec![column("value")];
-            result.rows = vec![vec![cell(other)]];
+            result.rows = vec![vec![cell_owned(other)]];
         }
     }
 
     result
+}
+
+/// Consume the RESP3 attribute envelope around a reply payload.
+fn unwrap_envelope_owned(value: Value) -> Value {
+    match value {
+        Value::Attribute { data, .. } => unwrap_envelope_owned(*data),
+        other => other,
+    }
 }
 
 /// A reply's payload, unwrapping the RESP3 attribute envelope.
@@ -87,45 +108,131 @@ fn column(name: &str) -> ColumnInfo {
 ///
 /// `HGETALL`, `CONFIG GET` and `PUBSUB NUMSUB` return `[k1, v1, k2, v2, …]`; rendering them as four
 /// rows would lose the pairing. Other array replies keep the plain one-row-per-element shape.
-pub(crate) fn pairs_result(statement: &str, value: &Value) -> QueryResult {
-    let mut result = reply_result(statement, &Value::Array(Vec::new()));
-    result.columns = vec![column("key"), column("value")];
-    result.rows = match unwrap_envelope(value) {
-        Value::Array(items) => items
-            .chunks(2)
-            .map(|pair| {
-                vec![
-                    cell(pair.first().unwrap_or(&Value::Nil)),
-                    cell(pair.get(1).unwrap_or(&Value::Nil)),
-                ]
-            })
-            .collect(),
-        Value::Map(pairs) => pairs
-            .iter()
-            .map(|(key, value)| vec![cell(key), cell(value)])
-            .collect(),
-        _ => Vec::new(),
+pub(crate) fn pairs_result(statement: &str, value: Value, limit: Option<usize>) -> QueryResult {
+    let mut result = QueryResult {
+        statement: statement.to_string(),
+        columns: vec![column("key"), column("value")],
+        rows: Vec::new(),
+        rows_affected: 0,
+        has_result_set: true,
+        last_insert_id: None,
+        truncated: false,
     };
+    match unwrap_envelope_owned(value) {
+        Value::Array(items) => {
+            let mut items = items.into_iter();
+            while let Some(key) = items.next() {
+                if let Some(limit) = limit
+                    && result.rows.len() >= limit
+                {
+                    result.truncated = true;
+                    break;
+                }
+                let value = items.next().unwrap_or(Value::Nil);
+                result.rows.push(vec![cell_owned(key), cell_owned(value)]);
+            }
+        }
+        Value::Map(pairs) => {
+            for (key, value) in pairs {
+                if let Some(limit) = limit
+                    && result.rows.len() >= limit
+                {
+                    result.truncated = true;
+                    break;
+                }
+                result.rows.push(vec![cell_owned(key), cell_owned(value)]);
+            }
+        }
+        _ => {}
+    }
     result
 }
 
-/// One reply value as a grid cell.
-pub(crate) fn cell(value: &Value) -> CellValue {
-    match unwrap_envelope(value) {
+/// One reply value as a grid cell, moving payload strings/bytes instead of cloning them.
+pub(crate) fn cell_owned(value: Value) -> CellValue {
+    match unwrap_envelope_owned(value) {
         Value::Nil => CellValue::Null,
-        Value::Int(number) => CellValue::Int(*number),
-        Value::Double(number) => CellValue::Float(*number),
-        Value::Boolean(flag) => CellValue::Bool(*flag),
-        Value::BulkString(bytes) => match std::str::from_utf8(bytes) {
-            Ok(text) => CellValue::Text(text.to_string()),
-            Err(_) => CellValue::Bytes(bytes.clone()),
+        Value::Int(number) => CellValue::Int(number),
+        Value::Double(number) => CellValue::Float(number),
+        Value::Boolean(flag) => CellValue::Bool(flag),
+        Value::BulkString(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => CellValue::Text(text),
+            Err(error) => CellValue::Bytes(error.into_bytes()),
         },
-        Value::SimpleString(text) => CellValue::Text(text.clone()),
-        Value::VerbatimString { text, .. } => CellValue::Text(text.clone()),
+        Value::SimpleString(text) => CellValue::Text(text),
+        Value::VerbatimString { text, .. } => CellValue::Text(text),
         Value::Okay => CellValue::Text("OK".to_string()),
-        Value::BigNumber(number) => CellValue::Text(String::from_utf8_lossy(number).into_owned()),
+        Value::BigNumber(number) => CellValue::Text(String::from_utf8_lossy(&number).into_owned()),
         Value::ServerError(error) => CellValue::Text(format!("{error:?}")),
-        nested => CellValue::Text(nested_text(nested)),
+        nested => CellValue::Text(nested_text_owned(nested)),
+    }
+}
+
+/// Owned counterpart of [`reply_text`].
+pub(crate) fn reply_text_owned(value: Value) -> Option<String> {
+    match unwrap_envelope_owned(value) {
+        Value::BulkString(bytes) => Some(match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        }),
+        Value::SimpleString(text) => Some(text),
+        Value::VerbatimString { text, .. } => Some(text),
+        Value::Okay => Some("OK".to_string()),
+        Value::Int(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// A nested reply rendered as compact JSON-like text, consuming it.
+fn nested_text_owned(value: Value) -> String {
+    match unwrap_envelope_owned(value) {
+        Value::Nil => "null".to_string(),
+        Value::Int(number) => number.to_string(),
+        Value::Double(number) => number.to_string(),
+        Value::Boolean(flag) => flag.to_string(),
+        Value::BulkString(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Value::SimpleString(text) => text,
+        Value::VerbatimString { text, .. } => text,
+        Value::Okay => "OK".to_string(),
+        Value::BigNumber(number) => String::from_utf8_lossy(&number).into_owned(),
+        Value::ServerError(error) => format!("{error:?}"),
+        Value::Array(items) | Value::Set(items) => {
+            let mut rendered = String::from("[");
+            for (index, item) in items.into_iter().enumerate() {
+                if index > 0 {
+                    rendered.push_str(", ");
+                }
+                rendered.push_str(&nested_text_owned(item));
+            }
+            rendered.push(']');
+            rendered
+        }
+        Value::Map(pairs) => {
+            let mut rendered = String::from("{");
+            for (index, (key, value)) in pairs.into_iter().enumerate() {
+                if index > 0 {
+                    rendered.push_str(", ");
+                }
+                rendered.push_str(&nested_text_owned(key));
+                rendered.push_str(": ");
+                rendered.push_str(&nested_text_owned(value));
+            }
+            rendered.push('}');
+            rendered
+        }
+        Value::Push { data, .. } => {
+            let mut rendered = String::from("[");
+            for (index, item) in data.into_iter().enumerate() {
+                if index > 0 {
+                    rendered.push_str(", ");
+                }
+                rendered.push_str(&nested_text_owned(item));
+            }
+            rendered.push(']');
+            rendered
+        }
+        Value::Attribute { data, .. } => nested_text_owned(*data),
+        other => format!("{other:?}"),
     }
 }
 
@@ -191,7 +298,7 @@ mod tests {
 
     #[test]
     fn scalar_replies_become_one_row() {
-        let result = reply_result("PING", &Value::SimpleString("PONG".into()));
+        let result = reply_result("PING", Value::SimpleString("PONG".into()), None);
         assert_eq!(result.columns.len(), 1);
         assert_eq!(result.rows.len(), 1);
         assert!(matches!(&result.rows[0][0], CellValue::Text(text) if text == "PONG"));
@@ -201,10 +308,11 @@ mod tests {
     fn flat_arrays_are_one_column() {
         let result = reply_result(
             "KEYS *",
-            &Value::Array(vec![
+            Value::Array(vec![
                 Value::BulkString(b"a".to_vec()),
                 Value::BulkString(b"b".to_vec()),
             ]),
+            None,
         );
         assert_eq!(result.columns.len(), 1);
         assert_eq!(result.rows.len(), 2);
@@ -215,13 +323,14 @@ mod tests {
     fn nested_arrays_add_an_index_column() {
         let result = reply_result(
             "XRANGE s - +",
-            &Value::Array(vec![Value::Array(vec![
+            Value::Array(vec![Value::Array(vec![
                 Value::BulkString(b"1-0".to_vec()),
                 Value::Array(vec![
                     Value::BulkString(b"f".to_vec()),
                     Value::BulkString(b"v".to_vec()),
                 ]),
             ])]),
+            None,
         );
         assert_eq!(result.columns.len(), 2);
         assert_eq!(result.rows.len(), 1);
@@ -231,10 +340,32 @@ mod tests {
 
     #[test]
     fn empty_arrays_still_expose_a_column() {
-        let result = reply_result("KEYS x", &Value::Array(vec![]));
+        let result = reply_result("KEYS x", Value::Array(vec![]), None);
         assert_eq!(result.columns.len(), 1);
         assert!(result.rows.is_empty());
         assert!(result.has_result_set);
+    }
+
+    #[test]
+    fn row_limit_truncates_array_and_pairs_replies() {
+        let array = Value::Array(
+            (0..5)
+                .map(|index| Value::BulkString(index.to_string().into_bytes()))
+                .collect(),
+        );
+        let limited = reply_result("KEYS *", array, Some(3));
+        assert_eq!(limited.rows.len(), 3);
+        assert!(limited.truncated);
+        let pairs = Value::Array(vec![
+            Value::BulkString(b"a".to_vec()),
+            Value::BulkString(b"1".to_vec()),
+            Value::BulkString(b"b".to_vec()),
+            Value::BulkString(b"2".to_vec()),
+        ]);
+        let limited = pairs_result("HGETALL h", pairs, Some(1));
+        assert_eq!(limited.columns.len(), 2);
+        assert_eq!(limited.rows.len(), 1);
+        assert!(limited.truncated);
     }
 
     #[test]

@@ -972,12 +972,11 @@ impl RedisConnection {
         let (rows, total) = match &key_type {
             KeyType::String => {
                 let value = self.run(db, &cmd_value("GET", &[key])).await?;
-                let cell = reply::cell(&value);
-                (vec![vec![cell]], Some(1))
+                (vec![vec![reply::cell_owned(value)]], Some(1))
             }
             KeyType::Json => {
                 let value = self.run(db, &cmd_value("JSON.GET", &[key])).await?;
-                (vec![vec![reply::cell(&value)]], Some(1))
+                (vec![vec![reply::cell_owned(value)]], Some(1))
             }
             KeyType::List => {
                 let total = self.total_of(db, key, "LLEN").await?;
@@ -988,10 +987,13 @@ impl RedisConnection {
                 let value = self.run(db, &cmd).await?;
                 let rows = match value {
                     Value::Array(items) => items
-                        .iter()
+                        .into_iter()
                         .enumerate()
                         .map(|(index, item)| {
-                            vec![CellValue::Int(start + index as i64), reply::cell(item)]
+                            vec![
+                                CellValue::Int(start + index as i64),
+                                reply::cell_owned(item),
+                            ]
                         })
                         .collect(),
                     _ => Vec::new(),
@@ -1025,7 +1027,7 @@ impl RedisConnection {
                     return Err(collection_too_large(key_type.label(), total));
                 }
                 let value = self.run(db, &cmd_value("HGETALL", &[key])).await?;
-                let mut pairs = pairs_from_array(&value);
+                let mut pairs = pairs_from_array_owned(value);
                 pairs.sort_by(|left, right| left.0.cmp(&right.0));
                 pairs = apply_order(pairs, &page.order_by);
                 let rows = pairs
@@ -1043,9 +1045,10 @@ impl RedisConnection {
                 }
                 let value = self.run(db, &cmd_value("SMEMBERS", &[key])).await?;
                 let mut members: Vec<String> = match value {
-                    Value::Array(items) | Value::Set(items) => {
-                        items.iter().filter_map(reply::reply_text).collect()
-                    }
+                    Value::Array(items) | Value::Set(items) => items
+                        .into_iter()
+                        .filter_map(reply::reply_text_owned)
+                        .collect(),
                     _ => Vec::new(),
                 };
                 members.sort();
@@ -1066,9 +1069,12 @@ impl RedisConnection {
                     return Err(collection_too_large(key_type.label(), total));
                 }
                 let mut cmd = cmd_value("XRANGE", &[key]);
-                cmd.arg("-").arg("+").arg("COUNT").arg(total.max(1));
+                // Only the prefix this page needs (offset + page size) is fetched instead of all
+                // `XLEN` entries: page 0 no longer pulls the whole stream into memory.
+                let needed = offset_usize.saturating_add(page_size_usize).max(1) as u64;
+                cmd.arg("-").arg("+").arg("COUNT").arg(needed);
                 let value = self.run(db, &cmd).await?;
-                let entries = stream_entries(&value);
+                let entries = stream_entries(value);
                 let rows = entries
                     .into_iter()
                     .skip(offset_usize)
@@ -1957,10 +1963,15 @@ impl RedisConnection {
                     .args
                     .first()
                     .is_some_and(|argument| argument.eq_ignore_ascii_case("get"));
+        // The query editor's row cap applies to Redis replies too, so a large array reply cannot
+        // grow the grid without bound (the reply itself is still read to keep the connection in
+        // sync, but only the kept cells are materialized).
+        let limit = dbear_core::query_row_limit();
+        let limit = (limit > 0).then_some(limit as usize);
         Ok(if pairs {
-            reply::pairs_result(line, &value)
+            reply::pairs_result(line, value, limit)
         } else {
-            reply::reply_result(line, &value)
+            reply::reply_result(line, value, limit)
         })
     }
 }
@@ -1988,8 +1999,8 @@ fn cmd_value(name: &str, args: &[&str]) -> Cmd {
 
 /// Maps a `TYPE`d key's flat reply into `(member, score)` pairs.
 fn pairs_from_array(value: &Value) -> Vec<(String, String)> {
-    let items = match value {
-        Value::Array(items) | Value::Set(items) => items.clone(),
+    let items: &[Value] = match value {
+        Value::Array(items) | Value::Set(items) => items.as_slice(),
         Value::Map(pairs) => {
             return pairs
                 .iter()
@@ -1998,7 +2009,7 @@ fn pairs_from_array(value: &Value) -> Vec<(String, String)> {
                 })
                 .collect();
         }
-        _ => Vec::new(),
+        _ => return Vec::new(),
     };
     items
         .chunks(2)
@@ -2010,31 +2021,70 @@ fn pairs_from_array(value: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Expands an `XRANGE` reply into `(entry id, fields)`.
-fn stream_entries(value: &Value) -> Vec<(String, Vec<(String, String)>)> {
+/// Maps an owned `HGETALL`-style flat array/map reply into `(field, value)` pairs without cloning
+/// the reply's payload strings.
+fn pairs_from_array_owned(value: Value) -> Vec<(String, String)> {
+    match value {
+        Value::Array(items) | Value::Set(items) => {
+            let mut pairs = Vec::with_capacity(items.len() / 2);
+            let mut items = items.into_iter();
+            while let Some(key) = items.next() {
+                let Some(key) = reply::reply_text_owned(key) else {
+                    // Keep pair alignment: the value belonging to a skipped key is skipped too.
+                    let _ = items.next();
+                    continue;
+                };
+                let value = items
+                    .next()
+                    .and_then(reply::reply_text_owned)
+                    .unwrap_or_default();
+                pairs.push((key, value));
+            }
+            pairs
+        }
+        Value::Map(pairs) => pairs
+            .into_iter()
+            .filter_map(|(key, value)| {
+                Some((
+                    reply::reply_text_owned(key)?,
+                    reply::reply_text_owned(value)?,
+                ))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Expands an owned `XRANGE` reply into `(entry id, fields)`.
+fn stream_entries(value: Value) -> Vec<(String, Vec<(String, String)>)> {
     let Value::Array(entries) = value else {
         return Vec::new();
     };
     entries
-        .iter()
+        .into_iter()
         .filter_map(|entry| {
             let Value::Array(parts) = entry else {
                 return None;
             };
-            let id = parts.first().and_then(reply::reply_text)?;
-            let Value::Array(fields) = parts.get(1)? else {
+            let mut parts = parts.into_iter();
+            let id = parts.next().and_then(reply::reply_text_owned)?;
+            let Value::Array(fields) = parts.next()? else {
                 return None;
             };
-            let fields = fields
-                .chunks(2)
-                .filter_map(|pair| {
-                    Some((
-                        pair.first().and_then(reply::reply_text)?,
-                        pair.get(1).and_then(reply::reply_text).unwrap_or_default(),
-                    ))
-                })
-                .collect();
-            Some((id, fields))
+            let mut fields = fields.into_iter();
+            let mut parsed = Vec::new();
+            while let Some(key) = fields.next() {
+                let Some(key) = reply::reply_text_owned(key) else {
+                    let _ = fields.next();
+                    continue;
+                };
+                let value = fields
+                    .next()
+                    .and_then(reply::reply_text_owned)
+                    .unwrap_or_default();
+                parsed.push((key, value));
+            }
+            Some((id, parsed))
         })
         .collect()
 }
@@ -2411,7 +2461,7 @@ mod tests {
                 Value::BulkString(b"2".to_vec()),
             ]),
         ])]);
-        let entries = stream_entries(&value);
+        let entries = stream_entries(value);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, "1-0");
         assert_eq!(entries[0].1.len(), 2);

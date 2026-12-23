@@ -1725,7 +1725,7 @@ impl AppView {
             };
 
             let mut output = match std::fs::File::create(&sql_path) {
-                Ok(file) => file,
+                Ok(file) => std::io::BufWriter::new(file),
                 Err(error) => {
                     let _ = this.update(cx, |app, cx| {
                         app.finish_extract(Some(error.to_string()), cx)
@@ -1796,8 +1796,7 @@ impl AppView {
                     }
                 };
                 let rows = object.data.lines().count();
-                let sql = dbear_backup::object_sql(&object, dialect);
-                if let Err(error) = output.write_all(sql.as_bytes()) {
+                if let Err(error) = dbear_backup::write_object_sql(&object, dialect, &mut output) {
                     let _ = this.update(cx, |app, cx| {
                         app.finish_extract(Some(error.to_string()), cx)
                     });
@@ -1863,7 +1862,7 @@ impl AppView {
             } else {
                 dialog.failed += 1;
             }
-            dialog.log.push(message);
+            dialog.log.push_log(message);
             dialog.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -1874,7 +1873,7 @@ impl AppView {
             dialog.running = false;
             if let Some(error) = &fatal {
                 dialog.error = Some(error.clone());
-                dialog.log.push(error.clone());
+                dialog.log.push_log(error.clone());
             }
             if let Some(started) = dialog.started.take() {
                 let elapsed = started.elapsed();
@@ -1883,7 +1882,7 @@ impl AppView {
                     .log
                     .push(t!("backup.log.elapsed", time = format_hms(elapsed)).to_string());
             }
-            dialog.log.push(
+            dialog.log.push_log(
                 t!(
                     "backup.log.summary",
                     total = dialog.total,
@@ -2414,7 +2413,7 @@ impl AppView {
             dialog
                 .log
                 .push(t!("backup.log.started", time = now_timestamp()).to_string());
-            dialog.log.push(
+            dialog.log.push_log(
                 t!(
                     "backup.log.start",
                     count = selected.len(),
@@ -2583,19 +2582,19 @@ impl AppView {
     /// scrolled.
     pub(super) fn backup_log(&mut self, message: String, cx: &mut Context<'_, Self>) {
         if let Some(dialog) = self.new_backup_dialog.as_mut() {
-            dialog.log.push(message.clone());
+            dialog.log.push_log(message.clone());
             dialog.log_scroll.scroll_to_bottom();
         } else if let Some(dialog) = self.restore_dialog.as_mut() {
-            dialog.log.push(message.clone());
+            dialog.log.push_log(message.clone());
             dialog.log_scroll.scroll_to_bottom();
         } else if let Some(dialog) = self.extract_dialog.as_mut() {
-            dialog.log.push(message.clone());
+            dialog.log.push_log(message.clone());
             dialog.log_scroll.scroll_to_bottom();
         } else if let Some(dialog) = self.dump_dialog.as_mut() {
-            dialog.log.push(message.clone());
+            dialog.log.push_log(message.clone());
             dialog.log_scroll.scroll_to_bottom();
         } else if let Some(dialog) = self.run_sql_dialog.as_mut() {
-            dialog.log.push(message.clone());
+            dialog.log.push_log(message.clone());
             dialog.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -2608,7 +2607,7 @@ impl AppView {
                 .pause
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             dialog.paused = true;
-            dialog.log.push(t!("backup.log.paused").to_string());
+            dialog.log.push_log(t!("backup.log.paused").to_string());
             dialog.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -2621,7 +2620,7 @@ impl AppView {
                 .pause
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             dialog.paused = false;
-            dialog.log.push(t!("backup.log.resumed").to_string());
+            dialog.log.push_log(t!("backup.log.resumed").to_string());
             dialog.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -2662,7 +2661,7 @@ impl AppView {
             } else {
                 dialog.failed += 1;
             }
-            dialog.log.push(message);
+            dialog.log.push_log(message);
             dialog.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -2682,7 +2681,7 @@ impl AppView {
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(error) = &fatal {
                 dialog.error = Some(error.clone());
-                dialog.log.push(error.clone());
+                dialog.log.push_log(error.clone());
             }
             if let Some(started) = dialog.started.take() {
                 let elapsed = started.elapsed();
@@ -2691,7 +2690,7 @@ impl AppView {
                     .log
                     .push(t!("backup.log.elapsed", time = format_hms(elapsed)).to_string());
             }
-            dialog.log.push(
+            dialog.log.push_log(
                 t!(
                     "backup.log.summary",
                     total = dialog.total,
@@ -2904,7 +2903,7 @@ impl AppView {
             dialog
                 .log
                 .push(t!("backup.log.started", time = now_timestamp()).to_string());
-            dialog.log.push(
+            dialog.log.push_log(
                 t!(
                     "backup.log.restore_start",
                     count = selected.len(),
@@ -2993,7 +2992,7 @@ impl AppView {
                         continue;
                     }
                 };
-                let dump = object.to_object_dump();
+                let dump = object.into_object_dump();
                 let rows = dump.rows.len();
                 let connection = connection.clone();
                 let database = database.clone();
@@ -3046,7 +3045,7 @@ impl AppView {
             } else {
                 dialog.failed += 1;
             }
-            dialog.log.push(message);
+            dialog.log.push_log(message);
             dialog.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -3066,7 +3065,7 @@ impl AppView {
             dialog.running = false;
             if let Some(error) = &fatal {
                 dialog.error = Some(error.clone());
-                dialog.log.push(error.clone());
+                dialog.log.push_log(error.clone());
             }
             if let Some(started) = dialog.started.take() {
                 let elapsed = started.elapsed();
@@ -3075,7 +3074,7 @@ impl AppView {
                     .log
                     .push(t!("backup.log.elapsed", time = format_hms(elapsed)).to_string());
             }
-            dialog.log.push(
+            dialog.log.push_log(
                 t!(
                     "backup.log.summary",
                     total = dialog.total,

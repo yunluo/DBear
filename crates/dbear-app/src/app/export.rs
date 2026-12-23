@@ -880,7 +880,7 @@ impl AppView {
         if self
             .export_wizard
             .as_ref()
-            .is_some_and(|wizard| wizard.running)
+            .is_some_and(|wizard| wizard.running || wizard.elapsed.is_some())
         {
             return;
         }
@@ -1440,7 +1440,7 @@ impl AppView {
             wizard
                 .log
                 .push(t!("export.log.started", time = now_timestamp()).to_string());
-            wizard.log.push(
+            wizard.log.push_log(
                 t!(
                     "export.log.start",
                     count = plans.len(),
@@ -1849,7 +1849,7 @@ impl AppView {
 
     fn export_log(&mut self, message: String, cx: &mut Context<'_, Self>) {
         if let Some(wizard) = self.export_wizard.as_mut() {
-            wizard.log.push(message);
+            wizard.log.push_log(message);
             wizard.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -1869,6 +1869,11 @@ impl AppView {
                 .log
                 .push(t!("export.log.done", count = exported, failed = failed).to_string());
             wizard.rows_total = wizard.rows_total.max(wizard.rows_done);
+            // The finished page only offers Close; the source snapshots and field selections are
+            // no longer reachable, so release the in-memory row buffers immediately instead of
+            // holding them until the window closes.
+            wizard.snapshots.clear();
+            wizard.fields.clear();
             wizard.log_scroll.scroll_to_bottom();
         }
         cx.notify();
@@ -2602,7 +2607,7 @@ impl AppView {
                 }),
             ));
         }
-        if step != ExportStep::Format {
+        if step != ExportStep::Format && !finished {
             right = right.child(self.export_footer_button(
                 "export-back",
                 t!("export.prev").to_string(),

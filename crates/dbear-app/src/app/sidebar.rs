@@ -184,14 +184,14 @@ pub(super) fn split_schema(name: &str) -> Option<(String, &str)> {
 fn database_schemas(database: &DatabaseNode) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if let Loadable::Loaded(tables) = &database.tables {
-        for table in tables {
+        for table in tables.iter() {
             if let Some((schema, _)) = split_schema(&table.name) {
                 names.insert(schema);
             }
         }
     }
     if let Loadable::Loaded(routines) = &database.routines {
-        for routine in routines {
+        for routine in routines.iter() {
             if let Some((schema, _)) = split_schema(&routine.name) {
                 names.insert(schema);
             }
@@ -750,7 +750,7 @@ fn snapshot_database(
             Loadable::Idle => Loadable::Idle,
             Loadable::Loading => Loadable::Loading,
             Loadable::Failed(error) => Loadable::Failed(error.clone()),
-            Loadable::Loaded(routines) => Loadable::Loaded(routines.clone()),
+            Loadable::Loaded(routines) => Loadable::Loaded(routines.as_ref().clone()),
         }
     } else {
         Loadable::Idle
@@ -5126,7 +5126,7 @@ impl Render for TreePane {
             // hash here would walk every expanded table name twice per frame
             // (每帧 O(展开表数) 哈希算两遍).
             let epoch = app.tree_epoch;
-            let revision = app.tree_revision;
+            let revision = app.tree_snapshot_revision;
             if self.snapshot_epoch != epoch || self.snapshot_revision != revision {
                 self.snapshot = Rc::new(snapshot_connections(app, search_query.as_deref()));
                 self.snapshot_epoch = epoch;
@@ -5524,7 +5524,7 @@ mod nav_tests {
     fn database(name: &str, tables: Vec<dbear_core::TableInfo>, schemas: &[&str]) -> DatabaseNode {
         DatabaseNode {
             name: name.into(),
-            tables: Loadable::Loaded(tables),
+            tables: Loadable::Loaded(std::sync::Arc::new(tables)),
             table_statuses: Loadable::Idle,
             routines: Loadable::Idle,
             sequences: Loadable::Idle,
