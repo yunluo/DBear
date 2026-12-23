@@ -10,6 +10,20 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.31] - 2026-12-23
+
+### Changed
+
+- Performance pass across virtual columns, grid rendering, selection/tab/object-list bookkeeping and imports/exports: virtual-column evaluation reuses the cached parsed expression and an O(1) column-name index, and virtual sorting precomputes per-row keys; grid rows skip unconditional display-string clones, and tooltip/width checks short-circuit; value-filter dedupe uses a hash set; selection row/column counts use interval unions; object-list status lookup uses a hash index and only clones the visible page's lists; tab ordering uses position maps; query variable/outline caches share `Rc` rows and find returns `Cow`; XLSX pre-resolves column types and date formats, measures cell widths without materializing strings and truncates by borrowed slice, while merged workbooks share `Arc` row snapshots; SQL/JSON/XML import headers use hash maps; PostgreSQL `bytea` decodes by nibble and pre-resolves format decoders per column; ODBC reuses its text/binary chunks.
+- Memory-focused follow-ups: closing query tabs, connections and databases releases variable/outline/preview caches, property filters, completion column caches, metadata details and panel buffers; deleting a connection closes its query tabs through the normal path (keeping editors aligned) and info/DDL state is released on disconnect/close; late async metadata results are dropped when their connection/database is closed or replaced; query history is capped at 2,000 entries; record-view color caching tracks a row version instead of holding the row `Arc` (no full deep-copy when a segment is appended); very large CLOB/BLOB cells are borrowed (`Cow`) for rendering and measured from a 48-character prefix instead of cloned whole; Query Info caches use `Arc`; MySQL/PostgreSQL/SQLite page reads stream-decode rows; ODBC/Access query results respect the query row limit; multi-result-set XLSX export writes constant-memory worksheets while projecting rows on the fly; import rows are shared via `Arc`; export/import completion releases their row snapshots/field maps; ODBC Access deep paging skips the prefix rows without decoding them; Redis query replies apply the row limit and consume owned values without cloning, and `XRANGE` only reads the needed prefix; Extract SQL streams DDL/INSERTs to a buffered file and dialog logs keep the latest 2,000 lines; database table/status/routine lists are shared as `Arc` and the tree snapshot only rebuilds on content changes; SQL editor edits and highlight scheduling stop cloning the whole document; Oracle `ROWID` row-key names are shared.
+- Table grids keep at most 1,000,000 rows in memory; trying to fetch more shows a notice suggesting Export (the Export Wizard still pages the full table). Export and Import windows no longer offer 上一步 after a run has finished.
+
+### Fixed
+
+- SQL Server table paging could be silently cut to the query-editor row limit (`query_max_rows`, default 10,000) when a page requested more rows (for example 获取所有数据 at 200,000); pages now use the page's own bounds.
+- Deleting a connection could leave its query editors/caches misaligned or resident, and in-flight metadata loads could land on a closed database or a reused connection index after disconnect/delete.
+- Closing a database or disconnecting left its info pane/DDL editor, Oracle catalog folders and catalog-page data resident.
+
 ## [0.1.30] - 2026-12-22
 
 ### Changed
