@@ -479,6 +479,83 @@ fn xlsx_header_format() -> Format {
         .set_border_bottom(FormatBorder::Thin)
 }
 
+/// The sheet identity a streaming multi-sheet workbook needs; the rows are emitted separately.
+pub struct WorkbookSheetMeta<'a> {
+    pub name: &'a str,
+    pub columns: &'a [String],
+    pub column_types: &'a [String],
+}
+
+/// Write several result sets into one `.xlsx`, one worksheet per result, without holding the
+/// whole workbook or every sheet's rows in memory. Each worksheet uses rust_xlsxwriter's
+/// `constant_memory` mode (rows are flushed to its temporary file as they are written); column
+/// widths are accumulated from the cells emitted for each sheet, like the single-table XLSX sink.
+///
+/// `sheet_rows` is called once per entry in `sheets`; it should emit that sheet's rows in order
+/// through the provided callback.
+pub fn write_workbook_streaming<'a, F>(
+    path: &Path,
+    sheets: &[WorkbookSheetMeta<'a>],
+    options: ExportOptions,
+    mut sheet_rows: F,
+) -> Result<()>
+where
+    F: FnMut(usize, &mut dyn FnMut(&[CellValue]) -> Result<()>) -> Result<()>,
+{
+    let mut workbook = Workbook::new();
+    let header = xlsx_header_format();
+    let mut names: Vec<String> = Vec::with_capacity(sheets.len());
+    for (sheet_index, sheet) in sheets.iter().enumerate() {
+        let column_kinds: Vec<XlsxColumnKind> = sheet
+            .column_types
+            .iter()
+            .map(|column_type| XlsxColumnKind::from_type(Some(column_type)))
+            .collect();
+        let mut widths: Vec<f64> = sheet
+            .columns
+            .iter()
+            .map(|name| display_width(name) as f64)
+            .collect();
+        let mut next_row = 0u32;
+        {
+            let worksheet = workbook.add_worksheet_with_constant_memory()?;
+            worksheet.set_name(unique_sheet_name(sheet.name, &mut names))?;
+            if options.include_header {
+                for (col, name) in sheet.columns.iter().enumerate() {
+                    worksheet.write_string_with_format(0, col as u16, name, &header)?;
+                }
+                // A frozen header row keeps the field names visible while the results scroll.
+                worksheet.set_freeze_panes(1, 0)?;
+                next_row = 1;
+            }
+        }
+        sheet_rows(sheet_index, &mut |cells: &[CellValue]| {
+            let worksheet = workbook.worksheet_from_index(sheet_index)?;
+            for (col, value) in cells.iter().enumerate() {
+                write_xlsx_cell(worksheet, next_row, col, value, column_kinds.get(col))?;
+                if let Some(width) = widths.get_mut(col) {
+                    let text_width = match value {
+                        CellValue::Null => 0,
+                        other => cell_value_display_width(other),
+                    };
+                    if text_width as f64 > *width {
+                        *width = text_width as f64;
+                    }
+                }
+            }
+            next_row += 1;
+            Ok(())
+        })?;
+        let worksheet = workbook.worksheet_from_index(sheet_index)?;
+        for (col, width) in widths.into_iter().enumerate() {
+            let width = (width + 2.0).clamp(XLSX_MIN_COL_WIDTH, XLSX_MAX_COL_WIDTH);
+            worksheet.set_column_width(col as u16, width)?;
+        }
+    }
+    workbook.save(path)?;
+    Ok(())
+}
+
 /// Write several result sets into one `.xlsx` file, one worksheet per result. Used when a query
 /// run produced multiple result sets and the user exports them together: Excel's sheet model is
 /// the natural container, so the user gets one file instead of one file per result.
@@ -487,36 +564,20 @@ pub fn write_workbook(
     sheets: &[WorkbookSheet<'_>],
     options: ExportOptions,
 ) -> Result<()> {
-    let mut workbook = Workbook::new();
-    let header = xlsx_header_format();
-    let mut names: Vec<String> = Vec::with_capacity(sheets.len());
-    for sheet in sheets {
-        let worksheet = workbook.add_worksheet();
-        worksheet.set_name(unique_sheet_name(sheet.name, &mut names))?;
-        let mut row = 0u32;
-        if options.include_header {
-            for (col, name) in sheet.columns.iter().enumerate() {
-                worksheet.write_string_with_format(row, col as u16, name, &header)?;
-            }
-            // A frozen header row keeps the field names visible while the results scroll.
-            worksheet.set_freeze_panes(1, 0)?;
-            row += 1;
+    let meta: Vec<WorkbookSheetMeta<'_>> = sheets
+        .iter()
+        .map(|sheet| WorkbookSheetMeta {
+            name: sheet.name,
+            columns: sheet.columns,
+            column_types: sheet.column_types,
+        })
+        .collect();
+    write_workbook_streaming(path, &meta, options, |index, emit| {
+        for row in sheets[index].rows {
+            emit(row)?;
         }
-        let column_kinds: Vec<XlsxColumnKind> = sheet
-            .column_types
-            .iter()
-            .map(|column_type| XlsxColumnKind::from_type(Some(column_type)))
-            .collect();
-        for cells in sheet.rows {
-            for (col, value) in cells.iter().enumerate() {
-                write_xlsx_cell(worksheet, row, col, value, column_kinds.get(col))?;
-            }
-            row += 1;
-        }
-        worksheet.autofit();
-    }
-    workbook.save(path)?;
-    Ok(())
+        Ok(())
+    })
 }
 
 /// A `.xlsx` worksheet written in rust_xlsxwriter's constant-memory mode: each row is flushed to
@@ -1854,6 +1915,25 @@ mod tests {
         )
         .unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
+        // The constant-memory multi-sheet path still writes every sheet's header and rows.
+        use calamine::{Data, Reader as _, open_workbook};
+        let mut workbook =
+            open_workbook::<calamine::Xlsx<std::io::BufReader<File>>, _>(&path).unwrap();
+        let names = workbook.sheet_names();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[1], "Result 1 (2)");
+        let first = workbook.worksheet_range(&names[0]).unwrap();
+        assert_eq!(first.get_value((1, 0)), Some(&Data::Float(1.0)));
+        assert_eq!(
+            first.get_value((1, 1)),
+            Some(&Data::String("a,b".to_string()))
+        );
+        let second = workbook.worksheet_range(&names[1]).unwrap();
+        assert_eq!(second.get_value((1, 0)), Some(&Data::Float(2.0)));
+        assert_eq!(
+            second.get_value((1, 1)),
+            Some(&Data::String("b".to_string()))
+        );
         std::fs::remove_file(&path).ok();
     }
 

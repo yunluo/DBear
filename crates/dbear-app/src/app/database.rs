@@ -19,9 +19,9 @@ impl AppView {
         // documents and stay open.
         let connection = self.connection_arc(connection_index);
         let database_name = self.database_name(connection_index, database_index);
-        if let (Some(connection), Some(database)) = (connection, database_name) {
-            self.close_database_grids(&connection, &database, cx);
-            self.close_database_designs(&connection, &database, cx);
+        if let (Some(connection), Some(database)) = (connection, database_name.as_deref()) {
+            self.close_database_grids(&connection, database, cx);
+            self.close_database_designs(&connection, database, cx);
             self.settle_after_tab_closed(cx);
         }
         if let Some(node) = self.connections.get_mut(connection_index)
@@ -34,6 +34,22 @@ impl AppView {
             database.routines = Loadable::Idle;
             database.categories = CategoryExpansion::default();
             database.schemas = None;
+            // Closing releases the metadata cached while the database was open (table overviews,
+            // per-table column/schema details, sequences, namespaces) instead of keeping it until
+            // the process exits; reopening reloads it lazily.
+            database.table_statuses = Loadable::Idle;
+            database.sequences = Loadable::Idle;
+            database.namespaces = Loadable::Idle;
+            database.table_details.clear();
+            database.schema_categories.clear();
+            database.object_cursor = None;
+        }
+        if let Some(database) = database_name.as_deref() {
+            self.query_column_cache
+                .borrow_mut()
+                .retain(|(connection, name, _), _| {
+                    *connection != connection_index || name.as_str() != database
+                });
         }
         self.completion_generation = self.completion_generation.wrapping_add(1);
         self.refresh_completion_catalog();

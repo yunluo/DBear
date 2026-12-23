@@ -692,14 +692,15 @@ impl Connection for PostgresConnection {
         for bind in &binds {
             query = query.bind(bind);
         }
-        let rows = query.fetch_all(&pool).await.map_err(map_query_error)?;
-
         let decoders: Vec<_> = columns
             .iter()
             .map(|column| format_type_decoder(&column.data_type))
             .collect();
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
+        // Decode each driver row as it arrives instead of first materialising the whole page's
+        // `PgRow`s and then building a second page of cells.
+        let mut stream = query.fetch(&pool);
+        let mut decoded = Vec::new();
+        while let Some(row) = stream.try_next().await.map_err(map_query_error)? {
             let mut values = Vec::with_capacity(columns.len());
             for (index, decoder) in decoders.iter().enumerate() {
                 let value = row

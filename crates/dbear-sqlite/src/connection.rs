@@ -422,13 +422,12 @@ impl Connection for SqliteConnection {
             query = query.bind(bind.clone());
         }
         query = query.bind(page.page_size as i64).bind(page.offset() as i64);
-        let rows = query.fetch_all(&self.pool).await.map_err(map_query_error)?;
-
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
+        let mut stream = query.fetch(&self.pool);
+        let mut decoded = Vec::new();
+        while let Some(row) = stream.try_next().await.map_err(map_query_error)? {
             let mut values = Vec::with_capacity(columns.len());
             for index in 0..columns.len() {
-                values.push(decode_cell(row, index));
+                values.push(decode_cell(&row, index));
             }
             decoded.push(values);
         }
@@ -1281,32 +1280,30 @@ async fn execute_one(connection: &mut sqlx::SqliteConnection, sql: &str) -> Resu
     if returns_result_set(sql) {
         let limit = dbear_core::query_row_limit();
         let mut stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *connection);
-        let mut rows: Vec<SqliteRow> = Vec::new();
-        // Past the limit rows are still read (dropping the stream mid-query would leave the
-        // connection's statement cursor inconsistent) but dropped as they arrive, so memory
-        // stays bounded.
+        let mut columns: Vec<ColumnInfo> = Vec::new();
+        let mut decoded: Vec<Vec<CellValue>> = Vec::new();
+        // Rows are decoded as they arrive instead of first collecting the driver rows into a
+        // second buffer; past the limit rows are still read (dropping the stream mid-query would
+        // leave the connection's statement cursor inconsistent) but dropped.
         let mut truncated = false;
         while let Some(row) = stream.try_next().await.map_err(map_query_error)? {
-            if limit > 0 && rows.len() >= limit as usize {
-                truncated = true;
-            } else {
-                rows.push(row);
+            if columns.is_empty() && decoded.is_empty() {
+                columns = columns_from_row(&row);
             }
+            if limit > 0 && decoded.len() >= limit as usize {
+                truncated = true;
+                continue;
+            }
+            let mut values = Vec::with_capacity(columns.len());
+            for index in 0..columns.len() {
+                values.push(decode_cell(&row, index));
+            }
+            decoded.push(values);
         }
         drop(stream);
 
-        let columns = match rows.first() {
-            Some(first) => columns_from_row(first),
-            None => describe_columns(connection, sql).await.unwrap_or_default(),
-        };
-
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let mut values = Vec::with_capacity(columns.len());
-            for index in 0..columns.len() {
-                values.push(decode_cell(row, index));
-            }
-            decoded.push(values);
+        if columns.is_empty() && decoded.is_empty() {
+            columns = describe_columns(connection, sql).await.unwrap_or_default();
         }
 
         Ok(QueryResult {

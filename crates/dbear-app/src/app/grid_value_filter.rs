@@ -157,6 +157,9 @@ impl GridView {
         self.value_filter_focus_pending = false;
         self.value_filter_column_index = None;
         self.value_filter_checked.clear();
+        // The distinct list is rebuilt when the popup opens again; hold onto it only while the
+        // popup is open so a high-cardinality column's values do not stay resident per grid.
+        self.value_list_all.clear();
         cx.notify();
     }
 

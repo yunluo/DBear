@@ -46,8 +46,11 @@ pub(super) struct RecordView {
 /// hovering and selecting frames reuse it instead of re-parsing every selected record's fields
 /// each frame (整页选中时每帧 O(记录×字段) 的文本重建 + 规则匹配). Compare-by-content: every
 /// input here changes rarely, and the comparisons are far cheaper than the evaluation itself.
+/// The row buffer is tracked by [`GridState::rows_version`] instead of holding its `Arc`, so
+/// appending a segment does not hit `Arc::make_mut` with a strong clone and deep-copy all loaded
+/// rows.
 pub(super) struct RecordRuleColorsCache {
-    rows: Arc<Vec<Vec<CellValue>>>,
+    rows_version: u64,
     /// The selection this evaluation covered (`colors` is indexed by record position).
     records: Vec<usize>,
     edits: BTreeMap<(usize, usize), Option<String>>,
@@ -2015,7 +2018,7 @@ impl GridView {
                     .iter()
                     .zip(self.state.columns.iter())
                     .all(|(name, info)| name == &info.name);
-            (Arc::ptr_eq(&cache.rows, &rows)
+            (cache.rows_version == self.state.rows_version
                 && cache.records.as_slice() == records.as_slice()
                 && cache.edits == edits
                 && cache.inserts == inserts
@@ -2052,7 +2055,7 @@ impl GridView {
                 ));
                 if let Some(view) = self.record_view.as_mut() {
                     view.rule_colors_cache = Some(RecordRuleColorsCache {
-                        rows: Arc::clone(&rows),
+                        rows_version: self.state.rows_version,
                         // The results are indexed by record position, so the selection itself is
                         // part of the key (防御性:当前调用图下 rows/inserts 变化必然伴随它失效,
                         // 但直接改 view.records 的新路径会踩雷).

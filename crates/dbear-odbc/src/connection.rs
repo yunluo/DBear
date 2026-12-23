@@ -1171,13 +1171,15 @@ impl Connection for OdbcConnection {
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {
+        let limit = dbear_core::query_row_limit();
+        let max_rows = (limit > 0).then_some(limit as usize);
         let result = self.with_handle(|api, dbc| {
             if let Some(database) = database.filter(|database| !database.is_empty()) {
                 self.use_database(api, dbc, database)?;
             }
-            run_text(api, dbc, sql)
+            run_text_limited(api, dbc, sql, max_rows)
         })?;
-        let (columns, rows, affected) = result;
+        let (columns, rows, affected, truncated) = result;
         let has_result_set = !columns.is_empty();
         Ok(QueryResult {
             statement: sql.to_string(),
@@ -1186,7 +1188,7 @@ impl Connection for OdbcConnection {
             rows_affected: affected.unwrap_or(0),
             has_result_set,
             last_insert_id: None,
-            truncated: false,
+            truncated,
         })
     }
 
@@ -1481,27 +1483,28 @@ impl Connection for OdbcConnection {
             let mut count = 0u64;
             let streamed = (|| -> Result<()> {
                 let (_columns, types) = api.describe_columns(statement).map_err(Error::Query)?;
-                api.stream_rows(statement, &types, &mut |values| {
-                    let tuple = format!(
-                        "({})",
-                        values
-                            .iter()
-                            .map(|value| self.literal(value))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                    match on_row(&tuple) {
-                        Ok(()) => {
-                            count += 1;
-                            Ok(())
+                let _ = api
+                    .stream_rows(statement, &types, None, &mut |values| {
+                        let tuple = format!(
+                            "({})",
+                            values
+                                .iter()
+                                .map(|value| self.literal(value))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        match on_row(&tuple) {
+                            Ok(()) => {
+                                count += 1;
+                                Ok(())
+                            }
+                            Err(error) => {
+                                failure = Some(error);
+                                Err("the row sink rejected a row".to_string())
+                            }
                         }
-                        Err(error) => {
-                            failure = Some(error);
-                            Err("the row sink rejected a row".to_string())
-                        }
-                    }
-                })
-                .map_err(Error::Query)?;
+                    })
+                    .map_err(Error::Query)?;
                 Ok(())
             })();
             api.free_statement(statement);
@@ -1699,12 +1702,29 @@ fn run_text(
     dbc: Hdbc,
     sql: &str,
 ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>)> {
+    let (columns, rows, affected, _truncated) = run_text_limited(api, dbc, sql, None)?;
+    Ok((columns, rows, affected))
+}
+
+/// `run_text` with an optional row cap for the query editor; the bool reports truncation.
+#[allow(clippy::type_complexity)]
+fn run_text_limited(
+    api: &api::OdbcApi,
+    dbc: Hdbc,
+    sql: &str,
+    max_rows: Option<usize>,
+) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>, bool)> {
     let statement = api.execute(dbc, sql).map_err(Error::Query)?;
-    let result = api.read_result(statement);
+    let result = match max_rows {
+        Some(max_rows) => api.read_result_limited(statement, max_rows),
+        None => api
+            .read_result(statement)
+            .map(|(columns, rows)| (columns, rows, false)),
+    };
     let affected = api.rows_affected(statement);
     api.free_statement(statement);
-    let (columns, rows) = result.map_err(Error::Query)?;
-    Ok((columns, rows, affected))
+    let (columns, rows, truncated) = result.map_err(Error::Query)?;
+    Ok((columns, rows, affected, truncated))
 }
 
 /// Run `sql` with the given text binds. With no binds the text path is used, because some drivers

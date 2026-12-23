@@ -358,6 +358,7 @@ impl GridView {
             }
             *rows_mut = new_rows;
         }
+        self.state.rows_version = self.state.rows_version.wrapping_add(1);
         if self.state.row_keys.len() == order.len() {
             let old_keys = std::mem::take(&mut self.state.row_keys);
             let mut slots: Vec<Option<Vec<(String, Option<String>)>>> =

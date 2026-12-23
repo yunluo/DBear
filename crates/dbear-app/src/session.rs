@@ -1404,6 +1404,10 @@ pub struct GridState {
     /// the unfrozen order, so clearing this list restores every field to its original place.
     pub frozen_columns: Vec<String>,
     pub rows: Arc<Vec<Vec<CellValue>>>,
+    /// Bumped whenever [`Self::rows`] changes (install, append, in-place edit or reorder). Caches
+    /// keyed on the row buffer compare this counter instead of holding a clone of the `Arc`,
+    /// which would force the next mutation through `Arc::make_mut` to deep-copy every loaded row.
+    pub rows_version: u64,
     /// Driver-supplied row identities parallel to `rows` (e.g. Oracle `ROWID` for a table without
     /// a primary key). Empty when the driver supplies none.
     pub row_keys: Vec<Vec<(String, Option<String>)>>,
@@ -1474,9 +1478,7 @@ pub fn compute_column_widths_with(
             let Some(slot) = widths.get_mut(index) else {
                 break;
             };
-            let text = cell.as_display();
-            let first_line: String = text.lines().next().unwrap_or("").chars().take(48).collect();
-            *slot = (*slot).max(display_width(&first_line));
+            *slot = (*slot).max(display_prefix_width(cell));
         }
     }
 
@@ -1563,6 +1565,28 @@ pub fn page_column_widths_with(
         }
     }
     widths
+}
+
+/// Width of a cell's first line, capped at the 48 characters the column-fit heuristic measures,
+/// without materializing the full display string (large CLOB/BLOB cells used to be cloned whole
+/// just to measure their first 48 characters). Matches `display_width` of the truncated display.
+fn display_prefix_width(cell: &CellValue) -> usize {
+    fn prefix_width(text: &str) -> usize {
+        text.lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(48)
+            .map(|character| if (character as u32) >= 0x1100 { 2 } else { 1 })
+            .sum()
+    }
+    match cell {
+        CellValue::Text(text) => prefix_width(text),
+        // `as_display` renders bytes as lowercase hex (two ASCII characters per byte, no
+        // newlines), so the prefix width is simply the character count capped at 48.
+        CellValue::Bytes(bytes) => (bytes.len() * 2).min(48),
+        other => prefix_width(&other.as_display()),
+    }
 }
 
 /// Approximate display width of `text` in half-width cells (CJK characters count as two). Shared
@@ -2210,6 +2234,7 @@ impl GridState {
         self.column_widths = widths;
         self.visible_columns = self.columns.len();
         self.rows = Arc::new(rows);
+        self.rows_version = self.rows_version.wrapping_add(1);
         self.row_keys = row_keys;
         self.reproject_fields();
     }
@@ -2230,6 +2255,7 @@ impl GridState {
             && row_keys.len() == new_len;
         let have_keys = !self.row_keys.is_empty() || !row_keys.is_empty();
         Arc::make_mut(&mut self.rows).extend(rows);
+        self.rows_version = self.rows_version.wrapping_add(1);
         if have_keys {
             if keys_aligned {
                 self.row_keys.extend(row_keys);
@@ -2366,6 +2392,29 @@ mod tests {
         assert_eq!(by_values.len(), 1);
         assert!(by_values[0] < with_name[0]);
         assert!(by_values[0] >= 56.0);
+    }
+
+    #[test]
+    fn display_prefix_width_matches_truncated_display() {
+        let values = [
+            CellValue::Null,
+            CellValue::Bool(true),
+            CellValue::Bool(false),
+            CellValue::Int(-42),
+            CellValue::Float(1e308),
+            CellValue::Text("first line\nsecond line".to_string()),
+            CellValue::Text("中文ab".repeat(100)),
+            CellValue::Bytes(vec![0xab, 0xcd, 0xef]),
+        ];
+        for value in &values {
+            let text = value.as_display();
+            let first_line: String = text.lines().next().unwrap_or("").chars().take(48).collect();
+            assert_eq!(
+                display_prefix_width(value),
+                display_width(&first_line),
+                "value {value:?}"
+            );
+        }
     }
 
     #[test]

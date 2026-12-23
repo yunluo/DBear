@@ -105,6 +105,9 @@ impl AppView {
         let template_source = self.sql_template_source.clone();
         let weak = cx.weak_entity();
         let zoom_weak = weak.clone();
+        // Identify the tab by its stable id, not its current index: closing/reordering tabs
+        // shifts the index while this editor (and its on_change closure) stays alive.
+        let query_id = self.queries[index].id;
         let editor = cx.new(|cx| {
             let editor = ui::SqlEditor::new(cx).options(options);
             let editor = match completion {
@@ -116,7 +119,9 @@ impl AppView {
             };
             editor
                 .on_change(Rc::new(move |text, cx| {
-                    let _ = weak.update(cx, |app, cx| app.on_query_editor_changed(index, text, cx));
+                    let _ = weak.update(cx, |app, cx| {
+                        app.on_query_editor_changed(query_id, text, cx)
+                    });
                 }))
                 // Ctrl + wheel resizes the editor font (Options → 编辑器).
                 .on_zoom(Rc::new(move |step, cx| {
@@ -135,7 +140,10 @@ impl AppView {
     }
 
     /// Mirror an edit from the wrapped editor into the tab, so run/save/format read current text.
-    fn on_query_editor_changed(&mut self, index: usize, text: &str, cx: &mut Context<'_, Self>) {
+    fn on_query_editor_changed(&mut self, query_id: u64, text: &str, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.queries.iter().position(|tab| tab.id == query_id) else {
+            return;
+        };
         let connection_index = self.queries.get(index).and_then(|tab| tab.connection_index);
         let database = self.queries.get(index).and_then(|tab| tab.database.clone());
         let schema = self.queries.get(index).and_then(|tab| tab.schema.clone());
@@ -168,7 +176,12 @@ impl AppView {
                     let settled: Option<String> = this
                         .update(cx, |app, _| {
                             (app.query_warm_generation == generation)
-                                .then(|| app.queries.get(index).map(|tab| tab.sql.clone()))
+                                .then(|| {
+                                    app.queries
+                                        .iter()
+                                        .find(|tab| tab.id == query_id)
+                                        .map(|tab| tab.sql.clone())
+                                })
                                 .flatten()
                         })
                         .ok()
@@ -451,8 +464,11 @@ impl AppView {
                 }
             }
         }
-        // Carry over the on-demand column cache (loaded by the editor's completion).
+        // Carry over the on-demand column cache (loaded by the editor's completion). Rebuild the
+        // column map from scratch so tables whose cache entry was dropped (disconnect, closed
+        // database, removed connection) stop occupying the shared catalog too.
         if let Ok(mut target) = self.completion_catalog.write() {
+            target.columns.clear();
             for (key, entry) in self.query_column_cache.borrow().iter() {
                 if let ColumnCacheEntry::Loaded(columns) = entry {
                     target.columns.insert(
@@ -495,12 +511,20 @@ impl AppView {
             let signature = query_info_signature(query, mysql, self.language.locale());
             match self.query_info_cache.get(&id) {
                 Some((cached, text, spans)) if *cached == signature => {
-                    (text.clone(), spans.clone())
+                    (std::sync::Arc::clone(text), std::sync::Arc::clone(spans))
                 }
                 _ => {
                     let (text, spans) = query_info_text(query, mysql);
-                    self.query_info_cache
-                        .insert(id, (signature, text.clone(), spans.clone()));
+                    let text: std::sync::Arc<str> = text.into();
+                    let spans = std::sync::Arc::new(spans);
+                    self.query_info_cache.insert(
+                        id,
+                        (
+                            signature,
+                            std::sync::Arc::clone(&text),
+                            std::sync::Arc::clone(&spans),
+                        ),
+                    );
                     (text, spans)
                 }
             }
@@ -524,9 +548,9 @@ impl AppView {
                 })
             })
             .clone();
-        if editor.read(cx).text() != text {
+        if editor.read(cx).text() != &*text {
             editor.update(cx, |editor, cx| {
-                editor.set_text(text, cx);
+                editor.set_text(text.to_string(), cx);
                 editor.set_decorations(decorations, cx);
             });
         }

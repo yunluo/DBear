@@ -1496,8 +1496,9 @@ struct ImportSheetPlan {
 struct ImportSheetFields {
     /// The worksheet's column names, in order.
     source: Vec<String>,
-    /// The worksheet's data rows, read once when the sheet loads.
-    rows: Vec<Vec<Option<String>>>,
+    /// The worksheet's data rows, read once when the sheet loads; shared with the running import
+    /// plan instead of cloned so the wizard and the run hold one row buffer, not two.
+    rows: Arc<Vec<Vec<Option<String>>>>,
     /// Every destination column: the existing table's columns, or the source names for a table the
     /// wizard creates.
     target_columns: Vec<String>,
@@ -1517,7 +1518,7 @@ impl ImportSheetFields {
     fn loading() -> Self {
         Self {
             source: Vec::new(),
-            rows: Vec::new(),
+            rows: Arc::new(Vec::new()),
             target_columns: Vec::new(),
             target_types: Vec::new(),
             mapped: Vec::new(),
@@ -3346,8 +3347,8 @@ pub struct AppView {
         u64,
         (
             u64,
-            String,
-            Vec<(std::ops::Range<usize>, query_editor::InfoSpan)>,
+            std::sync::Arc<str>,
+            std::sync::Arc<Vec<(std::ops::Range<usize>, query_editor::InfoSpan)>>,
         ),
     >,
     /// Cached 变量 panel rows per query tab (`sql_revision`, MySQL lexer, rows). Cleared when the

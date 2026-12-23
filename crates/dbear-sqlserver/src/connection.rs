@@ -637,7 +637,11 @@ impl Connection for SqlServerConnection {
             page.offset(),
             page.page_size
         );
-        let result = self.run(None, &sql, &filter_params).await?;
+        // A table page's size is the page request's own bound (`OFFSET … FETCH NEXT`), not the
+        // query editor's row cap: the editor limit used to silently truncate larger pages (e.g.
+        // 获取所有数据 at 200,000 rows) and make the grid believe the table had ended.
+        let mut client = self.acquire().await?;
+        let result = run_statement_with_limit(&mut client, &sql, &filter_params, 0).await?;
 
         Ok(TablePage {
             columns,
@@ -2306,9 +2310,19 @@ pub(crate) async fn run_statement(
     sql: &str,
     params: &[Option<String>],
 ) -> Result<QueryResult> {
+    run_statement_with_limit(client, sql, params, dbear_core::query_row_limit()).await
+}
+
+/// [`run_statement`] with an explicit row cap; `0` reads every row (used by table paging, whose
+/// own `FETCH NEXT` already bounds the page).
+async fn run_statement_with_limit(
+    client: &mut SqlClient,
+    sql: &str,
+    params: &[Option<String>],
+    limit: u32,
+) -> Result<QueryResult> {
     let binds: Vec<&dyn ToSql> = params.iter().map(|value| value as &dyn ToSql).collect();
     if returns_result_set(sql) {
-        let limit = dbear_core::query_row_limit();
         let mut stream = client
             .query(Cow::Borrowed(sql), &binds)
             .await
@@ -2371,7 +2385,6 @@ pub(crate) async fn run_statement(
     } else {
         // DDL and other batches: send as one text batch so `CREATE PROCEDURE`/`VIEW`
         // reach the server intact.
-        let limit = dbear_core::query_row_limit();
         let mut stream = client
             .simple_query(Cow::Borrowed(sql))
             .await

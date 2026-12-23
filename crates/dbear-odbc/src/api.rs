@@ -717,15 +717,27 @@ impl OdbcApi {
         &self,
         stmt: Hstmt,
     ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>), String> {
+        let (columns, rows, _truncated) = self.read_result_limited(stmt, usize::MAX)?;
+        Ok((columns, rows))
+    }
+
+    /// Read a result set, stopping after `max_rows` rows; the bool reports whether another row
+    /// was waiting (the query editor's row cap).
+    pub(crate) fn read_result_limited(
+        &self,
+        stmt: Hstmt,
+        max_rows: usize,
+    ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, bool), String> {
         let (columns, types) = self.describe_columns(stmt)?;
         let mut rows = Vec::new();
+        let mut truncated = false;
         if !columns.is_empty() {
-            self.stream_rows(stmt, &types, &mut |values| {
+            truncated = self.stream_rows(stmt, &types, Some(max_rows), &mut |values| {
                 rows.push(values);
                 Ok(())
             })?;
         }
-        Ok((columns, rows))
+        Ok((columns, rows, truncated))
     }
 
     /// Describe the result set's columns and their ODBC SQL type codes.
@@ -787,18 +799,22 @@ impl OdbcApi {
         Ok((columns, types))
     }
 
-    /// Fetch every row of the described result set, calling `on_row` for each one as it is decoded.
+    /// Fetch rows of the described result set, calling `on_row` for each one as it is decoded.
+    /// `max_rows` stops after that many rows and returns `true` when another row was waiting;
+    /// `None` (or a callback error) reads the whole result set as before.
     pub(crate) fn stream_rows(
         &self,
         stmt: Hstmt,
         types: &[i16],
+        max_rows: Option<usize>,
         on_row: &mut dyn FnMut(Vec<CellValue>) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let count = types.len();
         // Reused across every cell of the result set: each cell used to allocate and zero a fresh
         // 2 KB text chunk / 4 KB binary chunk even when it was NULL or a few bytes long.
         let mut text_chunk = vec![0u16; 1024];
         let mut binary_chunk = vec![0u8; 4096];
+        let mut seen = 0usize;
         loop {
             // SAFETY: `stmt` is live.
             let fetch = unsafe { (self.fetch)(stmt) };
@@ -807,6 +823,13 @@ impl OdbcApi {
             }
             if !is_success(fetch) {
                 return Err(self.error_message(SQL_HANDLE_STMT, stmt));
+            }
+            if let Some(max_rows) = max_rows
+                && seen >= max_rows
+            {
+                // The fetch above proved there is another row, so the result set was cut short;
+                // the caller frees the statement next, so the unread tail is simply abandoned.
+                return Ok(true);
             }
             let mut values = Vec::with_capacity(count);
             for index in 1..=count as u16 {
@@ -820,8 +843,9 @@ impl OdbcApi {
                 )?);
             }
             on_row(values)?;
+            seen += 1;
         }
-        Ok(())
+        Ok(false)
     }
 
     fn read_column(

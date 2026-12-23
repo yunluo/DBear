@@ -14,7 +14,8 @@ use std::rc::Rc;
 
 use dbear_core::{DriverDialect, ObjectKind, PageRequest, SortColumn};
 use dbear_export::{
-    ExportOptions, SqlDialect, TableWriter, WorkbookSheet, default_output_path, write_workbook,
+    ExportOptions, SqlDialect, TableWriter, WorkbookSheetMeta, default_output_path,
+    write_workbook_streaming,
 };
 use rfd::AsyncFileDialog;
 
@@ -23,11 +24,25 @@ use super::*;
 /// Rows fetched per page while exporting. Large enough to keep round trips low, small enough to
 /// bound the memory a single page holds.
 const EXPORT_PAGE_SIZE: u64 = 5_000;
+/// Rows projected at a time when exporting an in-memory snapshot through a non-identity column
+/// selection, so the projected copy never spans the whole snapshot.
+const EXPORT_SNAPSHOT_CHUNK: usize = 512;
 
 /// Whether the wizard is writing several query results into one workbook. Only `.xlsx` has
 /// sheets; the other formats keep one file per result.
 fn combined_workbook(wizard: &ExportWizard) -> bool {
     wizard.combined && wizard.format == ExportFormat::Xlsx
+}
+
+/// One in-memory result set's plan for the combined multi-sheet workbook. The column projection
+/// is applied as rows are emitted, so no full projected copy is materialized.
+struct CombinedSheetPlan {
+    name: String,
+    columns: Vec<String>,
+    column_types: Vec<String>,
+    snapshot: std::sync::Arc<ExportSnapshot>,
+    projection: Vec<ExportColumnSource>,
+    identity: bool,
 }
 
 impl AppView {
@@ -1454,14 +1469,10 @@ impl AppView {
             let mut failed = 0usize;
             let cancel_flag = cancel.clone();
             if combined {
-                // One workbook, one sheet per selected query result. All sources are already in
-                // memory, so the sheet data is projected here and written in one `save`.
-                let mut sheets_data: Vec<(
-                    String,
-                    Vec<String>,
-                    Vec<String>,
-                    std::sync::Arc<Vec<Vec<CellValue>>>,
-                )> = Vec::new();
+                // One constant-memory workbook, one sheet per selected query result. The sheets
+                // are projected row-by-row while the workbook is written, so neither a full
+                // projected copy nor the whole workbook's cell grid is held in memory.
+                let mut sheets_data: Vec<CombinedSheetPlan> = Vec::new();
                 let mut stop = false;
                 for plan in plans {
                     if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1513,21 +1524,15 @@ impl AppView {
                         }
                     };
                     let identity = projection_is_identity(&projection, snapshot.columns.len());
-                    let rows: std::sync::Arc<Vec<Vec<CellValue>>> = if identity {
-                        // The snapshot already owns an immutable row buffer; share it instead of
-                        // deep-cloning every row into the workbook sheet list.
-                        snapshot.rows.clone()
-                    } else {
-                        std::sync::Arc::new(
-                            snapshot
-                                .rows
-                                .iter()
-                                .map(|row| project_export_row(row, &snapshot.columns, &projection))
-                                .collect(),
-                        )
-                    };
-                    let written = rows.len();
-                    sheets_data.push((name, columns, column_types, rows));
+                    let written = snapshot.rows.len();
+                    sheets_data.push(CombinedSheetPlan {
+                        name,
+                        columns,
+                        column_types,
+                        snapshot,
+                        projection,
+                        identity,
+                    });
                     let _ = this.update(cx, |app, cx| {
                         if let Some(wizard) = app.export_wizard.as_mut() {
                             wizard.rows_done += written;
@@ -1541,22 +1546,47 @@ impl AppView {
                     let message = t!("export.log.cancelled").to_string();
                     let _ = this.update(cx, |app, cx| app.export_log(message, cx));
                 } else if !stop && !sheets_data.is_empty() {
-                    let sheets: Vec<WorkbookSheet<'_>> = sheets_data
+                    let metas: Vec<WorkbookSheetMeta<'_>> = sheets_data
                         .iter()
-                        .map(|(name, columns, column_types, rows)| WorkbookSheet {
-                            name,
-                            columns,
-                            column_types,
-                            rows: rows.as_slice(),
+                        .map(|sheet| WorkbookSheetMeta {
+                            name: &sheet.name,
+                            columns: &sheet.columns,
+                            column_types: &sheet.column_types,
                         })
                         .collect();
-                    match write_workbook(Path::new(&workbook_path), &sheets, options) {
+                    let result = write_workbook_streaming(
+                        Path::new(&workbook_path),
+                        &metas,
+                        options,
+                        |index, emit| {
+                            let sheet = &sheets_data[index];
+                            if sheet.identity {
+                                for row in sheet.snapshot.rows.iter() {
+                                    emit(row)?;
+                                }
+                            } else {
+                                for row in sheet.snapshot.rows.iter() {
+                                    let projected = project_export_row(
+                                        row,
+                                        &sheet.snapshot.columns,
+                                        &sheet.projection,
+                                    );
+                                    emit(&projected)?;
+                                }
+                            }
+                            Ok(())
+                        },
+                    );
+                    match result {
                         Ok(()) => {
                             exported = sheets_data.len();
-                            for (name, _, _, rows) in &sheets_data {
-                                let message =
-                                    t!("export.log.table", name = name.clone(), rows = rows.len())
-                                        .to_string();
+                            for sheet in &sheets_data {
+                                let message = t!(
+                                    "export.log.table",
+                                    name = sheet.name.clone(),
+                                    rows = sheet.snapshot.rows.len()
+                                )
+                                .to_string();
                                 let _ = this.update(cx, |app, cx| app.export_log(message, cx));
                             }
                         }
@@ -1630,18 +1660,37 @@ impl AppView {
                                 let total = snapshot.rows.len();
                                 let identity =
                                     projection_is_identity(&projection, snapshot.columns.len());
-                                let write = if identity {
-                                    writer.write_rows(&snapshot.rows)
-                                } else {
-                                    let rows: Vec<Vec<CellValue>> = snapshot
-                                        .rows
-                                        .iter()
-                                        .map(|row| {
-                                            project_export_row(row, &snapshot.columns, &projection)
-                                        })
-                                        .collect();
-                                    writer.write_rows(&rows)
-                                };
+                                let write: std::result::Result<(), dbear_export::ExportError> =
+                                    if identity {
+                                        writer.write_rows(&snapshot.rows)
+                                    } else {
+                                        let mut chunk: Vec<Vec<CellValue>> =
+                                            Vec::with_capacity(EXPORT_SNAPSHOT_CHUNK);
+                                        let mut result: std::result::Result<
+                                            (),
+                                            dbear_export::ExportError,
+                                        > = Ok(());
+                                        for row in snapshot.rows.iter() {
+                                            chunk.push(project_export_row(
+                                                row,
+                                                &snapshot.columns,
+                                                &projection,
+                                            ));
+                                            if chunk.len() >= EXPORT_SNAPSHOT_CHUNK {
+                                                if let Err(error) = writer.write_rows(&chunk) {
+                                                    result = Err(error);
+                                                    break;
+                                                }
+                                                chunk.clear();
+                                            }
+                                        }
+                                        if result.is_ok() && !chunk.is_empty() {
+                                            if let Err(error) = writer.write_rows(&chunk) {
+                                                result = Err(error);
+                                            }
+                                        }
+                                        result
+                                    };
                                 match write {
                                     Ok(()) => {
                                         table_rows = total;

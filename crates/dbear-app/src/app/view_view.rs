@@ -425,7 +425,10 @@ impl AppView {
         let Some(sql) = self.view_preview_sql() else {
             return div().into_any_element();
         };
-        let key = format!("view-{query_index}");
+        let Some(query_id) = self.queries.get(query_index).map(|tab| tab.id) else {
+            return div().into_any_element();
+        };
+        let key = format!("view-q{query_id}");
         self.render_sql_preview(&key, &sql, cx)
     }
 }

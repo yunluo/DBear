@@ -102,6 +102,8 @@ impl GridView {
         self.field_filter_open = false;
         self.field_filter_drag = None;
         self.field_filter_focus_pending = false;
+        // Drop the discarded draft; opening the popup rebuilds it from the applied layout.
+        self.field_filter_draft = GridFieldLayout::default();
         cx.notify();
     }
 

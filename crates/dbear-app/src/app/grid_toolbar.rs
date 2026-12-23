@@ -1029,6 +1029,10 @@ impl GridView {
 
     pub(super) fn close_show_sql(&mut self, cx: &mut Context<'_, Self>) {
         self.show_sql_open = false;
+        // The popup rebuilds its read-only editor on the next open; release the editor/SQL text
+        // while closed instead of keeping them for the whole life of the grid.
+        self.show_sql_editor = None;
+        self.show_sql_text.clear();
         cx.notify();
     }
 

@@ -914,7 +914,7 @@ impl AppView {
                 let mapped = auto_match(&data.headers, &target_columns);
                 ImportSheetFields {
                     source: data.headers,
-                    rows: data.rows,
+                    rows: Arc::new(data.rows),
                     target_columns,
                     target_types,
                     mapped,
@@ -934,7 +934,7 @@ impl AppView {
                     .collect();
                 ImportSheetFields {
                     source,
-                    rows: data.rows,
+                    rows: Arc::new(data.rows),
                     target_columns: data.headers,
                     target_types,
                     mapped,
@@ -2044,7 +2044,7 @@ struct ImportRunSheet {
     /// The destination engine, used to infer created-table types and format date/time values.
     engine: TargetEngine,
     source: Vec<String>,
-    rows: Vec<Vec<Option<String>>>,
+    rows: Arc<Vec<Vec<Option<String>>>>,
     /// `(source column index, destination column, normalisation kind)`; the destination type is
     /// classified once here instead of on every imported cell.
     columns: Vec<(usize, String, NormalizeKind)>,
@@ -2072,7 +2072,7 @@ impl ImportRunSheet {
 /// Build the `CREATE TABLE` columns for a sheet the wizard creates: inferred from the data, keeping
 /// only the columns that are actually imported, with the inferred primary key flagged.
 fn create_columns(plan: &ImportRunSheet) -> Vec<ColumnDef> {
-    let mut columns = infer_columns_for(&plan.source, &plan.rows, plan.engine);
+    let mut columns = infer_columns_for(&plan.source, plan.rows.as_slice(), plan.engine);
     columns.retain(|column| {
         plan.columns
             .iter()
@@ -2344,7 +2344,7 @@ mod tests {
             create: true,
             engine: TargetEngine::MySql,
             source: vec!["id".to_string(), "name".to_string()],
-            rows: vec![vec![Some("1".to_string()), Some("a".to_string())]],
+            rows: Arc::new(vec![vec![Some("1".to_string()), Some("a".to_string())]]),
             columns: vec![
                 (0, "id".to_string(), NormalizeKind::for_type("bigint")),
                 (1, "name".to_string(), NormalizeKind::for_type("varchar")),

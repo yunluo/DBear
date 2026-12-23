@@ -1,6 +1,10 @@
 use super::backup::reveal_in_file_manager;
 use super::*;
 
+/// How many executed statements the in-memory Query Manager history keeps; older entries are
+/// dropped so a long session's complete SQL texts cannot grow without bound.
+const MAX_QUERY_HISTORY: usize = 2_000;
+
 /// The connection material a group run needs, snapshotted when Run is pressed (the group's live
 /// membership is resolved then, so later changes wait for the next run).
 struct GroupQueryJob {
@@ -477,6 +481,15 @@ impl AppView {
         self.query_info_editors.remove(&removed.id);
         self.query_info_cache.remove(&removed.id);
         self.batch_error_editors.remove(&removed.id);
+        self.query_variables_cache.remove(&removed.id);
+        self.query_outline_cache.remove(&removed.id);
+        for key in [
+            format!("routine-q{}", removed.id),
+            format!("view-q{}", removed.id),
+        ] {
+            self.preview_editors.remove(&key);
+            self.preview_decorations.remove(&key);
+        }
         let mut grid_ids: Vec<u64> = removed.all_grid_ids();
         if let Some(id) = removed.grid_id
             && !grid_ids.contains(&id)
@@ -2628,6 +2641,7 @@ impl AppView {
             visible_columns: column_count,
             frozen_columns: Vec::new(),
             rows: Arc::new(result.rows),
+            rows_version: 0,
             row_keys: Vec::new(),
             column_widths,
             manual_column_widths: false,
@@ -2867,6 +2881,9 @@ impl AppView {
                                 rows: 0,
                                 error: Some(error.clone()),
                             });
+                            if self.query_history.len() > MAX_QUERY_HISTORY {
+                                self.query_history.truncate(MAX_QUERY_HISTORY);
+                            }
                             results.push(QueryResultSummary {
                                 statement,
                                 elapsed,
@@ -2916,6 +2933,9 @@ impl AppView {
                             error: None,
                         },
                     );
+                    if self.query_history.len() > MAX_QUERY_HISTORY {
+                        self.query_history.truncate(MAX_QUERY_HISTORY);
+                    }
                     if result.has_result_set {
                         let id = self.next_grid_id;
                         self.next_grid_id += 1;
@@ -2960,6 +2980,7 @@ impl AppView {
                             visible_columns: column_count,
                             frozen_columns: Vec::new(),
                             rows: Arc::new(result.rows),
+                            rows_version: 0,
                             row_keys: Vec::new(),
                             column_widths,
                             manual_column_widths: false,

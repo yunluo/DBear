@@ -996,7 +996,9 @@ impl Connection for MysqlConnection {
         } else {
             format!("SELECT * FROM {qualified}{where_clause}{order} LIMIT ? OFFSET ?")
         };
-        let rows = if self.text_protocol() {
+        // Rows are decoded while the stream arrives instead of first materialising every driver
+        // row into a second page-wide buffer.
+        let decoded = if self.text_protocol() {
             // The same proxy restriction: every bound statement becomes one text statement with
             // the page's filter values and LIMIT/OFFSET inlined.
             let mut values: Vec<BoundValue> =
@@ -1006,10 +1008,8 @@ impl Connection for MysqlConnection {
                 values.push(BoundValue::Number(page.offset() as i64));
             }
             let sql = text_statement(&page_sql, &values);
-            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(map_query_error)?
+            let stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch(&mut *connection);
+            decode_page_rows(stream, &columns).await?
         } else {
             let mut query = sqlx::query(sqlx::AssertSqlSafe(page_sql));
             for bind in &binds {
@@ -1018,25 +1018,9 @@ impl Connection for MysqlConnection {
             if !starrocks {
                 query = query.bind(page.page_size as i64).bind(page.offset() as i64);
             }
-            query
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(map_query_error)?
+            let stream = query.fetch(&mut *connection);
+            decode_page_rows(stream, &columns).await?
         };
-
-        let kinds = rows.first().map(cell_kinds).unwrap_or_default();
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let mut values = Vec::with_capacity(columns.len());
-            for index in 0..columns.len() {
-                values.push(decode_cell_typed(
-                    row,
-                    index,
-                    kinds.get(index).copied().unwrap_or(CellKind::Raw),
-                ));
-            }
-            decoded.push(values);
-        }
 
         Ok(TablePage {
             columns,
@@ -4136,6 +4120,29 @@ fn ddl_option_value(rest: &str) -> String {
         .collect()
 }
 
+/// Decode one page's driver rows as they stream in, typing each column from the first row's
+/// wire kinds instead of holding the page's raw rows alongside the decoded cells.
+async fn decode_page_rows<S>(mut stream: S, columns: &[ColumnInfo]) -> Result<Vec<Vec<CellValue>>>
+where
+    S: futures_util::Stream<Item = std::result::Result<MySqlRow, sqlx::Error>> + Unpin,
+{
+    let mut kinds: Option<Vec<CellKind>> = None;
+    let mut decoded = Vec::new();
+    while let Some(row) = stream.try_next().await.map_err(map_query_error)? {
+        let kinds = kinds.get_or_insert_with(|| cell_kinds(&row));
+        let mut values = Vec::with_capacity(columns.len());
+        for index in 0..columns.len() {
+            values.push(decode_cell_typed(
+                &row,
+                index,
+                kinds.get(index).copied().unwrap_or(CellKind::Raw),
+            ));
+        }
+        decoded.push(values);
+    }
+    Ok(decoded)
+}
+
 /// Run `sql` (one statement or a script) and decode every result set it returns, pairing each with
 /// its statement when the counts line up.
 async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Vec<QueryResult>> {
@@ -4225,38 +4232,37 @@ async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<Quer
         let limit = dbear_core::query_row_limit();
         let mut stream =
             sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).fetch_many(&mut *connection);
-        let mut rows: Vec<MySqlRow> = Vec::new();
-        // Past the limit rows are still read (the connection must not be left mid-response for
-        // its next user) but dropped as they arrive, so memory stays bounded.
+        let mut columns: Vec<ColumnInfo> = Vec::new();
+        let mut kinds: Vec<CellKind> = Vec::new();
+        let mut decoded: Vec<Vec<CellValue>> = Vec::new();
+        // Rows are decoded as they arrive; past the limit rows are still read (the connection
+        // must not be left mid-response for its next user) but dropped, so memory stays bounded.
         let mut truncated = false;
         while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
             if let Either::Right(row) = item {
-                if limit > 0 && rows.len() >= limit as usize {
-                    truncated = true;
-                } else {
-                    rows.push(row);
+                if columns.is_empty() && decoded.is_empty() {
+                    columns = columns_from_row(&row);
+                    kinds = cell_kinds(&row);
                 }
+                if limit > 0 && decoded.len() >= limit as usize {
+                    truncated = true;
+                    continue;
+                }
+                let mut values = Vec::with_capacity(columns.len());
+                for index in 0..columns.len() {
+                    values.push(decode_cell_typed(
+                        &row,
+                        index,
+                        kinds.get(index).copied().unwrap_or(CellKind::Raw),
+                    ));
+                }
+                decoded.push(values);
             }
         }
         drop(stream);
 
-        let columns = match rows.first() {
-            Some(first) => columns_from_row(first),
-            None => describe_columns(connection, sql).await.unwrap_or_default(),
-        };
-
-        let kinds = rows.first().map(cell_kinds).unwrap_or_default();
-        let mut decoded = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let mut values = Vec::with_capacity(columns.len());
-            for index in 0..columns.len() {
-                values.push(decode_cell_typed(
-                    row,
-                    index,
-                    kinds.get(index).copied().unwrap_or(CellKind::Raw),
-                ));
-            }
-            decoded.push(values);
+        if columns.is_empty() && decoded.is_empty() {
+            columns = describe_columns(connection, sql).await.unwrap_or_default();
         }
 
         Ok(QueryResult {

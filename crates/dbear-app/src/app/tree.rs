@@ -671,8 +671,19 @@ impl AppView {
             .active_query
             .and_then(|active| self.queries.get(active))
             .map(|tab| tab.id);
-        self.queries
-            .retain(|tab| tab.connection_index != Some(index));
+        // Close the removed connection's query tabs through the regular close path so their
+        // editors, per-tab caches and result grids are released with the tabs instead of being
+        // left behind (and so `query_editors` stays aligned with `queries`).
+        let removed_queries: Vec<usize> = self
+            .queries
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.connection_index == Some(index))
+            .map(|(position, _)| position)
+            .collect();
+        for position in removed_queries.into_iter().rev() {
+            self.close_query_now(position, cx);
+        }
         for tab in self.queries.iter_mut() {
             if let Some(connection_index) = tab.connection_index
                 && connection_index > index
@@ -682,6 +693,11 @@ impl AppView {
         }
         self.active_query =
             active_query_id.and_then(|id| self.queries.iter().position(|tab| tab.id == id));
+        // Connection indices shifted (and the removed connection's column metadata is stale):
+        // drop the cached completion columns and rebuild the shared catalog.
+        self.query_column_cache.borrow_mut().clear();
+        self.completion_generation = self.completion_generation.wrapping_add(1);
+        self.refresh_completion_catalog();
 
         if let Some(editing) = self.editing {
             match editing.cmp(&index) {
@@ -1039,6 +1055,15 @@ impl AppView {
             })
             .detach();
         }
+
+        // Completion no longer offers the disconnected connection's loaded objects or columns.
+        // Keys are connection indices, which stay stable on disconnect; delete_connection clears
+        // the whole cache because it shifts the indices.
+        self.query_column_cache
+            .borrow_mut()
+            .retain(|(connection_index, _, _), _| *connection_index != index);
+        self.completion_generation = self.completion_generation.wrapping_add(1);
+        self.refresh_completion_catalog();
 
         self.notify_object_pane(cx);
         self.redraw_tree(cx);
@@ -2764,6 +2789,7 @@ impl AppView {
             visible_columns: 0,
             frozen_columns: Vec::new(),
             rows: Arc::new(Vec::new()),
+            rows_version: 0,
             row_keys: Vec::new(),
             column_widths: Vec::new(),
             manual_column_widths: false,

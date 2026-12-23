@@ -56,14 +56,24 @@ impl AppView {
         self.grid_table_properties.retain(|id, _| live.contains(id));
         self.props_column_edits.retain(|id, _| live.contains(id));
         self.props_edit_pending.retain(|id, _| live.contains(id));
-        if let Some(cell_edit) = &self.props_cell_edit
-            && !live.contains(&cell_edit.grid_id)
-        {
-            self.props_cell_edit = None;
-        }
         self.grid_props_header.retain(|id, _| live.contains(id));
         self.grid_props_roles.retain(|id, _| live.contains(id));
         self.grid_props_role.retain(|id, _| live.contains(id));
+        self.props_filters.retain(|(id, _), _| live.contains(id));
+        if self
+            .props_cell_edit
+            .as_ref()
+            .is_some_and(|cell_edit| !live.contains(&cell_edit.grid_id))
+        {
+            self.props_cell_edit = None;
+            self.props_cell_blur = None;
+        }
+        if self.props_search_grid.is_some_and(|id| !live.contains(&id)) {
+            self.props_search_open = false;
+            self.props_search_grid = None;
+            self.props_search_page = None;
+            self.props_search_query.clear();
+        }
     }
 
     /// Close every table/key page opened from one database. Query result grids (`sql` is set)
@@ -562,6 +572,7 @@ impl GridView {
         // flashed back and then jumped to the new text.
         let rows: &mut Vec<Vec<CellValue>> = Arc::make_mut(&mut self.state.rows);
         fold_written_edits(rows, &self.state.column_order, &self.state.edits);
+        self.state.rows_version = self.state.rows_version.wrapping_add(1);
         self.invalidate_row_count();
         self.load_page_inner(false, cx);
     }
