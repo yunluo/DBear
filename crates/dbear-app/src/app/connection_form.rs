@@ -2730,7 +2730,9 @@ impl AppView {
                                     theme.border
                                 }))
                                 .when(active, move |style| {
-                                    style.bg(rgb(theme.primary)).text_color(rgb(0xffffff))
+                                    style
+                                        .bg(rgb(theme.primary))
+                                        .text_color(rgb(theme.primary_foreground))
                                 })
                                 .when(!active, move |style| {
                                     style
@@ -3379,7 +3381,7 @@ fn hop_chain(form: &ConnectionForm, relay: String, theme: Theme) -> impl IntoEle
                 .rounded(px(6.0))
                 .bg(rgb(theme.primary))
                 .text_size(px(11.5))
-                .text_color(rgb(theme.dialog_bg))
+                .text_color(rgb(theme.primary_foreground))
                 .child(target),
         )
 }
@@ -3597,7 +3599,7 @@ fn primary_icon_button(
         .bg(rgb(theme.primary))
         .cursor_pointer()
         .text_size(px(12.5))
-        .text_color(rgb(theme.dialog_bg))
+        .text_color(rgb(theme.primary_foreground))
         .hover(move |style| style.opacity(0.9))
         .on_click(on_click)
         .child(

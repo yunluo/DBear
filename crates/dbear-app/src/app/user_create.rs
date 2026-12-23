@@ -1166,11 +1166,7 @@ fn create_hint_row(hint: String, theme: Theme) -> Div {
 /// its column header.
 fn securable_state_box(checked: bool, denied: bool, theme: Theme) -> AnyElement {
     if denied {
-        let foreground = if theme.is_dark() {
-            theme.window_bg
-        } else {
-            0xffffff
-        };
+        let foreground = theme.danger_foreground;
         div()
             .w(px(14.0))
             .h(px(14.0))
@@ -4335,11 +4331,7 @@ impl AppView {
                     .when(active, move |style| {
                         style
                             .bg(rgb(theme.primary))
-                            .text_color(rgb(if theme.is_dark() {
-                                theme.window_bg
-                            } else {
-                                0xffffff
-                            }))
+                            .text_color(rgb(theme.primary_foreground))
                     })
                     .when(!active, move |style| {
                         style
@@ -4792,11 +4784,7 @@ impl AppView {
                     .when(active, move |style| {
                         style
                             .bg(rgb(theme.primary))
-                            .text_color(rgb(if theme.is_dark() {
-                                theme.window_bg
-                            } else {
-                                0xffffff
-                            }))
+                            .text_color(rgb(theme.primary_foreground))
                     })
                     .when(!active, move |style| {
                         style
@@ -4888,11 +4876,7 @@ impl AppView {
                     .when(active, move |style| {
                         style
                             .bg(rgb(theme.primary))
-                            .text_color(rgb(if theme.is_dark() {
-                                theme.window_bg
-                            } else {
-                                0xffffff
-                            }))
+                            .text_color(rgb(theme.primary_foreground))
                     })
                     .when(!active, move |style| {
                         style
@@ -5192,11 +5176,7 @@ impl AppView {
                     .when(active, move |style| {
                         style
                             .bg(rgb(theme.primary))
-                            .text_color(rgb(if theme.is_dark() {
-                                theme.window_bg
-                            } else {
-                                0xffffff
-                            }))
+                            .text_color(rgb(theme.primary_foreground))
                     })
                     .when(!active, move |style| {
                         style

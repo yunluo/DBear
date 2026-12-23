@@ -14,7 +14,7 @@ use std::sync::{Arc, RwLock};
 use gpui::{
     App, AppContext, Context, DispatchPhase, Entity, HitboxBehavior, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollDelta, ScrollEvent, SharedString, Styled,
-    Subscription, Window, canvas, div, px, rgb,
+    Subscription, Window, canvas, div, px,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::{
@@ -739,26 +739,17 @@ fn plain_sql_language() -> SharedString {
 /// theme now carries VS Code's JSON palette, so the SQL palette is kept here to avoid recolouring
 /// the query editor and the DDL/log views along with JSON. These are the kit's former defaults.
 pub(crate) fn syntax_style(cx: &App, name: &str) -> Option<gpui::HighlightStyle> {
-    let dark = gpui_kit::component::Theme::global(cx).is_dark();
-    let color = match (dark, name) {
-        (true, "keyword") => 0x87B1F6,
-        (true, "function") => 0xB3C5F3,
-        (true, "string") => 0xA3E09F,
-        (true, "number") => 0xCC9E00,
-        (true, "comment") => 0x9D9D9D,
-        (true, "placeholder") => 0xD19A66,
-        (false, "keyword") => 0x0433FF,
-        (false, "function") => 0x0000A2,
-        (false, "string") => 0x036A07,
-        (false, "number") => 0x0433FF,
-        (false, "comment") => 0x007FFF,
-        (false, "placeholder") => 0xB76B00,
-        _ => return None,
-    };
-    Some(gpui::HighlightStyle {
-        color: Some(rgb(color).into()),
-        ..Default::default()
-    })
+    // 语法色由 `install_editor_highlight_theme` 按当前 DBear 主题写进 gpui-kit 的高亮主题；
+    // 这里直接读取那份映射，保证编辑器、执行日志和选项页预览在切换蓝色/绿色/暖色主题时
+    // 一起变色。占位符刻意比普通正文更淡：用当前主题的次要文字色。
+    let theme = gpui_kit::component::Theme::global(cx);
+    if name == "placeholder" || name == "hint" {
+        return Some(gpui::HighlightStyle {
+            color: Some(theme.muted_foreground.opacity(0.8)),
+            ..Default::default()
+        });
+    }
+    theme.highlight_theme.style.syntax.style(name)
 }
 
 /// The theme's keyword, function, string, number and comment styles.

@@ -24,7 +24,7 @@ use super::catalog;
 use super::tokens::ThemeTokens;
 
 /// 用户主题文件里 `colors` 可以写的键，顺序即写出时的顺序。
-pub const USER_THEME_COLOR_KEYS: [&str; 14] = [
+pub const USER_THEME_COLOR_KEYS: [&str; 16] = [
     "frame",
     "card",
     "popup",
@@ -37,8 +37,10 @@ pub const USER_THEME_COLOR_KEYS: [&str; 14] = [
     "warning",
     "success",
     "syntaxKeyword",
+    "syntaxFunction",
     "syntaxString",
     "syntaxNumber",
+    "syntaxComment",
 ];
 
 /// 一套用户主题。
@@ -124,8 +126,10 @@ pub fn parse_user_theme(id: &str, text: &str) -> Result<UserTheme, String> {
                 "warning" => tokens.warning = color,
                 "success" => tokens.success = color,
                 "syntaxKeyword" => syntax.keyword = color,
+                "syntaxFunction" => syntax.function = color,
                 "syntaxString" => syntax.string = color,
                 "syntaxNumber" => syntax.number = color,
+                "syntaxComment" => syntax.comment = color,
                 _ => problems.push(format!(
                     "未知的颜色 `{key}`（可写：{}）",
                     USER_THEME_COLOR_KEYS.join("、")
@@ -198,8 +202,10 @@ pub fn theme_file(name: &str, base: &str, tokens: &ThemeTokens) -> String {
             "warning" => tokens.warning,
             "success" => tokens.success,
             "syntaxKeyword" => tokens.syntax.keyword,
+            "syntaxFunction" => tokens.syntax.function,
             "syntaxString" => tokens.syntax.string,
-            _ => tokens.syntax.number,
+            "syntaxNumber" => tokens.syntax.number,
+            _ => tokens.syntax.comment,
         };
         colors.push(format!("    \"{key}\": \"{}\"", format_color(color)));
     }

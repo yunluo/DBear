@@ -364,11 +364,7 @@ pub(super) fn main_separator(theme: Theme, height: f32) -> impl IntoElement {
 /// rather than using the kit's `Checkbox` because these appear inside rows that own the click
 /// and must keep their exact size (and a stateful element would need a unique id per row).
 pub(super) fn checkbox_box(checked: bool, theme: Theme) -> impl IntoElement {
-    let foreground = if theme.is_dark() {
-        theme.window_bg
-    } else {
-        0xffffff
-    };
+    let foreground = theme.primary_foreground;
     div()
         .w(px(14.0))
         .h(px(14.0))
@@ -392,11 +388,7 @@ pub(super) fn checkbox_box(checked: bool, theme: Theme) -> impl IntoElement {
 /// A stateless shadcn radio dot, sized to match [`checkbox_box`]. Like the check box it is drawn
 /// rather than using the kit's stateful control, so it can sit inside a row that owns the click.
 pub(super) fn radio_box(selected: bool, theme: Theme) -> impl IntoElement {
-    let foreground = if theme.is_dark() {
-        theme.window_bg
-    } else {
-        0xffffff
-    };
+    let foreground = theme.primary_foreground;
     div()
         .w(px(14.0))
         .h(px(14.0))
@@ -442,6 +434,7 @@ pub(super) fn popup_panel(theme: Theme) -> Div {
         .occlude()
         .flex()
         .flex_col()
+        .rounded(px(8.0))
         .bg(rgb(theme.dialog_bg))
         .border_1()
         .border_color(rgb(theme.border))
@@ -491,16 +484,30 @@ pub(super) fn busy_overlay(
 
 /// The soft drop shadow behind every floating surface (dialogs and popup menus).
 pub(super) fn dialog_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: rgba(0x00000026).into(),
-        offset: Point {
-            x: px(0.0),
-            y: px(6.0),
+    vec![
+        // Tight contact shadow gives the floating panel a crisp edge; the wider soft layer
+        // lifts it off the content underneath.
+        BoxShadow {
+            color: rgba(0x0000001a).into(),
+            offset: Point {
+                x: px(0.0),
+                y: px(2.0),
+            },
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+            inset: false,
         },
-        blur_radius: px(18.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+        BoxShadow {
+            color: rgba(0x00000029).into(),
+            offset: Point {
+                x: px(0.0),
+                y: px(8.0),
+            },
+            blur_radius: px(22.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
 }
 
 /// The very soft shadow used by the filter builder's cards and floating pills, matching the
@@ -585,10 +592,11 @@ pub(super) fn vscrollbar_track(
         .child(
             div()
                 .absolute()
-                .left(px(1.0))
+                .left(px(2.0))
                 .top(relative(thumb_top))
-                .w(px(12.0))
+                .w(px(10.0))
                 .h(relative(thumb_len))
+                .rounded(px(5.0))
                 .bg(rgb(theme.scroll_thumb)),
         )
 }
@@ -615,9 +623,10 @@ pub(super) fn hscrollbar_track(
             div()
                 .absolute()
                 .left(relative(thumb_left))
-                .top(px(1.0))
+                .top(px(2.0))
                 .w(relative(thumb_len))
-                .h(px(12.0))
+                .h(px(10.0))
+                .rounded(px(5.0))
                 .bg(rgb(theme.scroll_thumb)),
         )
 }

@@ -3286,6 +3286,7 @@ impl TabBar {
                     .border_t_1()
                     .border_l_1()
                     .border_r_1()
+                    .rounded_t(px(5.0))
                     .border_color(rgb(theme.border))
                     .text_color(rgb(theme.text))
             })
@@ -3293,6 +3294,7 @@ impl TabBar {
                 style
                     .bg(inactive_bg)
                     .border_1()
+                    .rounded_t(px(5.0))
                     .border_color(rgb(theme.border))
                     .text_color(rgb(theme.text_muted))
             })
@@ -3453,6 +3455,7 @@ impl TabBar {
                     .border_t_1()
                     .border_l_1()
                     .border_r_1()
+                    .rounded_t(px(5.0))
                     .border_color(rgb(theme.border))
                     .text_color(rgb(theme.text))
             })
@@ -3460,6 +3463,7 @@ impl TabBar {
                 style
                     .bg(inactive_bg)
                     .border_1()
+                    .rounded_t(px(5.0))
                     .border_color(rgb(theme.border))
                     .text_color(rgb(theme.text_muted))
             })
@@ -3614,6 +3618,7 @@ impl TabBar {
                     .border_t_1()
                     .border_l_1()
                     .border_r_1()
+                    .rounded_t(px(5.0))
                     .border_color(rgb(theme.border))
                     .text_color(rgb(theme.text))
             })
@@ -3621,6 +3626,7 @@ impl TabBar {
                 style
                     .bg(inactive_bg)
                     .border_1()
+                    .rounded_t(px(5.0))
                     .border_color(rgb(theme.border))
                     .text_color(rgb(theme.text_muted))
             })

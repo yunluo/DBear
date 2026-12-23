@@ -443,7 +443,8 @@ impl GridView {
         let muted = theme.text_muted;
         // Hover shades keep each action's own color family: the filled Save button must stay
         // readable and the outline Cancel button must keep its red tint.
-        let primary_hover = blend_color(theme.window_bg, theme.primary, 14);
+        let primary_hover = theme.primary_hover;
+        // 危险/品牌文字按所在底色挑对比色：浅色主题在浅底上压暗，深色主题在深底上提亮。
         let danger_fg = if theme.is_dark() {
             theme.danger
         } else {
@@ -592,11 +593,7 @@ impl GridView {
                     || !self.state.edits.is_empty()
                     || !self.inserts.is_empty()
                     || !self.state.deletes.is_empty());
-            let save_fg = if theme.is_dark() {
-                theme.window_bg
-            } else {
-                0xffffff
-            };
+            let save_fg = theme.primary_foreground;
             bar = bar
                 .child(self.grid_action_button(
                     "grid-commit",
@@ -1632,12 +1629,8 @@ mod tests {
     fn footer_action_colors_stay_readable_in_every_builtin_theme() {
         for entry in catalog::BUILT_IN_THEMES {
             let theme = Theme::from_tokens(entry.tokens);
-            let save_fg = if theme.is_dark() {
-                theme.window_bg
-            } else {
-                0xffffff
-            };
-            let save_hover = blend_color(theme.window_bg, theme.primary, 14);
+            let save_fg = theme.primary_foreground;
+            let save_hover = theme.primary_hover;
             assert!(
                 contrast_ratio(save_fg, theme.primary) >= 4.5,
                 "{} save",
@@ -1646,6 +1639,41 @@ mod tests {
             assert!(
                 contrast_ratio(save_fg, save_hover) >= 4.5,
                 "{} save hover",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(theme.primary_foreground, theme.primary) >= 4.5,
+                "{} primary foreground",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(theme.grid_selection_text, theme.grid_selection_bg) >= 4.5,
+                "{} grid selection",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(theme.text, theme.editor_bg) >= 4.5,
+                "{} body text",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(theme.text_muted, theme.editor_bg) >= 3.0,
+                "{} muted text",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(theme.text, theme.sidebar_bg) >= 4.5,
+                "{} sidebar text",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(theme.text, theme.tree_active_bg) >= 4.5,
+                "{} tree active text",
+                entry.id
+            );
+            assert!(
+                contrast_ratio(theme.text, theme.tree_selected_bg) >= 4.5,
+                "{} tree selected text",
                 entry.id
             );
             let danger_fg = if theme.is_dark() {

@@ -3255,7 +3255,7 @@ impl Render for GridView {
                     .px_3()
                     .py_1()
                     .bg(rgb(theme.danger))
-                    .text_color(rgb(0xFFFFFF))
+                    .text_color(rgb(theme.danger_foreground))
                     .text_size(px(12.0))
                     .child(error),
             );

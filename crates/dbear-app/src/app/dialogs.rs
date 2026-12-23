@@ -451,7 +451,9 @@ impl AppView {
                                                 .px(px(6.0))
                                                 .rounded(px(4.0))
                                                 .bg(rgb(level_color))
-                                                .text_color(rgb(0xffffff))
+                                                .text_color(rgb(crate::theme::on_color(
+                                                    level_color,
+                                                )))
                                                 .text_size(px(10.5))
                                                 .child(level_label),
                                         )

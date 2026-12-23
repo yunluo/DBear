@@ -7109,30 +7109,26 @@ fn install_editor_highlight_theme(theme: Theme, cx: &mut App) {
     style_set.editor_active_line = Some(Hsla::from(rgb(theme.row_alt_bg)));
     // The gutter (line-number column) background, so it reads as a distinct column.
     style_set.editor_gutter_background = Some(Hsla::from(rgb(theme.header_bg)));
-    // JSON is the only language gpui-kit itself highlights here (SQL/Redis are painted by the
-    // app's own scanner with `syntax_style`), so its tree-sitter colours are set to VS Code's
-    // Dark+/Light+ palette. Every JSON surface — the row form's JSON view, the `json` code blocks
-    // of the field editors and the Redis JSON preview — reads this one palette.
-    let (property, string, escape, number, boolean, constant, comment) = if dark {
-        (
-            0x9CDCFE, 0xCE9178, 0xD7BA7D, 0xB5CEA8, 0x569CD6, 0x569CD6, 0x6A9955,
-        )
-    } else {
-        (
-            0x0451A5, 0xA31515, 0xEE0000, 0x098658, 0x0000FF, 0x0000FF, 0x008000,
-        )
-    };
+    // SQL / Redis 语法色直接来自当前主题的 `syntax` 基本色，这样在选项页切换蓝色/绿色/暖色等
+    // 主题时编辑器高亮也一起变色；JSON 仍沿用 VS Code 的 Dark+/Light+ 配色（行表单的 JSON 视图、
+    // 字段编辑器的 json 代码块和 Redis JSON 预览共用这一套）。
     let syntax = &mut style_set.syntax;
+    syntax.keyword = Some(vscode_style(theme.sql_keyword));
+    syntax.function = Some(vscode_style(theme.sql_function));
+    syntax.string = Some(vscode_style(theme.sql_string));
+    syntax.number = Some(vscode_style(theme.sql_number));
+    syntax.comment = Some(vscode_style(theme.sql_comment));
+    // 占位符（`:name`、`?`）用当前主题的最淡文字色。
+    syntax.hint = Some(vscode_style(theme.text_null));
+    let (property, escape, boolean, constant) = if dark {
+        (0x9CDCFE, 0xD7BA7D, 0x569CD6, 0x569CD6)
+    } else {
+        (0x0451A5, 0xEE0000, 0x0000FF, 0x0000FF)
+    };
     syntax.property = Some(vscode_style(property));
-    syntax.string = Some(vscode_style(string));
     syntax.string_escape = Some(vscode_style(escape));
-    syntax.number = Some(vscode_style(number));
     syntax.boolean = Some(vscode_style(boolean));
     syntax.constant = Some(vscode_style(constant));
-    syntax.comment = Some(vscode_style(comment));
-    // The editor's SQL syntax colours deliberately stay out of this map: the app paints SQL and
-    // Redis itself (see `ui::sql_editor::syntax_style`), so tuning the JSON palette here cannot
-    // recolour them.
 
     gpui_kit::component::Theme::global_mut(cx).highlight_theme = Arc::new(highlight);
 }
@@ -7166,10 +7162,11 @@ impl Render for AppView {
             self.pending_activate = false;
             window.activate_window();
         }
-        // Keep gpui-kit's own theme in lockstep with the app palette so its components (and the
-        // shadcn tokens they read) follow the user's Light/Dark/System setting.
+        // 把整套 DBear 配色写进 gpui-kit 的全局主题：kit 控件（按钮、输入框、下拉、菜单、提示气泡）
+        // 与应用自绘界面使用同一套颜色。深浅模式切换时先让 kit 载入对应模式的基线，再覆盖字段。
         let want_dark = self.theme.is_dark();
-        if gpui_kit::component::Theme::global(cx).is_dark() != want_dark {
+        let mode_changed = gpui_kit::component::Theme::global(cx).is_dark() != want_dark;
+        if mode_changed {
             gpui_kit::component::Theme::change(
                 if want_dark {
                     gpui_kit::component::ThemeMode::Dark
@@ -7179,6 +7176,9 @@ impl Render for AppView {
                 Some(window),
                 cx,
             );
+        }
+        if mode_changed || self.synced_input_theme != Some(self.theme) {
+            crate::theme::apply_to_kit(self.theme, cx);
         }
         if self.synced_input_theme != Some(self.theme) {
             self.sync_input_themes(cx);
@@ -7667,7 +7667,7 @@ fn tree_driver_icon(
                 .w(px(12.0))
                 .h(px(12.0))
                 .flex_none()
-                .text_color(rgb(0xffffff)),
+                .text_color(rgb(crate::theme::on_color(block))),
         )
         .into_any_element()
 }

@@ -1341,11 +1341,7 @@ impl PrivilegeManager {
                         .when(active_preset, move |style| {
                             style
                                 .bg(rgb(theme.primary))
-                                .text_color(rgb(if theme.is_dark() {
-                                    theme.window_bg
-                                } else {
-                                    0xffffff
-                                }))
+                                .text_color(rgb(theme.primary_foreground))
                         })
                         .when(!active_preset, move |style| {
                             style
@@ -1641,7 +1637,9 @@ impl PrivilegeManager {
                             .text_size(px(10.0))
                             .cursor_pointer()
                             .when(is_grantable, move |style| {
-                                style.bg(rgb(theme.primary)).text_color(rgb(0xffffff))
+                                style
+                                    .bg(rgb(theme.primary))
+                                    .text_color(rgb(theme.primary_foreground))
                             })
                             .when(!is_grantable, move |style| {
                                 style
@@ -1668,7 +1666,9 @@ impl PrivilegeManager {
                             .text_size(px(10.0))
                             .cursor_pointer()
                             .when(is_denied, move |style| {
-                                style.bg(rgb(theme.danger)).text_color(rgb(0xffffff))
+                                style
+                                    .bg(rgb(theme.danger))
+                                    .text_color(rgb(theme.danger_foreground))
                             })
                             .when(!is_denied, move |style| {
                                 style

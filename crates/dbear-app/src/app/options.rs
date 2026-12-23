@@ -2840,7 +2840,9 @@ impl AppView {
                         .border_1()
                         .border_color(rgb(if active { theme.primary } else { theme.border }))
                         .when(active, move |style| {
-                            style.bg(rgb(theme.primary)).text_color(rgb(0xffffff))
+                            style
+                                .bg(rgb(theme.primary))
+                                .text_color(rgb(theme.primary_foreground))
                         })
                         .when(!active, move |style| {
                             style
@@ -4806,12 +4808,12 @@ mod tests {
     }
 }
 
-/// A theme thumbnail: a miniature window drawn in the theme's own colours — a sidebar with one
-/// selected row on the left, an editor with a tab and a few lines on the right.
+/// A theme thumbnail: a miniature window drawn in the theme's own colours — a top chrome bar,
+/// a sidebar with one selected row, and an editor with an accent tab and a few lines.
 fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
     div()
         .flex()
-        .flex_row()
+        .flex_col()
         .w_full()
         .h(px(58.0))
         .rounded(px(6.0))
@@ -4819,52 +4821,89 @@ fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
         .border_2()
         .border_color(rgb(border))
         .bg(rgb(palette.window_bg))
+        // Top chrome: a slim toolbar strip with the accent "tab" mark.
         .child(
             div()
-                .w(px(26.0))
-                .h_full()
-                .flex_none()
                 .flex()
-                .flex_col()
+                .flex_row()
+                .items_center()
                 .gap_1()
+                .w_full()
+                .h(px(11.0))
+                .flex_none()
                 .px(px(4.0))
-                .py(px(6.0))
-                .bg(rgb(palette.sidebar_bg))
-                .border_r_1()
+                .bg(rgb(palette.toolbar_bg))
+                .border_b_1()
                 .border_color(rgb(palette.border))
-                // The third row is the selected one.
-                .child(thumb_row(palette, 8.0, palette.text_muted))
-                .child(thumb_row(palette, 6.0, palette.text_muted))
                 .child(
                     div()
-                        .h(px(3.0))
-                        .w(px(12.0))
-                        .rounded(px(1.5))
-                        .bg(rgb(palette.tree_selected_bg)),
+                        .h(px(4.0))
+                        .w(px(14.0))
+                        .rounded(px(2.0))
+                        .bg(rgb(palette.brand)),
                 )
-                .child(thumb_row(palette, 7.0, palette.text_muted)),
+                .child(thumb_row(palette, 8.0, palette.text_muted))
+                .child(thumb_row(palette, 6.0, palette.text_muted)),
         )
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap_1()
+                .flex_row()
                 .flex_1()
-                .min_w(px(0.0))
-                .px(px(6.0))
-                .py(px(5.0))
-                .bg(rgb(palette.editor_bg))
-                // The current tab, then a few lines of text.
+                .min_h(px(0.0))
                 .child(
                     div()
-                        .h(px(4.0))
-                        .w(px(34.0))
-                        .rounded(px(2.0))
-                        .bg(rgb(palette.brand)),
+                        .w(px(26.0))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px(px(4.0))
+                        .py(px(5.0))
+                        .bg(rgb(palette.sidebar_bg))
+                        .border_r_1()
+                        .border_color(rgb(palette.border))
+                        .child(thumb_row(palette, 10.0, palette.text_muted))
+                        .child(
+                            div()
+                                .h(px(5.0))
+                                .w(px(14.0))
+                                .rounded(px(1.5))
+                                .bg(rgb(palette.tree_selected_bg))
+                                .border_l_1()
+                                .border_color(rgb(palette.brand)),
+                        )
+                        .child(thumb_row(palette, 7.0, palette.text_muted)),
                 )
-                .child(thumb_row(palette, 44.0, palette.text_muted))
-                .child(thumb_row(palette, 52.0, palette.text_muted))
-                .child(thumb_row(palette, 30.0, palette.text_null)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .bg(rgb(palette.editor_bg))
+                        // A header band, then a selected row and a plain row.
+                        .child(
+                            div()
+                                .h(px(4.0))
+                                .w(px(38.0))
+                                .rounded(px(1.5))
+                                .bg(rgb(palette.header_bg)),
+                        )
+                        .child(
+                            div()
+                                .h(px(5.0))
+                                .w(px(46.0))
+                                .rounded(px(1.5))
+                                .bg(rgb(palette.grid_selection_bg)),
+                        )
+                        .child(thumb_row(palette, 52.0, palette.text_muted))
+                        .child(thumb_row(palette, 30.0, palette.text_null)),
+                ),
         )
 }
 

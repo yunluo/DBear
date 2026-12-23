@@ -1773,7 +1773,9 @@ fn optimize_chip(id: SharedString, label: String, active: bool, theme: Theme) ->
         .border_1()
         .border_color(rgb(if active { theme.primary } else { theme.border }))
         .when(active, move |style| {
-            style.bg(rgb(theme.primary)).text_color(rgb(0xffffff))
+            style
+                .bg(rgb(theme.primary))
+                .text_color(rgb(theme.primary_foreground))
         })
         .when(!active, move |style| {
             style
@@ -1795,7 +1797,7 @@ fn optimize_badge(label: String, color: u32) -> impl IntoElement {
         .px(px(6.0))
         .rounded(px(4.0))
         .bg(rgb(color))
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(crate::theme::on_color(color)))
         .text_size(px(10.5))
         .child(label)
 }

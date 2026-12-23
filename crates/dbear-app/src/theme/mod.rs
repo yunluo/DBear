@@ -11,11 +11,13 @@
 
 pub mod catalog;
 mod custom;
+mod kit;
 mod tokens;
 
 pub use catalog::{ThemeEntry, built_in};
 pub use custom::{UserTheme, load_user_themes, palette_of, theme_file};
-pub use tokens::{Palette, ThemeTokens};
+pub(crate) use kit::apply_to_kit;
+pub use tokens::{Palette, ThemeTokens, on_color};
 
 /// 一套界面的配色。字段按用途分组：底色、线条、文字、交互状态、网格、图标、语法。
 ///
@@ -81,6 +83,10 @@ pub struct Theme {
     pub scroll_thumb: u32,
     /// 主色：实心按钮与选中控件的底色。
     pub primary: u32,
+    /// 主色按钮/控件的悬停底色（在主色上向黑或白偏一档，仍保持文字可读）。
+    pub primary_hover: u32,
+    /// 主色上的文字颜色（由 `primary` 的亮度自动选黑/白）。
+    pub primary_foreground: u32,
     /// 品牌强调色：图标、链接、当前标签。
     pub brand: u32,
     /// 品牌强调色的浅色底（当前标签、徽标）。
@@ -131,10 +137,13 @@ pub struct Theme {
     pub warning: u32,
     pub success: u32,
     pub danger: u32,
+    /// 危险色（出错红）上的文字颜色。
+    pub danger_foreground: u32,
     pub neutral: u32,
 
     // 语法高亮（SQL 编辑器与选项预览共用）
     pub sql_keyword: u32,
+    pub sql_function: u32,
     pub sql_string: u32,
     pub sql_number: u32,
     pub sql_comment: u32,
