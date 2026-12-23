@@ -10,6 +10,16 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.32] - 2026-12-23
+
+### Changed
+
+- Refined the light and dark theme palettes: the light theme now uses a grey-white shell with pure-white cards and a softly tinted sidebar, and the dark theme uses a charcoal frame with lifted card and popup surfaces instead of a single near-black field; the blue, green, warm and high-contrast variants follow the same layering.
+- Reworked the emphasis and contrast system: the primary colour follows the theme accent, with `primary_hover`, `primary_foreground` and `danger_foreground` derived by luminance so filled buttons, badges and danger actions stay readable in every built-in and user theme; grid selection mixes the accent softly into the card colour, tree hover/active levels and the DBeaver yellow/amber find-match fill were recalibrated.
+- gpui-kit components (buttons, inputs, dropdowns, menus, tooltips, lists, tables, tabs, scrollbars, switches) now use the full DBear palette instead of only following light/dark mode; compact radii (4/9/12px), a two-layer dialog/panel shadow, rounded scrollbar thumbs and rounded top tab corners were applied.
+- SQL syntax highlighting uses DBeaver's default colours per theme (dark red keyword, blue-grey function, green string, blue number, grey comment in light; `#739eca` / `#c1aa6c` / `#cac580` / `#c0c0c0` / `#669768` in dark) for the editor, execution log and Options preview; user theme files gained `syntaxFunction` and `syntaxComment` keys.
+- Theme thumbnails now preview the toolbar, sidebar active row and grid selection; hard-coded white text on accent/danger surfaces was replaced with the derived foreground colours.
+
 ## [0.1.31] - 2026-12-23
 
 ### Changed
