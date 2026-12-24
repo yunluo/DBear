@@ -6,6 +6,14 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.33] - 2026-12-25
+
+### 修复
+
+- Oracle `DATE` / `TIMESTAMP` 列过滤不再在列头漏斗、值清单、筛选栏或自定义过滤中输入日期时间值时报告 `ORA-01843: not a valid month`：过滤绑定值与网格镜像过滤 SQL（筛选栏、Show SQL、自定义过滤、导出）统一采用 NLS 无关的 `TO_DATE` / `TO_TIMESTAMP` / `TO_TIMESTAMP_TZ` 转换模型，支持 `YYYY-MM-DD`、`YYYY/MM/DD`、`YYYY.MM.DD`、单位数月/日、12 小时制 AM/PM 与 ISO `T...Z` / `±HH:MM` 时区写法，同时校验日历合法性。
+- 值清单勾选 `NULL` 改为生成 `IS NULL`（或 `IS NULL OR col IN (...)`），不再把字符串 `'NULL'` 绑定到日期或数值条件。
+- PostgreSQL 无同类问题：其过滤绑定按列类型 `CAST` 并使用 PostgreSQL 灵活的日期输入解析，值清单 `NULL` 问题同样由共享修复覆盖。
+
 ## [0.1.32] - 2026-12-23
 
 ### 变更

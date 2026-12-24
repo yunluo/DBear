@@ -10,6 +10,14 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.33] - 2026-12-25
+
+### Fixed
+
+- Oracle `DATE` / `TIMESTAMP` column filters no longer fail with `ORA-01843: not a valid month` when a date/time value is typed in the column-header funnel, the value list, the filter bar or a custom filter. Filter bind values and the grid's mirrored filter SQL (filter bar, Show SQL, 自定义过滤, export) now use the same NLS-independent `TO_DATE` / `TO_TIMESTAMP` / `TO_TIMESTAMP_TZ` conversion model, accepting `YYYY-MM-DD`, `YYYY/MM/DD`, `YYYY.MM.DD`, one-digit month/day, 12-hour AM/PM suffixes and ISO `T...Z` / `±HH:MM` offsets while still validating the calendar.
+- Checking `NULL` in a column's value list now generates `IS NULL` (or `IS NULL OR col IN (...)`) instead of binding the literal string `'NULL'` into a date or number condition.
+- PostgreSQL has no equivalent issue: its filter binds cast to the column type and use PostgreSQL's flexible date input, and the shared value-list `NULL` fix applies to it as well.
+
 ## [0.1.32] - 2026-12-23
 
 ### Changed
