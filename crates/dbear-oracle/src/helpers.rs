@@ -75,12 +75,6 @@ pub(crate) fn qualify(schema: &str, name: &str) -> String {
     format!("{}.{}", quote_identifier(schema), quote_identifier(name))
 }
 
-/// The positional placeholder for the `index`-th bound parameter (1-based), matching `oracledb`'s
-/// `:1`/`:2` binding style.
-pub(crate) fn placeholder(index: usize) -> String {
-    format!(":{index}")
-}
-
 /// Split an optional `schema.object` name at the first dot, returning the schema and the remainder.
 /// A name without a usable prefix (or with an empty part) is returned whole with `None`.
 pub(crate) fn split_qualified(name: &str) -> Option<(&str, &str)> {
@@ -545,19 +539,7 @@ pub(crate) fn order_clause(order_by: &[dbear_core::SortColumn]) -> String {
 /// loaded unchanged (space-separated) and pasted ISO spellings (`T…Z`, `+08:00`) both round-trip
 /// through UPDATE/DELETE instead of failing with ORA-01861.
 pub(crate) fn bind_expression(index: usize, data_type: &str) -> String {
-    let base = data_type.trim().to_ascii_uppercase();
-    let placeholder = placeholder(index);
-    if base.starts_with("TIMESTAMP WITH TIME ZONE")
-        || base.starts_with("TIMESTAMP WITH LOCAL TIME ZONE")
-    {
-        format!("TO_TIMESTAMP_TZ({placeholder}, 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')")
-    } else if base.starts_with("TIMESTAMP") {
-        format!("TO_TIMESTAMP({placeholder}, 'YYYY-MM-DD HH24:MI:SS.FF9')")
-    } else if base.starts_with("DATE") {
-        format!("TO_DATE({placeholder}, 'YYYY-MM-DD HH24:MI:SS')")
-    } else {
-        placeholder
-    }
+    dbear_core::oracle_bind_expression(index, data_type)
 }
 
 /// Normalize a temporal edit/filter/key string into the exact shape [`bind_expression`]'s format
@@ -569,98 +551,7 @@ pub(crate) fn bind_expression(index: usize, data_type: &str) -> String {
 /// for TIMESTAMP binds, and a time-zone offset is kept (defaulting to `+00:00`) for TZ columns.
 /// A string that is not a recognizable date/time is returned untouched so Oracle reports it.
 pub(crate) fn normalize_temporal_bind(value: &str, data_type: &str) -> String {
-    let base = data_type.trim().to_ascii_uppercase();
-    if !base.starts_with("DATE") && !base.starts_with("TIMESTAMP") {
-        return value.to_string();
-    }
-    let (body, offset) = split_temporal_offset(value);
-    let mut pieces = body.splitn(2, [' ', 'T', 't']);
-    let date = pieces.next().unwrap_or("");
-    if !is_iso_date(date) {
-        return value.to_string();
-    }
-    let time = pieces.next().unwrap_or("").trim();
-    let Some((hour, minute, second, fraction)) = parse_time_of_day(time) else {
-        return value.to_string();
-    };
-    let stamp = format!("{date} {hour:02}:{minute:02}:{second:02}");
-    if base.starts_with("DATE") {
-        return stamp;
-    }
-    let fraction = format!("{fraction:0<9}");
-    let mut stamp = format!("{stamp}.{fraction}");
-    if base.contains("WITH TIME ZONE") || base.contains("WITH LOCAL TIME ZONE") {
-        stamp.push(' ');
-        stamp.push_str(&offset.unwrap_or_else(|| "+00:00".to_string()));
-    }
-    stamp
-}
-
-/// Split a trailing zone designator (`Z`, or `±HH:MM` / `±HHMM` after a time) from a temporal
-/// text, returning the remaining body and the normalized `±HH:MM` offset when one was present.
-fn split_temporal_offset(text: &str) -> (&str, Option<String>) {
-    let text = text.trim();
-    if let Some(body) = text.strip_suffix(['Z', 'z']) {
-        return (body.trim_end(), Some("+00:00".to_string()));
-    }
-    let bytes = text.as_bytes();
-    if bytes.len() > 16 {
-        let start = bytes.len() - 6;
-        if matches!(bytes[start], b'+' | b'-')
-            && bytes[start + 1].is_ascii_digit()
-            && bytes[start + 2].is_ascii_digit()
-            && bytes[start + 3] == b':'
-            && bytes[start + 4].is_ascii_digit()
-            && bytes[start + 5].is_ascii_digit()
-        {
-            return (text[..start].trim_end(), Some(text[start..].to_string()));
-        }
-        if bytes.len() > 17 {
-            let start = bytes.len() - 5;
-            if matches!(bytes[start], b'+' | b'-')
-                && bytes[start + 1..].iter().all(u8::is_ascii_digit)
-            {
-                let offset = format!("{}:{}", &text[start..start + 3], &text[start + 3..]);
-                return (text[..start].trim_end(), Some(offset));
-            }
-        }
-    }
-    (text, None)
-}
-
-fn is_iso_date(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() == 10
-        && bytes[..4].iter().all(u8::is_ascii_digit)
-        && bytes[4] == b'-'
-        && bytes[5..7].iter().all(u8::is_ascii_digit)
-        && bytes[7] == b'-'
-        && bytes[8..].iter().all(u8::is_ascii_digit)
-}
-
-/// Parse `HH:MM[:SS[.fraction]]`; an empty string means midnight.
-fn parse_time_of_day(text: &str) -> Option<(u8, u8, u8, String)> {
-    if text.is_empty() {
-        return Some((0, 0, 0, String::new()));
-    }
-    let (clock, fraction) = match text.split_once('.') {
-        Some((clock, fraction)) => (clock, fraction),
-        None => (text, ""),
-    };
-    if fraction.len() > 9 || !fraction.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let fields: Vec<&str> = clock.split(':').collect();
-    if fields.len() < 2 || fields.len() > 3 {
-        return None;
-    }
-    let hour: u8 = fields[0].parse().ok()?;
-    let minute: u8 = fields[1].parse().ok()?;
-    let second: u8 = fields.get(2).map(|v| v.parse().ok()).unwrap_or(Some(0))?;
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    Some((hour, minute, second, fraction.to_string()))
+    dbear_core::oracle_normalize_bind(value, data_type)
 }
 
 fn column_type<'a>(columns: &'a [ColumnInfo], name: &str) -> &'a str {
@@ -1274,6 +1165,17 @@ mod tests {
         assert_eq!(
             clause,
             " WHERE \"HIRED\" = TO_DATE(:1, 'YYYY-MM-DD HH24:MI:SS')"
+        );
+        assert_eq!(values, vec![OracleBind::Text("2025-01-02 00:00:00".into())]);
+        // A slash date or a single-digit month binds through the same conversion model instead
+        // of reaching Oracle untouched and failing with ORA-01843 (not a valid month).
+        let mut greater = FilterCondition::new("HIRED");
+        greater.operator = FilterOperator::GreaterThan;
+        greater.value = "2025/1/2".to_string();
+        let (clause, values) = filter_clause(&[FilterNode::Condition(greater)], &columns);
+        assert_eq!(
+            clause,
+            " WHERE \"HIRED\" > TO_DATE(:1, 'YYYY-MM-DD HH24:MI:SS')"
         );
         assert_eq!(values, vec![OracleBind::Text("2025-01-02 00:00:00".into())]);
     }

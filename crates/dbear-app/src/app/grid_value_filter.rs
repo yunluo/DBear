@@ -43,10 +43,11 @@ pub(super) fn make_value_filter_search_input(
 }
 
 impl GridView {
-    /// Whether the column carries a list condition (`IN`/`NOT IN`), which seeds the popup's
-    /// checked state.
+    /// Whether the column carries a list condition (`IN`/`NOT IN`) or an `IS NULL` condition,
+    /// which seeds the popup's checked state. The null condition is shown as the grid's `NULL`
+    /// value row.
     pub(super) fn column_in_list_values(&self, column: &str) -> Option<Vec<String>> {
-        fn walk(nodes: &[FilterNode], column: &str, out: &mut Vec<String>) {
+        fn walk(nodes: &[FilterNode], column: &str, out: &mut Vec<String>, has_null: &mut bool) {
             for node in nodes {
                 match node {
                     FilterNode::Condition(condition)
@@ -54,18 +55,27 @@ impl GridView {
                             && condition.column == column
                             && matches!(
                                 condition.operator,
-                                FilterOperator::InList | FilterOperator::NotInList
+                                FilterOperator::InList
+                                    | FilterOperator::NotInList
+                                    | FilterOperator::IsNull
                             ) =>
                     {
-                        out.extend(condition.list_values());
+                        match condition.operator {
+                            FilterOperator::IsNull => *has_null = true,
+                            _ => out.extend(condition.list_values()),
+                        }
                     }
-                    FilterNode::Group(group) => walk(&group.children, column, out),
+                    FilterNode::Group(group) => walk(&group.children, column, out, has_null),
                     _ => {}
                 }
             }
         }
         let mut values = Vec::new();
-        walk(&self.state.filters, column, &mut values);
+        let mut has_null = false;
+        walk(&self.state.filters, column, &mut values, &mut has_null);
+        if has_null {
+            values.push("NULL".to_string());
+        }
         if values.is_empty() {
             None
         } else {
@@ -240,8 +250,11 @@ impl GridView {
         self.close_value_filter(cx);
     }
 
-    /// Rewrite the column's `IN` list (the popup's 确定 / 清除过滤) and reload the page. The
-    /// condition joins its siblings with `AND`, like the filter builder's rows do.
+    /// Rewrite the column's `IN` list (the popup's 确定 / 清除过滤) and reload the page. Checked
+    /// `NULL` rows become `IS NULL` (or `IS NULL OR col IN (...)`), matching DBeaver's
+    /// `StandardSQLDialectQueryGenerator`; a literal `NULL` must never be sent as a bound date or
+    /// number, which Oracle rejects with ORA-01843 (not a valid month). The condition joins its
+    /// siblings with `AND`, like the filter builder's rows do.
     fn apply_column_list_values(
         &mut self,
         column: &str,
@@ -250,10 +263,31 @@ impl GridView {
     ) {
         let current = self.state.effective_filter_nodes();
         let mut nodes = remove_column_list_conditions(&current, column);
-        if !values.is_empty() {
+        let (has_null, non_null) = partition_null_marker(values);
+        if has_null && non_null.is_empty() {
+            let mut condition = FilterCondition::new(column.to_string());
+            condition.operator = FilterOperator::IsNull;
+            condition.enabled = true;
+            nodes.push(FilterNode::Condition(condition));
+        } else if has_null {
+            let mut is_null = FilterCondition::new(column.to_string());
+            is_null.operator = FilterOperator::IsNull;
+            is_null.enabled = true;
+            let mut in_list = FilterCondition::new(column.to_string());
+            in_list.operator = FilterOperator::InList;
+            in_list.value = non_null.join(", ");
+            in_list.conjunction = FilterConjunction::Or;
+            in_list.enabled = true;
+            let mut group = FilterGroup::new(FilterConjunction::And);
+            group.children = vec![
+                FilterNode::Condition(is_null),
+                FilterNode::Condition(in_list),
+            ];
+            nodes.push(FilterNode::Group(group));
+        } else if !non_null.is_empty() {
             let mut condition = FilterCondition::new(column.to_string());
             condition.operator = FilterOperator::InList;
-            condition.value = values.join(", ");
+            condition.value = non_null.join(", ");
             condition.enabled = true;
             nodes.push(FilterNode::Condition(condition));
         }
@@ -537,15 +571,37 @@ impl GridView {
     }
 }
 
-/// The column's filter tree without its list conditions (`IN`/`NOT IN`); groups that end up empty
-/// disappear, so a tree that held nothing else collapses to `[]`.
+/// The column's filter tree without its value-list conditions (`IN`/`NOT IN` and the `IS NULL`
+/// produced by checking the `NULL` row); groups that end up empty disappear, so a tree that held
+/// nothing else collapses to `[]`.
 pub(super) fn remove_column_list_conditions(nodes: &[FilterNode], column: &str) -> Vec<FilterNode> {
     remove_column_conditions(nodes, column, &|condition| {
         matches!(
             condition.operator,
-            FilterOperator::InList | FilterOperator::NotInList
+            FilterOperator::InList | FilterOperator::NotInList | FilterOperator::IsNull
         )
     })
+}
+
+/// Split the grid's `NULL` display value out of a checked value set. The grid renders SQL `NULL`
+/// as the text `NULL`, so the value list uses that same marker; it must become an `IS NULL`
+/// condition rather than a bound string.
+fn partition_null_marker(values: Vec<String>) -> (bool, Vec<String>) {
+    let mut has_null = false;
+    let mut values = values
+        .into_iter()
+        .filter_map(|value| {
+            if value == "NULL" {
+                has_null = true;
+                None
+            } else {
+                Some(value)
+            }
+        })
+        .collect::<Vec<_>>();
+    values.sort();
+    values.dedup();
+    (has_null, values)
 }
 
 /// The filter tree without the conditions on `column` that `matching` selects; groups left empty
@@ -630,6 +686,37 @@ mod tests {
         let kept = remove_column_list_conditions(&[group], "a");
         match &kept[0] {
             FilterNode::Group(group) => assert_eq!(group.children.len(), 1),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn checked_null_values_become_is_null_not_a_bound_literal() {
+        let (has_null, values) = partition_null_marker(vec![
+            "2025-01-02".to_string(),
+            "NULL".to_string(),
+            "2025-01-02".to_string(),
+        ]);
+        assert!(has_null);
+        assert_eq!(values, vec!["2025-01-02".to_string()]);
+        let (has_null, values) = partition_null_marker(vec!["NULL".to_string()]);
+        assert!(has_null);
+        assert!(values.is_empty());
+        let (has_null, values) = partition_null_marker(vec!["2025-01-02".to_string()]);
+        assert!(!has_null);
+        assert_eq!(values, vec!["2025-01-02".to_string()]);
+    }
+
+    #[test]
+    fn the_null_value_row_is_cleared_with_the_list_conditions() {
+        let nodes = vec![
+            condition("a", FilterOperator::IsNull, ""),
+            condition("b", FilterOperator::IsNull, ""),
+        ];
+        let kept = remove_column_list_conditions(&nodes, "a");
+        assert_eq!(kept.len(), 1);
+        match &kept[0] {
+            FilterNode::Condition(c) => assert_eq!(c.column, "b"),
             other => panic!("{other:?}"),
         }
     }

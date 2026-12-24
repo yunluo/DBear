@@ -11,6 +11,7 @@ pub mod registry;
 pub mod routine;
 pub mod row_sql;
 pub mod split;
+pub mod temporal;
 pub mod user;
 pub mod view;
 
@@ -57,6 +58,10 @@ pub use properties::{
 pub use registry::{BuiltinDriverSource, DriverRegistry, DriverSource};
 pub use routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
 pub use row_sql::{CellChange, RowChange, RowChangeKind, render_change_sql, render_literal};
+pub use temporal::{
+    OracleTemporalKind, TemporalValue, oracle_bind_expression, oracle_normalize_bind,
+    oracle_temporal_kind, oracle_temporal_literal, parse_temporal,
+};
 pub use user::{
     AccountKind, DefaultObjectType, DefaultPrivilege, DefaultPrivilegeInfo, ObjectGrant,
     ObjectPrivilegeRow, PrivilegeCatalog, PrivilegeGroup, PrivilegeId, PrivilegeInfo,

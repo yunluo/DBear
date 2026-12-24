@@ -1916,6 +1916,7 @@ name = "dbear-core"
 version = "0.1.32"
 dependencies = [
  "async-trait",
+ "chrono",
  "serde",
  "thiserror 2.0.21",
 ]

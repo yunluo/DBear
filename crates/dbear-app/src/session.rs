@@ -1915,15 +1915,24 @@ fn condition_display(
         return None;
     }
     let column = dialect.quote_identifier(&condition.column);
-    let numeric = columns
+    let column_type = columns
         .iter()
         .find(|info| info.name.eq_ignore_ascii_case(&condition.column))
-        .is_some_and(|info| is_numeric_type(&info.data_type));
-    // A numeric column keeps a numeric literal bare (`price > 58.5`), while text, dates and
-    // values that do not read as a number stay quoted as strings.
+        .map(|info| info.data_type.as_str());
+    let numeric = column_type.is_some_and(is_numeric_type);
+    // A numeric column keeps a numeric literal bare (`price > 58.5`), while text stays quoted as
+    // a string. Oracle's DATE/TIMESTAMP columns render as an explicit `TO_DATE`/`TO_TIMESTAMP`
+    // literal with the same shape the driver binds, so the mirrored filter SQL (the filter bar,
+    // Show SQL, 自定义过滤 and exporting filtered rows) never relies on the session's
+    // `NLS_DATE_FORMAT` and fails with ORA-01843 when re-applied.
     let literal = |value: &str| {
         if numeric && value.trim().parse::<f64>().is_ok() {
             value.trim().to_string()
+        } else if dialect == DriverDialect::Oracle
+            && let Some(data_type) = column_type
+            && let Some(literal) = dbear_core::oracle_temporal_literal(value, data_type)
+        {
+            literal
         } else {
             quote_literal(value)
         }
@@ -2692,6 +2701,32 @@ mod tests {
             &table,
         );
         assert_eq!(clause, " WHERE \"price\" > 58.5 AND \"title\" = 'Ann''s'");
+        // Oracle DATE/TIMESTAMP conditions render as the NLS-independent conversion literal the
+        // driver binds, so re-applying the mirrored SQL never fails with ORA-01843.
+        let oracle_table = vec![
+            column("hired", "DATE"),
+            column("stamp", "TIMESTAMP(6)"),
+            column("tz", "TIMESTAMP WITH TIME ZONE"),
+        ];
+        let clause = filter_display_clause(
+            &[
+                condition("hired", FilterOperator::GreaterThan, "2025/1/2"),
+                condition("stamp", FilterOperator::Equal, "2025-01-02 03:04:05.123"),
+                condition("tz", FilterOperator::Equal, "2025-01-02T03:04:05Z"),
+                condition("hired", FilterOperator::Equal, "not a date"),
+            ],
+            DriverDialect::Oracle,
+            &oracle_table,
+        );
+        assert_eq!(
+            clause,
+            " WHERE \"hired\" > TO_DATE('2025-01-02 00:00:00', 'YYYY-MM-DD HH24:MI:SS') \
+             AND \"stamp\" = TO_TIMESTAMP('2025-01-02 03:04:05.123000000', \
+             'YYYY-MM-DD HH24:MI:SS.FF9') \
+             AND \"tz\" = TO_TIMESTAMP_TZ('2025-01-02 03:04:05.000000000 +00:00', \
+             'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM') \
+             AND \"hired\" = 'not a date'"
+        );
         // A typed expression joins without redundant parentheses; a top-level OR/AND in it does
         // need one pair once another condition sits beside it.
         let expression = |sql: &str| FilterNode::Expression(FilterExpression::new(sql));

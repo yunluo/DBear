@@ -9,6 +9,7 @@ authors.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 # `rc` lets the shared row-key column names (`Arc<str>` in `TablePage`) serialize when this crate
 # is compiled on its own; workspace builds previously got the feature only via unification.
 serde = { workspace = true, features = ["rc"] }
