@@ -873,8 +873,16 @@ impl AppView {
                                         .on_mouse_move(cx.listener(
                                             |this, event: &MouseMoveEvent, _window, cx| {
                                                 if this.db_sql_selecting {
-                                                    this.db_sql_cursor = this
-                                                        .db_sql_index_for_position(event.position);
+                                                    if event.pressed_button
+                                                        != Some(MouseButton::Left)
+                                                    {
+                                                        this.db_sql_selecting = false;
+                                                    } else {
+                                                        this.db_sql_cursor = this
+                                                            .db_sql_index_for_position(
+                                                                event.position,
+                                                            );
+                                                    }
                                                     cx.notify();
                                                 }
                                             },

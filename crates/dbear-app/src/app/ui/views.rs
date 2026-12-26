@@ -481,8 +481,16 @@ impl DetailList {
         let move_h_grab = h_grab.clone();
         let move_v_grab = v_grab.clone();
         let on_move = move |event: &MouseMoveEvent, window: &mut Window, _cx: &mut App| {
-            let mut changed = drag_h_thumb(&move_scroll, &move_h_grab, event.position.x);
-            changed |= drag_v_thumb(&move_vscroll, &move_v_grab, event.position.y);
+            let mut changed = false;
+            if event.pressed_button == Some(MouseButton::Left) {
+                changed |= drag_h_thumb(&move_scroll, &move_h_grab, event.position.x);
+                changed |= drag_v_thumb(&move_vscroll, &move_v_grab, event.position.y);
+            } else {
+                // A thumb drag released outside the list never hits the list's hover-gated
+                // mouse-up listener; discard the grabs instead of scrolling on hover.
+                changed |= move_h_grab.take().is_some();
+                changed |= move_v_grab.take().is_some();
+            }
             if changed {
                 window.refresh();
             }

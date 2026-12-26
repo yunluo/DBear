@@ -5411,6 +5411,13 @@ impl TableDesignView {
         let Some(drag) = self.index_field_drag else {
             return;
         };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // Releasing the grip outside the popup never reaches its hover-gated mouse-up
+            // listener; drop the press so a plain pointer move cannot keep reordering rows.
+            self.index_field_drag = None;
+            cx.notify();
+            return;
+        }
         let Some(draft) = self.index_fields_draft.as_mut() else {
             self.index_field_drag = None;
             return;
