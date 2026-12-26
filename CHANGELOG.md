@@ -10,6 +10,12 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.34] - 2026-12-26
+
+### Fixed
+
+- Clicking a column header's filter funnel or sort badge no longer leaves a pending header drag behind; the next click in the grid could previously reorder columns to the pointer position. The funnel/sort badge now stop the header drag press, opening the column menu or toggling sort clears the pending drag, and a pointer move without the left button held discards any stale press.
+
 ## [0.1.33] - 2026-12-25
 
 ### Fixed
