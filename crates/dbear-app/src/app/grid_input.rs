@@ -804,6 +804,13 @@ impl GridView {
         event: &MouseMoveEvent,
         cx: &mut Context<'_, Self>,
     ) {
+        if !header_drag_pressed(event.pressed_button) {
+            // A header control (funnel/sort badge) can stop mouse-up propagation before the grid's
+            // own mouse-up listener clears the press. Once the left button is no longer held, a
+            // plain pointer move must drop that stale press instead of turning it into a drag.
+            self.column_header_drag = None;
+            return;
+        }
         // Scope the borrow so the insert-position lookup can read the grid again.
         let (current, reorder) = {
             let Some(drag) = self.column_header_drag.as_mut() else {
@@ -2280,9 +2287,24 @@ impl GridView {
     }
 }
 
+/// Whether the pointer moving with `pressed_button` can continue a header drag: only while the
+/// left button is still held. A click on a header control (funnel / sort badge) stops mouse-up
+/// propagation, so the grid's own mouse-up listener never clears that press; the next plain move
+/// must drop it instead of turning the next grid click into a column reorder.
+fn header_drag_pressed(pressed_button: Option<MouseButton>) -> bool {
+    pressed_button == Some(MouseButton::Left)
+}
+
 #[cfg(test)]
 mod jump_tests {
-    use super::{GridJump, grid_jump_target};
+    use super::{GridJump, MouseButton, grid_jump_target, header_drag_pressed};
+
+    #[test]
+    fn a_released_header_press_never_continues_as_a_drag() {
+        assert!(header_drag_pressed(Some(MouseButton::Left)));
+        assert!(!header_drag_pressed(None));
+        assert!(!header_drag_pressed(Some(MouseButton::Right)));
+    }
 
     #[test]
     fn paging_and_edges() {

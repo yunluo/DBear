@@ -986,6 +986,12 @@ impl Render for GridView {
                     .cursor_pointer()
                     .rounded_sm()
                     .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
+                    // The header cell below starts a column drag on left mouse-down; a click on
+                    // the badge must not leave that press behind when its click stops propagation.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                    )
                     .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         // DBeaver's changeSorting: Ctrl+click forces ASC, Alt+click forces DESC,
@@ -1161,6 +1167,13 @@ impl Render for GridView {
                             .rounded_sm()
                             .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
                             .tooltip(ui::text_tooltip(column_menu_hint.clone()))
+                            // Do not let the header cell's drag listener treat a funnel click as a
+                            // column drag press: its click stops mouse-up propagation, so the grid
+                            // could never see the release that clears the press.
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                            )
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.open_column_menu(index, event.position(), window, cx);

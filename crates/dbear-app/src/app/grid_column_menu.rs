@@ -363,6 +363,9 @@ impl GridView {
             return;
         }
         self.column_menu_index = Some(index);
+        // A click on the funnel stops mouse-up propagation, so clear any press the header drag
+        // listener may have recorded before the release could reach the grid.
+        self.column_header_drag = None;
         if self.cell_editor.is_some() {
             self.finish_cell_editor(cx);
         }

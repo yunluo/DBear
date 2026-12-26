@@ -1214,6 +1214,9 @@ impl GridView {
         if self.state.sql.is_some() {
             return;
         }
+        // The sort badge stops mouse-up propagation, so drop a press the header drag listener may
+        // have recorded on the same mouse-down; a later grid click must not treat it as a drag.
+        self.column_header_drag = None;
         let mut rules = self.state.sort_rules.clone();
         match rules
             .iter()
