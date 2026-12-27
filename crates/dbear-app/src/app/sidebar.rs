@@ -66,6 +66,9 @@ pub(super) struct TreeConnection {
     user: Option<String>,
     database: Option<String>,
     read_only: bool,
+    /// The connection's environment label (本地 / 开发 / 测试 / 生产); a 生产 label arms the
+    /// production guards and shows in the tooltip (DBeaver's connection type line).
+    environment: Option<String>,
     databases: Loadable<Vec<TreeDatabase>>,
     /// The connection's user remark, shown muted after its name (参考数据库备注).
     remark: Option<String>,
@@ -640,6 +643,8 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 user: (!node.profile.username.is_empty()).then(|| node.profile.username.clone()),
                 database: node.profile.database.clone(),
                 read_only: node.profile.settings.read_only,
+                environment: (!node.profile.settings.environment.is_empty())
+                    .then(|| node.profile.settings.environment.clone()),
                 databases,
                 remark: remark.map(str::to_string),
                 saved_queries: app
@@ -2035,6 +2040,9 @@ impl TreePane {
             // the connection's coordinates, one labelled line each.
             .tooltip({
                 let mut lines = vec![(t!("tooltip.name").to_string(), connection.name.clone())];
+                if let Some(environment) = &connection.environment {
+                    lines.push((t!("tooltip.environment").to_string(), environment.clone()));
+                }
                 if let Some(hint) = &connection.host_hint {
                     lines.push((t!("tooltip.host").to_string(), hint.clone()));
                 }

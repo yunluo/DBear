@@ -2922,11 +2922,36 @@ impl AppView {
                     findings,
                     PendingSafetyRun::Ddl {
                         connection_index,
-                        database: Some(database),
-                        statements,
+                        database: Some(database.clone()),
+                        statements: statements.clone(),
                     },
                     cx,
                 );
+                return;
+            }
+        }
+        // The production guard (DBeaver's `confirmExecute`): a 生产 connection confirms its
+        // data-changing statements before the DDL lands.
+        if self.connection_is_production(connection_index) {
+            let (total, mutating, snippets) =
+                self.production_mutating_statements(connection_index, &statements);
+            if mutating > 0 {
+                self.production_execute = Some(ProductionExecuteGuard {
+                    connection_name: self
+                        .connections
+                        .get(connection_index)
+                        .map(|node| node.profile.name.clone())
+                        .unwrap_or_default(),
+                    total,
+                    mutating,
+                    snippets,
+                    pending: PendingSafetyRun::Ddl {
+                        connection_index,
+                        database: Some(database),
+                        statements,
+                    },
+                });
+                cx.notify();
                 return;
             }
         }
@@ -2953,6 +2978,11 @@ impl AppView {
         self.info_ddl_status = None;
         cx.notify();
         let total = statements.len();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
         let runtime = self.runtime.clone();
         let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
@@ -2976,6 +3006,7 @@ impl AppView {
             };
             let mut failure: Option<String> = None;
             for statement in statements {
+                let statement_started = std::time::Instant::now();
                 let result = if let Some(active) = session.take() {
                     let sql = statement.clone();
                     match runtime
@@ -3006,8 +3037,22 @@ impl AppView {
                         Err(error) => Err(Error::other(error)),
                     }
                 };
-                if let Err(error) = result {
-                    failure = Some(format!("{}: {}", statement.trim(), error));
+                let outcome = match result {
+                    Ok(_) => None,
+                    Err(error) => Some(format!("{}: {}", statement.trim(), error)),
+                };
+                let _ = this.update(cx, |app, _cx| {
+                    app.audit_statement(
+                        &connection_name,
+                        database.as_deref(),
+                        &statement,
+                        0,
+                        statement_started.elapsed(),
+                        outcome.as_deref(),
+                    );
+                });
+                if let Some(message) = outcome {
+                    failure = Some(message);
                     break;
                 }
             }

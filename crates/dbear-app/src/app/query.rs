@@ -1228,22 +1228,34 @@ impl AppView {
         }
         let dialect = self.driver_dialect(connection_index);
         let mysql = self.query_uses_hash_comments(index);
+        let statements = self.safety_statements(connection_index, &original, dialect, mysql);
         let policy = self.sql_safety_policy(connection_index);
         if policy.enabled {
-            let statements = self.safety_statements(connection_index, &original, dialect, mysql);
             let findings = sql_safety::check_statements(&statements, dialect, &policy);
             if !findings.is_empty() {
                 self.show_sql_safety_prompt(
                     findings,
                     PendingSafetyRun::Query {
                         tab_id,
-                        options,
-                        original,
+                        options: options.clone(),
+                        original: original.clone(),
                     },
                     cx,
                 );
                 return;
             }
+        }
+        if !self.check_production_execute(
+            connection_index,
+            &statements,
+            PendingSafetyRun::Query {
+                tab_id,
+                options,
+                original: original.clone(),
+            },
+            cx,
+        ) {
+            return;
         }
         self.execute_query_source_now(index, options, original, cx);
     }
@@ -1861,6 +1873,100 @@ impl AppView {
         cx.notify();
     }
 
+    /// Append one executed statement to the daily audit log when the setting is on
+    /// (DBeaver's Query Manager `qm.storeLogs`); a no-op otherwise. Failures inside the
+    /// logger are swallowed there — auditing never breaks a query.
+    pub(super) fn audit_statement(
+        &self,
+        connection: &str,
+        database: Option<&str>,
+        statement: &str,
+        rows: u64,
+        elapsed: std::time::Duration,
+        error: Option<&str>,
+    ) {
+        if !self.audit_log_enabled {
+            return;
+        }
+        audit::log_statement(
+            self.config.root(),
+            audit::AuditEntry {
+                connection,
+                database,
+                statement,
+                rows,
+                elapsed,
+                error,
+            },
+        );
+    }
+
+    /// Whether `connection_index`'s profile is a production database (its environment label is
+    /// one of the standard 生产 labels — DBeaver's `prod` connection type).
+    pub(super) fn connection_is_production(&self, connection_index: usize) -> bool {
+        self.connections
+            .get(connection_index)
+            .is_some_and(|node| node.profile.settings.is_production())
+    }
+
+    /// The data-changing statements among `statements` (the `confirmExecute` scan): the run's
+    /// total, the mutating count and the first snippets for the confirmation dialog.
+    pub(super) fn production_mutating_statements(
+        &self,
+        connection_index: usize,
+        statements: &[String],
+    ) -> (usize, usize, Vec<String>) {
+        const SNIPPETS_MAX: usize = 10;
+        let dialect = self.driver_dialect(connection_index);
+        let mysql = matches!(dialect, DriverDialect::Mysql);
+        let mut mutating = 0usize;
+        let mut snippets = Vec::new();
+        for statement in statements {
+            if sql_safety::is_readonly_statement(statement, dialect, mysql) {
+                continue;
+            }
+            mutating += 1;
+            if snippets.len() < SNIPPETS_MAX {
+                snippets.push(sql_safety::statement_snippet(statement));
+            }
+        }
+        (statements.len(), mutating, snippets)
+    }
+
+    /// The production connection's execute guard (DBeaver's `confirmExecute` connection-type
+    /// setting): a run on a 生产 connection that carries data-changing statements opens the
+    /// confirmation and defers the run behind `pending`. Returns `true` when the run may
+    /// proceed now.
+    pub(super) fn check_production_execute(
+        &mut self,
+        connection_index: usize,
+        statements: &[String],
+        pending: PendingSafetyRun,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.connection_is_production(connection_index) {
+            return true;
+        }
+        let (total, mutating, snippets) =
+            self.production_mutating_statements(connection_index, statements);
+        if mutating == 0 {
+            return true;
+        }
+        self.production_execute = Some(ProductionExecuteGuard {
+            connection_name: self
+                .connections
+                .get(connection_index)
+                .map(|node| node.profile.name.clone())
+                .unwrap_or_default(),
+            total,
+            mutating,
+            snippets,
+            pending,
+        });
+        cx.notify();
+        false
+    }
+
     /// The statements a safety pre-check sees for `source` under the connection's splitter, capped
     /// like the actual run.
     pub(super) fn safety_statements(
@@ -2022,6 +2128,46 @@ impl AppView {
                 },
                 cx,
             );
+            return;
+        }
+        // The production guard covers the group's 生产 targets too (DBeaver's `confirmExecute`
+        // applies per connection; a group runs the script on several at once).
+        for target in self.resolve_group_targets(group_id) {
+            let Some(connection_index) = target.connection_index else {
+                continue;
+            };
+            if !self.connection_is_production(connection_index) {
+                continue;
+            }
+            let dialect = self.driver_dialect(connection_index);
+            let bound = bind_group_query_script(&script, dialect, param_values.as_ref());
+            let statements = self.safety_statements(
+                connection_index,
+                &bound,
+                dialect,
+                dialect == DriverDialect::Mysql,
+            );
+            let (total, mutating, snippets) =
+                self.production_mutating_statements(connection_index, &statements);
+            if mutating == 0 {
+                continue;
+            }
+            self.production_execute = Some(ProductionExecuteGuard {
+                connection_name: self
+                    .connections
+                    .get(connection_index)
+                    .map(|node| node.profile.name.clone())
+                    .unwrap_or_default(),
+                total,
+                mutating,
+                snippets,
+                pending: PendingSafetyRun::GroupQuery {
+                    tab_id,
+                    script: script.clone(),
+                    param_values: param_values.clone(),
+                },
+            });
+            cx.notify();
             return;
         }
         self.run_group_query_source_now(index, script, param_values, cx);
@@ -2644,6 +2790,8 @@ impl AppView {
             connection_name,
             // A query result is not a table, so there is no field layout to key on.
             connection_id: String::new(),
+            // Group-query grids are read-only: nothing here reaches 保存.
+            production: false,
             database: String::new(),
             table: String::new(),
             is_view: false,
@@ -2853,6 +3001,7 @@ impl AppView {
         }
         let is_plan = options.plan;
         let new_tab = options.new_tab;
+        let audit_database = self.queries.get(index).and_then(|tab| tab.database.clone());
         let dialect = self
             .queries
             .get(index)
@@ -2925,6 +3074,14 @@ impl AppView {
                             if self.query_history.len() > MAX_QUERY_HISTORY {
                                 self.query_history.truncate(MAX_QUERY_HISTORY);
                             }
+                            self.audit_statement(
+                                &connection_name,
+                                audit_database.as_deref(),
+                                &statement,
+                                0,
+                                elapsed,
+                                Some(&error),
+                            );
                             results.push(QueryResultSummary {
                                 statement,
                                 elapsed,
@@ -2977,6 +3134,18 @@ impl AppView {
                     if self.query_history.len() > MAX_QUERY_HISTORY {
                         self.query_history.truncate(MAX_QUERY_HISTORY);
                     }
+                    self.audit_statement(
+                        &connection_name,
+                        audit_database.as_deref(),
+                        &summary.statement,
+                        if summary.has_result_set {
+                            summary.row_count as u64
+                        } else {
+                            summary.rows_affected
+                        },
+                        elapsed,
+                        None,
+                    );
                     if result.has_result_set {
                         let id = self.next_grid_id;
                         self.next_grid_id += 1;
@@ -2999,6 +3168,11 @@ impl AppView {
                             connection_name: connection_name.clone(),
                             // A query result is not a table, so there is no field layout to key on.
                             connection_id: String::new(),
+                            production: self
+                                .queries
+                                .get(index)
+                                .and_then(|tab| tab.connection_index)
+                                .is_some_and(|i| self.connection_is_production(i)),
                             database,
                             table,
                             is_view: false,

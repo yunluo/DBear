@@ -1416,6 +1416,10 @@ pub struct GridState {
     /// The connection profile's id, which keys the persisted field layout. Empty for a grid whose
     /// columns are not a table's (a query result), so no field layout is applied to it.
     pub connection_id: String,
+    /// Whether the grid's connection is a production database (its environment label is one of
+    /// the standard 生产 labels): its 保存 opens the confirmation dialog (DBeaver's
+    /// `confirmDataChange` connection-type setting).
+    pub production: bool,
     pub database: String,
     pub table: String,
     pub is_view: bool,

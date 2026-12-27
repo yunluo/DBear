@@ -21,6 +21,7 @@ pub(super) enum FormExtra {
     QueryTimeout,
     KeepaliveInterval,
     InitSql,
+    Environment,
 }
 
 impl FormExtra {
@@ -33,6 +34,7 @@ impl FormExtra {
             FormExtra::QueryTimeout => "form-query-timeout",
             FormExtra::KeepaliveInterval => "form-keepalive-interval",
             FormExtra::InitSql => "form-init-sql",
+            FormExtra::Environment => "form-environment",
         }
     }
 }
@@ -2597,6 +2599,98 @@ impl AppView {
                 theme,
             ));
         }
+        // 环境 — the DBeaver connection-type label (开发 / 测试 / 生产 or any custom text). A
+        // 生产 label arms the production guards: grid saves and data-changing runs confirm
+        // first (DBeaver's `confirmDataChange` / `confirmExecute` on the `prod` type).
+        {
+            let environment = settings.environment.clone();
+            let mut picker = div().flex().flex_row().items_center().gap_1();
+            for preset in [
+                "form.advanced.environment_dev",
+                "form.advanced.environment_test",
+                "form.advanced.environment_prod",
+            ] {
+                let label = t!(preset).to_string();
+                let active = environment == label;
+                picker = picker.child(
+                    div()
+                        .id(SharedString::from(format!("form-environment-{preset}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .border_1()
+                        .border_color(rgb(if active { theme.primary } else { theme.border }))
+                        .when(active, move |style| {
+                            style
+                                .bg(rgb(theme.primary))
+                                .text_color(rgb(theme.primary_foreground))
+                        })
+                        .when(!active, move |style| {
+                            style
+                                .bg(rgb(theme.dialog_face))
+                                .text_color(rgb(theme.text_muted))
+                        })
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .child(label.clone())
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            if let Some(form) = this.form.as_mut() {
+                                form.settings.environment = label.clone();
+                            }
+                            if let Some(input) = this.form_extra_inputs.get(&FormExtra::Environment)
+                            {
+                                input.update(cx, |editor, cx| editor.set_text(label.clone(), cx));
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            page = page.child(
+                div()
+                    .id("form-environment")
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(t!("form.advanced.environment").to_string()),
+                            )
+                            .child(small_pill(t!("form.advanced.guard").to_string(), theme)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.text_muted))
+                            .child(t!("form.advanced.environment_hint").to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .child(picker)
+                            .child(self.extra_input(FormExtra::Environment)),
+                    ),
+            );
+        }
         // 只读安全模式 — engines that map it onto a read-only session.
         if advanced.read_only {
             page = page.child(
@@ -2942,6 +3036,7 @@ impl AppView {
             .map(|value| value.to_string())
             .unwrap_or_default();
         let init_sql = form.settings.init_sql.clone();
+        let environment = form.settings.environment.clone();
 
         let entries = [
             (FormExtra::TlsCa, tls.ca, "", "form.tls.ca_placeholder"),
@@ -2956,6 +3051,7 @@ impl AppView {
             (FormExtra::QueryTimeout, query_timeout, "", ""),
             (FormExtra::KeepaliveInterval, keepalive, "", ""),
             (FormExtra::InitSql, init_sql, "", ""),
+            (FormExtra::Environment, environment, "", ""),
         ];
 
         for (field, value, _icon, placeholder_key) in entries {
@@ -3102,6 +3198,7 @@ impl AppView {
                 form.settings.keepalive = value.parse().ok().filter(|v| *v > 0)
             }
             FormExtra::InitSql => form.settings.init_sql = text.to_string(),
+            FormExtra::Environment => form.settings.environment = value,
         }
         cx.notify();
     }

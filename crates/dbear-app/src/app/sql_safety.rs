@@ -235,8 +235,70 @@ pub(crate) fn check_statements(
     findings
 }
 
+/// Whether the statement only reads (DBeaver's `SQLSemanticProcessor.isSelectQuery` behind the
+/// production connection's `confirmExecute` guard): a parsed query whose body is plain
+/// `SELECT`/`VALUES` branches (a `WITH … SELECT` counts), or — for statements the parser cannot
+/// read and for session/utility verbs — a known read-only keyword. Everything else
+/// (INSERT/UPDATE/DELETE/DDL/commands) is data-changing and needs the production confirmation.
+pub(crate) fn is_readonly_statement(sql: &str, dialect: DriverDialect, mysql: bool) -> bool {
+    let words = scan_words(sql, mysql);
+    if words.is_empty() {
+        return true;
+    }
+    let top: Vec<&LexWord> = words.iter().filter(|word| word.depth == 0).collect();
+    let dialect_object = sqlparser_dialect(dialect);
+    let rewritten;
+    // The same bracket-identifier rewrite the rule check uses (the generic `sqlparser` dialect
+    // does not lex SQL Server / Access / SQLite brackets).
+    let parse_input = if matches!(
+        dialect,
+        DriverDialect::SqlServer | DriverDialect::Sqlite | DriverDialect::Generic
+    ) {
+        rewritten = rewrite_bracket_identifiers(sql);
+        rewritten.as_str()
+    } else {
+        sql
+    };
+    if let Ok(statements) = Parser::parse_sql(dialect_object.as_ref(), parse_input) {
+        return statements.iter().all(|statement| match statement {
+            Statement::Query(query) => {
+                // A mutating CTE (`WITH t AS (DELETE …) SELECT …`) makes the statement
+                // data-changing too, like the body's own set-expression variants.
+                query.with.as_ref().is_none_or(|with| {
+                    with.cte_tables
+                        .iter()
+                        .all(|cte| set_expr_is_readonly(&cte.query.body))
+                }) && set_expr_is_readonly(&query.body)
+            }
+            // Session/utility verbs stay read-only; DML and DDL do not.
+            _ => lexically_safe_utility(&top),
+        });
+    }
+    // The parser cannot read the statement: only known read-only verbs pass without a
+    // confirmation.
+    let first = top
+        .first()
+        .map(|word| word.text.to_ascii_uppercase())
+        .unwrap_or_default();
+    matches!(first.as_str(), "SELECT" | "WITH") || lexically_safe_utility(&top)
+}
+
+/// Whether a query body's branches are all plain reads (a `WITH x AS (…) UPDATE/DELETE …` body
+/// carries its statement in a set-expression variant, which is data-changing).
+fn set_expr_is_readonly(body: &SetExpr) -> bool {
+    match body {
+        SetExpr::Select(_) | SetExpr::Values(_) | SetExpr::Table(_) => true,
+        SetExpr::Query(query) => set_expr_is_readonly(&query.body),
+        SetExpr::SetOperation { left, right, .. } => {
+            set_expr_is_readonly(left) && set_expr_is_readonly(right)
+        }
+        // Update / Delete / Insert / Merge.
+        _ => false,
+    }
+}
+
 /// Collapse whitespace and cap the length of a statement preview.
-fn statement_snippet(sql: &str) -> String {
+pub(crate) fn statement_snippet(sql: &str) -> String {
     let collapsed = sql.split_whitespace().collect::<Vec<_>>().join(" ");
     const LIMIT: usize = 240;
     if collapsed.chars().count() <= LIMIT {
@@ -1002,6 +1064,76 @@ mod tests {
             .into_iter()
             .map(|finding| finding.rule)
             .collect()
+    }
+
+    #[test]
+    fn production_readonly_detection_follows_dbeavers_is_select_query() {
+        let dialect = DriverDialect::Postgres;
+        assert!(super::is_readonly_statement(
+            "SELECT * FROM users WHERE id = 1",
+            dialect,
+            false
+        ));
+        assert!(super::is_readonly_statement(
+            "WITH t AS (SELECT 1) SELECT * FROM t",
+            dialect,
+            false
+        ));
+        assert!(!super::is_readonly_statement(
+            "UPDATE users SET name = 'x'",
+            dialect,
+            false
+        ));
+        assert!(!super::is_readonly_statement(
+            "DELETE FROM users",
+            dialect,
+            false
+        ));
+        // A mutating CTE makes the statement data-changing.
+        assert!(!super::is_readonly_statement(
+            "WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone",
+            dialect,
+            false
+        ));
+        assert!(!super::is_readonly_statement(
+            "DROP TABLE users",
+            dialect,
+            false
+        ));
+        assert!(!super::is_readonly_statement(
+            "CREATE TABLE t (id int)",
+            dialect,
+            false
+        ));
+        assert!(
+            super::is_readonly_statement(
+                "INSERT INTO t (id) VALUES (1) RETURNING id",
+                dialect,
+                false
+            ) == false
+        );
+        // Session/utility statements never need the production confirmation.
+        assert!(super::is_readonly_statement(
+            "SET search_path TO public",
+            dialect,
+            false
+        ));
+        assert!(super::is_readonly_statement(
+            "SHOW TABLES",
+            DriverDialect::Mysql,
+            false
+        ));
+        // Statements the parser cannot read: known read-only verbs pass, the rest stay dangerous.
+        assert!(super::is_readonly_statement(
+            "PRAGMA table_info(users)",
+            DriverDialect::Sqlite,
+            false
+        ));
+        assert!(!super::is_readonly_statement(
+            "EXEC my_procedure",
+            dialect,
+            false
+        ));
     }
 
     #[test]

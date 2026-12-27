@@ -469,6 +469,9 @@ impl AppView {
                 dialect,
                 connection_name,
                 connection_id: String::new(),
+                production: connection_index.is_some_and(|connection_index| {
+                    self.connection_is_production(connection_index)
+                }),
                 database,
                 table: String::new(),
                 is_view: true,

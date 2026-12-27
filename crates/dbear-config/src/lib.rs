@@ -976,6 +976,13 @@ struct SettingsFile {
     /// Whether the connection tree lists connected connections only.
     #[serde(default)]
     navigator_filter_connected: bool,
+    /// Whether executed statements are appended to the daily audit log file
+    /// (DBeaver's `qm.storeLogs`, off by default).
+    #[serde(default)]
+    audit_log_enabled: bool,
+    /// How many days of audit log files to keep (DBeaver's `qm.historyDays`).
+    #[serde(default = "default_audit_log_days")]
+    audit_log_days: u32,
     /// Version 11's 运行 keystroke. Read so an upgrade keeps it (folded into `shortcuts`), never
     /// written.
     #[serde(default, skip_serializing)]
@@ -1018,6 +1025,14 @@ fn default_editor_font_size() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+/// Audit log files older than this many days are deleted at startup
+/// (DBeaver's `qm.historyDays` default).
+pub const DEFAULT_AUDIT_LOG_DAYS: u32 = 90;
+
+fn default_audit_log_days() -> u32 {
+    DEFAULT_AUDIT_LOG_DAYS
 }
 
 /// The value viewer panel's default height, in px.
@@ -1375,6 +1390,13 @@ pub struct AppSettings {
     /// Whether the connection tree lists connected connections only
     /// (DBeaver's "Show connected only" filter toggle).
     pub navigator_filter_connected: bool,
+    /// Whether executed statements are appended to a daily audit log file under the data
+    /// directory's `logs/` folder (DBeaver's Query Manager "Save log to file(s)",
+    /// `qm.storeLogs`; off by default).
+    pub audit_log_enabled: bool,
+    /// How many days of audit log files to keep (DBeaver's `qm.historyDays`); older daily
+    /// files are deleted at startup.
+    pub audit_log_days: u32,
 }
 
 impl Default for AppSettings {
@@ -1465,6 +1487,8 @@ impl Default for AppSettings {
             navigator_filter_text: String::new(),
             navigator_filter_type: String::new(),
             navigator_filter_connected: false,
+            audit_log_enabled: false,
+            audit_log_days: default_audit_log_days(),
         }
     }
 }
@@ -1971,6 +1995,8 @@ impl ConfigStore {
             navigator_filter_text: file.navigator_filter_text,
             navigator_filter_type: file.navigator_filter_type,
             navigator_filter_connected: file.navigator_filter_connected,
+            audit_log_enabled: file.audit_log_enabled,
+            audit_log_days: file.audit_log_days,
         })
     }
 
@@ -2063,6 +2089,8 @@ impl ConfigStore {
             navigator_filter_text: settings.navigator_filter_text.clone(),
             navigator_filter_type: settings.navigator_filter_type.clone(),
             navigator_filter_connected: settings.navigator_filter_connected,
+            audit_log_enabled: settings.audit_log_enabled,
+            audit_log_days: settings.audit_log_days,
             run_shortcut: None,
             run_selected_shortcut: None,
         };
@@ -3155,6 +3183,30 @@ mod tests {
         assert!(!loaded.ai_schema_context);
         assert!(loaded.mcp_enabled);
         assert_eq!(loaded.mcp_port, 47822);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audit_log_settings_default_off_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 19 }"#).expect("parse v19");
+        assert!(
+            !older.audit_log_enabled,
+            "audit logging stays off by default"
+        );
+        assert_eq!(older.audit_log_days, DEFAULT_AUDIT_LOG_DAYS);
+
+        let root = temp_dir("audit-log-settings");
+        let store = ConfigStore::with_root(&root);
+        let mut settings = AppSettings::default();
+        assert!(!settings.audit_log_enabled);
+        assert_eq!(settings.audit_log_days, DEFAULT_AUDIT_LOG_DAYS);
+
+        settings.audit_log_enabled = true;
+        settings.audit_log_days = 30;
+        store.save_settings(&settings).expect("save");
+        let loaded = store.load_settings().expect("load");
+        assert!(loaded.audit_log_enabled);
+        assert_eq!(loaded.audit_log_days, 30);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -106,6 +106,37 @@ impl GridView {
             inserts: self.collect_inserts(),
             updates: self.collect_updates(),
         };
+        let pending = !changes.deletes.is_empty()
+            || !changes.inserts.is_empty()
+            || !changes.updates.is_empty();
+        // DBeaver's `confirmDataChange` connection-type setting: a production connection
+        // previews the save before anything is written, and the confirmation hands the whole
+        // payload back to this grid.
+        if pending && self.state.production {
+            let grid = cx.entity();
+            let connection_name = self.state.connection_name.clone();
+            let database = self.state.database.clone();
+            let table = self.state.table.clone();
+            let inserts = changes.inserts.len();
+            let updates = changes.updates.len();
+            let deletes = changes.deletes.len();
+            if let Some(app) = self.app.upgrade() {
+                app.update(cx, |app, cx| {
+                    app.production_save = Some(ProductionSaveGuard {
+                        grid,
+                        connection_name,
+                        database,
+                        table,
+                        inserts,
+                        updates,
+                        deletes,
+                        changes,
+                    });
+                    cx.notify();
+                });
+            }
+            return;
+        }
         self.flush_changes(changes, true, true, cx);
     }
 
@@ -270,7 +301,7 @@ impl GridView {
     /// Write the pending deletes, inserts and updates as one unit, then reload the page.
     /// `notify_saved` is set by the explicit Save path (button / Ctrl+S), the only write path, so
     /// every write that reaches the database confirms itself.
-    fn flush_changes(
+    pub(super) fn flush_changes(
         &mut self,
         changes: RowChanges,
         notify_saved: bool,
@@ -289,9 +320,22 @@ impl GridView {
         }
 
         let connection = self.state.connection.clone();
+        let connection_name = self.state.connection_name.clone();
         let database = self.state.database.clone();
+        let audit_database = database.clone();
         let table = self.state.table.clone();
         let runtime = self.runtime.clone();
+        let started = std::time::Instant::now();
+        // The audit trail records the save as one statement-shaped entry (DBeaver logs each
+        // statement; the save is one unit here). Computed up front: the payload moves into the
+        // write task.
+        let summary = format!(
+            "-- grid save {database}.{table}: {} insert(s), {} update(s), {} delete(s)",
+            changes.inserts.len(),
+            changes.updates.len(),
+            changes.deletes.len()
+        );
+        let rows = (changes.inserts.len() + changes.updates.len() + changes.deletes.len()) as u64;
         self.saving = true;
         if show_busy {
             self.busy = Some(t!("grid.saving_changes").to_string());
@@ -312,8 +356,21 @@ impl GridView {
             let _ = this.update(cx, |grid, cx| {
                 grid.saving = false;
                 grid.busy = None;
+                let elapsed = started.elapsed();
                 match result {
                     Ok(()) => {
+                        if let Some(app) = grid.app.upgrade() {
+                            app.update(cx, |app, _cx| {
+                                app.audit_statement(
+                                    &connection_name,
+                                    Some(audit_database.as_str()),
+                                    &summary,
+                                    rows,
+                                    elapsed,
+                                    None,
+                                );
+                            });
+                        }
                         if notify_saved {
                             grid.show_toast(ToastKind::Success, t!("grid.saved").to_string(), cx);
                         }
@@ -328,6 +385,18 @@ impl GridView {
                             Error::Query(text) => text.clone(),
                             other => other.to_string(),
                         };
+                        if let Some(app) = grid.app.upgrade() {
+                            app.update(cx, |app, _cx| {
+                                app.audit_statement(
+                                    &connection_name,
+                                    Some(audit_database.as_str()),
+                                    &summary,
+                                    0,
+                                    elapsed,
+                                    Some(&message),
+                                );
+                            });
+                        }
                         grid.state.error = Some(message.clone());
                         grid.show_error(message, cx);
                         cx.notify();

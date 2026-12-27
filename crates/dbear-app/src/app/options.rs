@@ -771,6 +771,8 @@ impl AppView {
         self.options_sql_output_clear_before_execute = self.sql_output_clear_before_execute;
         self.options_sql_safety_enabled = self.sql_safety_enabled;
         self.options_sql_safety_rules = self.sql_safety_rules.clone();
+        self.options_audit_log_enabled = self.audit_log_enabled;
+        self.options_audit_log_days = self.audit_log_days.to_string();
         self.options_ai_api_style = self.ai_api_style.clone();
         self.options_ai_base_url = self.ai_base_url.clone();
         self.options_ai_model = self.ai_model.clone();
@@ -1673,6 +1675,17 @@ impl AppView {
         self.sql_output_clear_before_execute = self.options_sql_output_clear_before_execute;
         self.sql_safety_enabled = self.options_sql_safety_enabled;
         self.sql_safety_rules = self.options_sql_safety_rules.clone();
+        // The audit log: apply the retention window at once (stale daily files go); the toggle
+        // gates every later statement write. An unreadable number keeps the current value.
+        self.audit_log_days = self
+            .options_audit_log_days
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(self.audit_log_days);
+        self.audit_log_enabled = self.options_audit_log_enabled;
+        if self.audit_log_enabled {
+            super::audit::purge_old_logs(self.config.root(), self.audit_log_days);
+        }
         // AI assistant / local MCP: the staged fields were validated above; persist the API key
         // and token in the encrypted secrets store, then start/stop/restart the loopback MCP
         // endpoint.
@@ -3038,6 +3051,64 @@ impl AppView {
                         this.options_sql_safety_enabled = !this.options_sql_safety_enabled;
                         cx.notify();
                     })),
+                ),
+            )
+            // 审计日志 — DBeaver's Query Manager "Save log to file(s)" (`qm.storeLogs`): every
+            // executed statement lands in a daily file under the data directory's logs folder.
+            .child(
+                settings_card(theme).child(
+                    toggle_row(
+                        theme,
+                        "options-audit-log-enabled",
+                        t!("options.security.audit").to_string(),
+                        Some(t!("options.security.audit_hint").to_string()),
+                        self.options_audit_log_enabled,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_audit_log_enabled = !this.options_audit_log_enabled;
+                        cx.notify();
+                    })),
+                ),
+            )
+            .child(
+                settings_card(theme).child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.text))
+                                        .child(t!("options.security.audit_days").to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(t!("options.security.audit_days_hint").to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .h(px(32.0))
+                                .children(self.options_audit_log_days_input.clone()),
+                        ),
                 ),
             )
             .child(section_label(
@@ -4785,6 +4856,12 @@ impl AppView {
             || self.options_sql_output_clear_before_execute != self.sql_output_clear_before_execute
             || self.options_sql_safety_enabled != self.sql_safety_enabled
             || self.options_sql_safety_rules != self.sql_safety_rules
+            || self.options_audit_log_enabled != self.audit_log_enabled
+            || self
+                .options_audit_log_days
+                .trim()
+                .parse::<u32>()
+                .is_ok_and(|days| days != self.audit_log_days)
             || self.options_ai_api_style != self.ai_api_style
             || self.options_ai_base_url.trim() != self.ai_base_url.trim()
             || self.options_ai_model.trim() != self.ai_model.trim()
@@ -4900,6 +4977,8 @@ impl AppView {
                     this.options_sql_output_clear_before_execute = false;
                     this.options_sql_safety_enabled = true;
                     this.options_sql_safety_rules.clear();
+                    this.options_audit_log_enabled = false;
+                    this.options_audit_log_days = dbear_config::DEFAULT_AUDIT_LOG_DAYS.to_string();
                     this.options_update_repo_url =
                         dbear_config::DEFAULT_UPDATE_REPO_URL.to_string();
                     this.options_update_auto_check = true;

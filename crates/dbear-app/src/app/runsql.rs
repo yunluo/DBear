@@ -302,6 +302,39 @@ impl AppView {
         }
         let dialect = self.driver_dialect(connection_index);
         let policy = self.sql_safety_policy(connection_index);
+        if self.connection_is_production(connection_index) {
+            let (total, mutating, snippets) =
+                self.production_mutating_statements(connection_index, &statements);
+            if mutating > 0 {
+                if let Some(dialog) = self.run_sql_dialog.as_mut() {
+                    dialog.running = false;
+                    dialog.log.clear();
+                    dialog.total = 0;
+                    dialog.started = None;
+                    dialog.elapsed = None;
+                }
+                self.production_execute = Some(ProductionExecuteGuard {
+                    connection_name: self
+                        .connections
+                        .get(connection_index)
+                        .map(|node| node.profile.name.clone())
+                        .unwrap_or_default(),
+                    total,
+                    mutating,
+                    snippets,
+                    pending: PendingSafetyRun::RunSqlFile {
+                        connection_index,
+                        database,
+                        schema,
+                        continue_on_error,
+                        lossy,
+                        statements,
+                    },
+                });
+                cx.notify();
+                return;
+            }
+        }
         if policy.enabled {
             let findings = sql_safety::check_statements(&statements, dialect, &policy);
             if !findings.is_empty() {
@@ -358,6 +391,11 @@ impl AppView {
             return;
         };
         let total = statements.len();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
         let runtime = self.runtime.clone();
         let cancel = self
             .run_sql_dialog
@@ -419,6 +457,7 @@ impl AppView {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
+                let statement_started = std::time::Instant::now();
                 let result = if let Some(active) = session.take() {
                     let sql = statement.clone();
                     match runtime
@@ -455,6 +494,14 @@ impl AppView {
                 };
                 let stop = failed.is_some() && !continue_on_error;
                 let _ = this.update(cx, |app, cx| {
+                    app.audit_statement(
+                        &connection_name,
+                        database.as_deref(),
+                        &statement,
+                        records as u64,
+                        statement_started.elapsed(),
+                        failed.as_deref(),
+                    );
                     app.record_run_sql_result(index, statement, failed, records, cx);
                 });
                 if stop {

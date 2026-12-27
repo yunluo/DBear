@@ -156,6 +156,26 @@ impl AppView {
             input.update(cx, |input, cx| input.set_text(text, cx));
         }
 
+        if self.options_audit_log_days_input.is_none() {
+            let weak = cx.weak_entity();
+            let initial = self.options_audit_log_days.clone();
+            let input = cx.new(|cx| {
+                TextInput::new(theme, initial, TextInputOptions::default(), cx).on_change(Rc::new(
+                    move |text, _window, cx| {
+                        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                        let _ = weak.update(cx, |app, cx| {
+                            app.options_audit_log_days = digits;
+                            cx.notify();
+                        });
+                    },
+                ))
+            });
+            self.options_audit_log_days_input = Some(input);
+        } else if let Some(input) = self.options_audit_log_days_input.clone() {
+            let text = self.options_audit_log_days.clone();
+            input.update(cx, |input, cx| input.set_text(text, cx));
+        }
+
         if self.options_mcp_token_input.is_none() {
             let weak = cx.weak_entity();
             let initial = self.options_mcp_token.clone();

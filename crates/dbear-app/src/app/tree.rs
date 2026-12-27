@@ -2990,6 +2990,7 @@ impl AppView {
             dialect: self.driver_dialect(connection_index),
             connection_name,
             connection_id,
+            production: self.connection_is_production(connection_index),
             database,
             table,
             is_view,

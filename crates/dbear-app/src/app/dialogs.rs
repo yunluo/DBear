@@ -87,6 +87,10 @@ impl AppView {
                 !matches!(prompt.pending, PendingSafetyRun::RunSqlFile { .. })
             }) {
                 Some(DialogKind::SqlSafety)
+            } else if self.production_save.is_some() {
+                Some(DialogKind::ProductionSave)
+            } else if self.production_execute.is_some() {
+                Some(DialogKind::ProductionExecute)
             } else if self.optimize_dialog.is_some() {
                 Some(DialogKind::Optimize)
             } else if self.grid_color_dialog.is_some() {
@@ -160,6 +164,8 @@ impl AppView {
             Some(DialogKind::TableRemark) => self.open_table_remark_dialog(window, cx),
             Some(DialogKind::ParamBind) => self.open_param_bind_dialog(window, cx),
             Some(DialogKind::SqlSafety) => self.open_sql_safety_dialog(window, cx),
+            Some(DialogKind::ProductionSave) => self.open_production_save_dialog(window, cx),
+            Some(DialogKind::ProductionExecute) => self.open_production_execute_dialog(window, cx),
             Some(DialogKind::Optimize) => self.open_optimize_dialog(window, cx),
             Some(DialogKind::GridColors) => self.open_grid_color_dialog(window, cx),
             Some(DialogKind::References) => self.open_references_dialog(window, cx),
@@ -1040,7 +1046,13 @@ impl AppView {
             return;
         }
         cx.notify();
-        match prompt.pending {
+        self.resume_pending_run(prompt.pending, cx);
+    }
+
+    /// The shared tail of the deferred-run confirmations (SQL safety and the production
+    /// guard): resolve the pending run back onto its originating path.
+    fn resume_pending_run(&mut self, pending: PendingSafetyRun, cx: &mut Context<'_, Self>) {
+        match pending {
             PendingSafetyRun::Query {
                 tab_id,
                 options,
@@ -1085,6 +1097,320 @@ impl AppView {
                 statements,
             } => self.start_info_ddl_run(connection_index, database, statements, cx),
         }
+    }
+
+    /// Cancel a production connection's pending save confirmation (the save does not happen).
+    pub(super) fn cancel_production_save(&mut self, cx: &mut Context<'_, Self>) {
+        self.production_save = None;
+        cx.notify();
+    }
+
+    /// Write the confirmed save: hand the whole payload back to the grid that opened the
+    /// confirmation.
+    pub(super) fn confirm_production_save(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(guard) = self.production_save.take() else {
+            return;
+        };
+        cx.notify();
+        guard.grid.update(cx, |grid, cx| {
+            grid.flush_changes(guard.changes, true, true, cx)
+        });
+    }
+
+    /// Cancel a production connection's pending execute confirmation (the run does not happen).
+    pub(super) fn cancel_production_execute(&mut self, cx: &mut Context<'_, Self>) {
+        self.production_execute = None;
+        cx.notify();
+    }
+
+    /// Run the confirmed script: resume the deferred run behind the confirmation.
+    pub(super) fn confirm_production_execute(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(guard) = self.production_execute.take() else {
+            return;
+        };
+        cx.notify();
+        self.resume_pending_run(guard.pending, cx);
+    }
+
+    /// The production connection's save confirmation (DBeaver's `confirmDataChange`, whose
+    /// `SavePreviewDialog` reports the save before `applyChanges`): the row counts first, the
+    /// write only on the red button. Esc and Enter both cancel.
+    fn open_production_save_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (summary, theme) = {
+                let view = app.read(cx);
+                let summary = view.production_save.as_ref().map(|guard| {
+                    (
+                        guard.connection_name.clone(),
+                        guard.database.clone(),
+                        guard.table.clone(),
+                        guard.inserts,
+                        guard.updates,
+                        guard.deletes,
+                    )
+                });
+                (summary, view.theme)
+            };
+            let on_ok = app.downgrade();
+            let on_cancel = app.downgrade();
+            let on_close = app.downgrade();
+            let footer_cancel = app.downgrade();
+            let footer_confirm = app.downgrade();
+            let title = t!("production.save_title").to_string();
+            let message = match &summary {
+                Some((connection, ..)) => {
+                    t!("production.save_message", connection = connection).to_string()
+                }
+                None => String::new(),
+            };
+            let counts = summary
+                .as_ref()
+                .map(|(_, database, table, inserts, updates, deletes)| {
+                    [
+                        ("production.save.inserts", *inserts),
+                        ("production.save.updates", *updates),
+                        ("production.save.deletes", *deletes),
+                    ]
+                    .into_iter()
+                    .filter(|(_, count)| *count > 0)
+                    .map(|(key, count)| (t!(key, count = count).to_string(), count))
+                    .chain(std::iter::once((
+                        t!("production.save.target", database = database, table = table)
+                            .to_string(),
+                        0,
+                    )))
+                    .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .width(px(560.0))
+                .centered()
+                .content(move |content, _window, _cx| {
+                    let mut list = div().flex().flex_col().gap_1().w_full().min_w(px(0.0));
+                    for (label, count) in &counts {
+                        let danger = *count > 0;
+                        list = list.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .border_1()
+                                .border_color(rgb(theme.border))
+                                .bg(rgb(theme.dialog_face))
+                                .when(danger, |row| row.text_color(rgb(theme.warning)))
+                                .when(!danger, |row| row.text_color(rgb(theme.text_muted)))
+                                .text_size(px(12.5))
+                                .child(label.clone()),
+                        );
+                    }
+                    content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.text))
+                                    .child(message.clone()),
+                            )
+                            .child(list),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "production-save-cancel",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = footer_cancel
+                                    .update(cx, |app, cx| app.cancel_production_save(cx));
+                            },
+                        ))
+                        .child(ui::button(
+                            "production-save-confirm",
+                            t!("production.save_confirm").to_string(),
+                            ButtonKind::Danger,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = footer_confirm
+                                    .update(cx, |app, cx| app.confirm_production_save(cx));
+                            },
+                        )),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.cancel").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        // Enter and Esc both cancel: only a click on the red button writes.
+                        .on_ok(move |_, _, cx| {
+                            let _ = on_ok.update(cx, |app, cx| app.cancel_production_save(cx));
+                            true
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = on_cancel.update(cx, |app, cx| app.cancel_production_save(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_production_save(cx));
+                })
+        });
+    }
+
+    /// The production connection's execute confirmation (DBeaver's `confirmExecute`: "You are
+    /// in '<type>' connection. Do you confirm query execution?"): the run's data-changing
+    /// statements are listed, and only the red button resumes the run. Esc and Enter cancel.
+    fn open_production_execute_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (guard, theme) = {
+                let view = app.read(cx);
+                let guard = view.production_execute.as_ref().map(|guard| {
+                    (
+                        guard.connection_name.clone(),
+                        guard.total,
+                        guard.mutating,
+                        guard.snippets.clone(),
+                    )
+                });
+                (guard, view.theme)
+            };
+            let on_ok = app.downgrade();
+            let on_cancel = app.downgrade();
+            let on_close = app.downgrade();
+            let footer_cancel = app.downgrade();
+            let footer_confirm = app.downgrade();
+            let title = t!("production.execute_title").to_string();
+            let (message, snippets) = match &guard {
+                Some((connection, total, mutating, snippets)) => (
+                    t!(
+                        "production.execute_message",
+                        connection = connection,
+                        mutating = mutating,
+                        total = total
+                    )
+                    .to_string(),
+                    snippets.clone(),
+                ),
+                None => (String::new(), Vec::new()),
+            };
+
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .width(px(640.0))
+                .centered()
+                .content(move |content, _window, _cx| {
+                    let mut list = div()
+                        .id("production-execute-list")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .max_h(px(280.0))
+                        .overflow_y_scroll();
+                    for snippet in &snippets {
+                        list = list.child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .border_1()
+                                .border_color(rgb(theme.border))
+                                .bg(rgb(theme.dialog_face))
+                                .text_size(px(12.0))
+                                .font_family("Consolas")
+                                .text_color(rgb(theme.text))
+                                .whitespace_normal()
+                                .child(snippet.clone()),
+                        );
+                    }
+                    content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.text))
+                                    .child(message.clone()),
+                            )
+                            .child(list),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "production-execute-cancel",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = footer_cancel
+                                    .update(cx, |app, cx| app.cancel_production_execute(cx));
+                            },
+                        ))
+                        .child(ui::button(
+                            "production-execute-confirm",
+                            t!("production.execute_confirm").to_string(),
+                            ButtonKind::Danger,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = footer_confirm
+                                    .update(cx, |app, cx| app.confirm_production_execute(cx));
+                            },
+                        )),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.cancel").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        // Enter and Esc both cancel: only a click on the red button runs.
+                        .on_ok(move |_, _, cx| {
+                            let _ = on_ok.update(cx, |app, cx| app.cancel_production_execute(cx));
+                            true
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ =
+                                on_cancel.update(cx, |app, cx| app.cancel_production_execute(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_production_execute(cx));
+                })
+        });
     }
 
     /// The 导出 scope prompt: a radio list for the table scope, or a multi-select dropdown for

@@ -200,6 +200,24 @@ pub struct ConnectionOptions {
     pub environment: String,
 }
 
+/// The environment labels this app treats as a production database: the connection form offers
+/// them (alongside 开发 / 测试) and the guards below arm on them, mirroring DBeaver's built-in
+/// `prod` connection type (its `confirmExecute` / `confirmDataChange` settings).
+const PRODUCTION_ENVIRONMENTS: [&str; 3] = ["生产", "prod", "production"];
+
+impl ConnectionOptions {
+    /// Whether this connection is a production database: its environment label is one of the
+    /// standard production labels (case-insensitive). Production connections confirm their
+    /// grid saves and their data-changing statement runs (see the app's 生产守护).
+    pub fn is_production(&self) -> bool {
+        let label = self.environment.trim();
+        !label.is_empty()
+            && PRODUCTION_ENVIRONMENTS
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(label))
+    }
+}
+
 /// The TLS/SSL part of [`ConnectionOptions`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsOptions {
@@ -230,5 +248,32 @@ impl ConnectionOptions {
     /// Whether this is the plain default (so it can be omitted from the profile JSON).
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(environment: &str) -> ConnectionOptions {
+        ConnectionOptions {
+            environment: environment.to_string(),
+            ..ConnectionOptions::default()
+        }
+    }
+
+    #[test]
+    fn production_environments_arm_the_guard() {
+        assert!(options("生产").is_production());
+        assert!(options(" 生产 ").is_production());
+        assert!(options("prod").is_production());
+        assert!(options("Production").is_production());
+        // Dev, test and custom labels stay unguarded (DBeaver's dev/test types carry no
+        // confirmExecute/confirmDataChange either).
+        assert!(!options("开发").is_production());
+        assert!(!options("测试").is_production());
+        assert!(!options("test").is_production());
+        assert!(!options("staging").is_production());
+        assert!(!options("").is_production());
     }
 }

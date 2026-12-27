@@ -20,10 +20,10 @@ use dbear_core::{
     FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator, LockInfo,
     MetadataHit, MetadataHitKind, MetadataSearch, ObjectGrant, ObjectPrivilegeRow, OracleCatalog,
     PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult,
-    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup,
-    SavedQuery, ServerSecurableGrant, SessionInfo, TableStatus, TlsMode, TunnelAuth, TunnelKind,
-    TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec, UserMapping,
-    ViewEdit,
+    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowChanges, RowInsert, RowUpdate,
+    SavedBackup, SavedQuery, ServerSecurableGrant, SessionInfo, TableStatus, TlsMode, TunnelAuth,
+    TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec,
+    UserMapping, ViewEdit,
 };
 use dbear_export::ExportFormat;
 use gpui::{
@@ -2747,6 +2747,36 @@ enum PendingSafetyRun {
     },
 }
 
+/// The grid save a production connection confirms before writing (DBeaver's
+/// `confirmDataChange`: `SavePreviewDialog` shows the save report before `applyChanges`).
+pub(super) struct ProductionSaveGuard {
+    /// The grid whose 保存 opened the confirmation; it resumes on 确认.
+    grid: Entity<GridView>,
+    connection_name: String,
+    database: String,
+    table: String,
+    inserts: usize,
+    updates: usize,
+    deletes: usize,
+    /// The whole save payload, handed back to the grid on 确认.
+    changes: RowChanges,
+}
+
+/// The query run a production connection confirms because it carries data-changing
+/// statements (DBeaver's `confirmExecute`: "You are in '<type>' connection. Do you confirm
+/// query execution?"). DBear confirms at the run's own granularity — the whole script at once.
+pub(super) struct ProductionExecuteGuard {
+    /// The connection's display name, for the dialog's lead-in.
+    connection_name: String,
+    /// Total statements in the run and the data-changing ones among them.
+    total: usize,
+    mutating: usize,
+    /// Previews of the first data-changing statements (capped, for the dialog).
+    snippets: Vec<String>,
+    /// What to run on 确认.
+    pending: PendingSafetyRun,
+}
+
 /// Pending destructive action that needs confirmation before it runs.
 enum DeleteConfirm {
     /// Delete a connection (and its open grids/query tabs).
@@ -2881,6 +2911,10 @@ enum DialogKind {
     ParamBind,
     /// The SQL safety prompt: confirm or block a run whose statements matched rules.
     SqlSafety,
+    /// The production connection's save confirmation (DBeaver's `confirmDataChange`).
+    ProductionSave,
+    /// The production connection's execute confirmation (DBeaver's `confirmExecute`).
+    ProductionExecute,
     /// The 数据库优化 (PostgreSQL health check / maintenance) modal.
     Optimize,
     /// The 自定义颜色 (data coloring rules) modal.
@@ -3613,6 +3647,8 @@ pub struct AppView {
     options_ai_model_input: Option<Entity<TextInput>>,
     options_mcp_port_input: Option<Entity<TextInput>>,
     options_mcp_token_input: Option<Entity<TextInput>>,
+    /// The 安全 page audit-log retention days input (created once, synced on load).
+    options_audit_log_days_input: Option<Entity<TextInput>>,
     // ----- Online update check ----------------------------------------------------------------
     /// The GitHub repository page the update check queries (official or mirror; 选项 → 更新).
     update_repo_url: String,
@@ -3841,6 +3877,17 @@ pub struct AppView {
     sql_safety_rules: BTreeMap<String, dbear_config::SqlSafetyLevel>,
     /// The pending SQL safety prompt (confirm/block) guarding a query run, if any.
     sql_safety_prompt: Option<SqlSafetyPrompt>,
+    /// Whether executed statements are appended to the daily audit log under the data
+    /// directory's `logs/` folder (Options → 安全; DBeaver's `qm.storeLogs`).
+    audit_log_enabled: bool,
+    /// How many days of audit log files are kept (Options → 安全; DBeaver's `qm.historyDays`).
+    audit_log_days: u32,
+    /// The grid save a production connection is confirming before it writes
+    /// (DBeaver's `confirmDataChange` connection-type setting).
+    production_save: Option<ProductionSaveGuard>,
+    /// The query run a production connection is confirming because it carries data-changing
+    /// statements (DBeaver's `confirmExecute` connection-type setting).
+    production_execute: Option<ProductionExecuteGuard>,
     /// Whether the Run SQL file window's Root dialog stack is showing the SQL safety prompt.
     backup_safety_dialog_open: bool,
     /// Each query tab's 信息 text, in a read-only editor (select, Shift+arrows, Ctrl+C), by tab id.
@@ -4057,6 +4104,10 @@ pub struct AppView {
     options_sql_safety_enabled: bool,
     /// The staged 安全 page per-rule overrides, applied on OK.
     options_sql_safety_rules: BTreeMap<String, dbear_config::SqlSafetyLevel>,
+    /// The staged 安全 page audit-log switch, applied on OK.
+    options_audit_log_enabled: bool,
+    /// The staged 安全 page audit-log retention days, applied on OK.
+    options_audit_log_days: String,
     /// The Options window's right-click menu on a setting: where, and the setting's label.
     options_copy_menu: Option<(Point<Pixels>, String)>,
     /// The setting the Options window points out (e.g. from the query's statement-limit notice).
@@ -4328,6 +4379,7 @@ pub struct AppView {
 mod ai;
 mod ai_options;
 mod ai_view;
+mod audit;
 mod backup;
 mod catalog;
 mod charts;
@@ -4559,6 +4611,8 @@ impl AppView {
         let (mcp_ui_tx, mcp_ui_rx) = tokio::sync::mpsc::unbounded_channel();
         let mcp_state = Arc::new(mcp::McpState::new(mcp_token.clone(), mcp_ui_tx));
         let data_dir = config.root().display().to_string();
+        // The audit log's retention window is enforced at startup (DBeaver's `purgeOldLogs`).
+        audit::purge_old_logs(config.root(), settings.audit_log_days);
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
         // as the expansion of connections, databases and groups. With it off, the tree starts
         // collapsed rather than reopening the groups the previous launch left expanded.
@@ -5073,6 +5127,7 @@ impl AppView {
             options_ai_model_input: None,
             options_mcp_port_input: None,
             options_mcp_token_input: None,
+            options_audit_log_days_input: None,
             update_repo_url: settings.update_repo_url.clone(),
             update_auto_check: settings.update_auto_check,
             update_ignored_version: settings.update_ignored_version.clone(),
@@ -5189,6 +5244,10 @@ impl AppView {
             sql_safety_enabled: settings.sql_safety_enabled,
             sql_safety_rules: settings.sql_safety_rules.clone(),
             sql_safety_prompt: None,
+            audit_log_enabled: settings.audit_log_enabled,
+            audit_log_days: settings.audit_log_days,
+            production_save: None,
+            production_execute: None,
             backup_safety_dialog_open: false,
             query_info_editors: std::collections::HashMap::new(),
             batch_error_editors: std::collections::HashMap::new(),
@@ -5396,6 +5455,8 @@ impl AppView {
             options_sql_output_clear_before_execute: settings.sql_output_clear_before_execute,
             options_sql_safety_enabled: settings.sql_safety_enabled,
             options_sql_safety_rules: settings.sql_safety_rules.clone(),
+            options_audit_log_enabled: settings.audit_log_enabled,
+            options_audit_log_days: settings.audit_log_days.to_string(),
             options_copy_menu: None,
             options_highlight: None,
             options_shortcuts: settings.shortcuts.clone(),
@@ -6222,6 +6283,8 @@ impl AppView {
             single_click_open: self.single_click_open,
             sql_safety_enabled: self.sql_safety_enabled,
             sql_safety_rules: self.sql_safety_rules.clone(),
+            audit_log_enabled: self.audit_log_enabled,
+            audit_log_days: self.audit_log_days,
             max_statements_per_run: self.max_statements_per_run,
             query_max_rows: self.query_max_rows,
             stop_on_error: self.stop_on_error,
