@@ -1539,6 +1539,18 @@ impl AppView {
     /// The database row's chevron: a closed database opens (loads and expands), an open one
     /// toggles its expansion. Opening/collapsing from the row itself never collapses — only the
     /// chevron does (DBeaver's tree: click a row to expand it, click its arrow to fold it).
+    /// Whether the tree's database row is currently expanded (the row click's 开合 probe).
+    pub(super) fn database_is_expanded(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+    ) -> bool {
+        self.connections.get(connection_index).is_some_and(|node| {
+            matches!(&node.databases,
+                Loadable::Loaded(databases) if databases.get(database_index).is_some_and(|d| d.expanded))
+        })
+    }
+
     pub(super) fn toggle_database_expanded(
         &mut self,
         connection_index: usize,

@@ -2761,14 +2761,28 @@ impl TreePane {
                         cx.notify();
                     });
                 }
-                // DBeaver's tree: a plain click also expands the branch — a closed database loads
-                // and expands on its first click, an open one keeps its expansion (folding stays
-                // on the chevron). The double-click does the same plus nothing extra, so it can
-                // never collapse.
+                // DBeaver's tree: the row itself toggles the branch (双击=EXPAND on containers).
+                // A closed or folded database loads and expands on its click; an open, expanded
+                // one folds — 点击开合, folding no longer lives on the chevron alone. The plain
+                // click keeps the old open-and-show behaviour (a double-click mode's single click
+                // never folds).
                 let click_count = event.click_count();
                 let _ = open_app.update(cx, |app, cx| {
                     if app.click_opens(click_count, event.modifiers()) {
-                        app.open_database(connection_index, database_index, cx);
+                        app.toggle_database_expanded(connection_index, database_index, cx);
+                        // The content pane follows the toggle unless the click folded the branch
+                        // away (the pane keeps showing the folded database).
+                        if app.database_is_expanded(connection_index, database_index) {
+                            if app.driver_supports(connection_index, DriverCapability::KeyValue) {
+                                app.set_object_namespace(
+                                    connection_index,
+                                    database_index,
+                                    None,
+                                    cx,
+                                );
+                            }
+                            app.show_database_objects(connection_index, database_index, cx);
+                        }
                     } else if app.click_is_plain(click_count) {
                         app.open_database(connection_index, database_index, cx);
                         if app.driver_supports(connection_index, DriverCapability::KeyValue) {
