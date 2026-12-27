@@ -4135,7 +4135,6 @@ impl Render for TabBar {
             .flex()
             .flex_row()
             .items_end()
-            .gap_1()
             .h_full()
             .flex_1()
             .min_w(px(0.0))

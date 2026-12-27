@@ -294,8 +294,6 @@ pub(super) fn table_sub_tab_switch(
         .flex()
         .flex_row()
         .items_center()
-        .gap_0p5()
-        .p_0p5()
         .h(px(20.0))
         .flex_none()
         .border_1()

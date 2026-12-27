@@ -66,18 +66,16 @@ impl GridView {
         scroll.clamp(0.0, self.grid_scroll_max())
     }
 
-    /// The left edge of the horizontal scrollbar's track, in window space. The track starts where
-    /// the scrolling columns start — after the row gutter and the frozen block — so its painted
-    /// thumb and the pointer maths below use the same `viewport`. A full-table track put the thumb
-    /// where a press was read as a track click, which is why freezing a column left a scrollbar
-    /// that could not be dragged.
+    /// The left edge of the horizontal scrollbar's track, in window space. The track spans the
+    /// full table width — row gutter and frozen columns included, like DBeaver's native scrollbar —
+    /// so the thumb starts flush at the left edge and the whole bar can be dragged to the far left.
     pub(super) fn grid_hscroll_track_left(&self) -> Pixels {
-        let lead = if self.record_view.is_some() {
-            self.record_name_width()
-        } else {
-            self.gutter_width() + self.frozen_width()
-        };
-        self.hscroll.bounds().left() + px(lead)
+        self.hscroll.bounds().left()
+    }
+
+    /// The full width of the horizontal scrollbar's track (the whole table strip).
+    pub(super) fn grid_hscroll_track_width(&self) -> f32 {
+        f32::from(self.hscroll.bounds().size.width).max(0.0)
     }
 
     /// Move the non-frozen columns to `scroll`. A frozen grid keeps the offset in its own field
@@ -142,15 +140,8 @@ impl GridView {
 
     pub(super) fn render_grid_hscrollbar(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let viewport = self.grid_scroll_viewport();
+        let track = self.grid_hscroll_track_width();
         let max = self.grid_scroll_max();
-        // The track sits under the scrolling columns only: the frozen block (and the gutter)
-        // stay unpanned, so a track over them would paint its thumb at the wrong offset.
-        let lead = if self.record_view.is_some() {
-            self.record_name_width()
-        } else {
-            self.gutter_width() + self.frozen_width()
-        };
         if max <= 0.0 {
             // The columns fit: paint no track at all and let the rows take the 14px strip. The
             // vertical scrollbar mirrors this decision in its bottom padding.
@@ -163,32 +154,23 @@ impl GridView {
             .w_full()
             .h(px(GRID_SCROLLBAR_THICKNESS));
         let scroll = self.grid_column_scroll();
-        let (thumb_left, thumb_len) = scrollbar_fractions(viewport, max, scroll);
+        let (thumb_left, thumb_len) = scrollbar_fractions(track, max, scroll);
 
         row.child(
-            div()
-                .w(px(lead))
-                .flex_none()
-                .h_full()
-                .bg(rgb(theme.scroll_track))
-                .border_t_1()
-                .border_color(rgb(theme.border)),
-        )
-        .child(div().flex_1().min_w(px(0.0)).h_full().child(
             ui::hscrollbar_track("grid-hscrollbar", theme, thumb_left, thumb_len).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                     this.grid_hscroll_begin(event.position.x, cx);
                 }),
             ),
-        ))
+        )
         .into_any_element()
     }
 
     pub(super) fn grid_hscroll_begin(&mut self, mouse_x: Pixels, cx: &mut Context<'_, Self>) {
-        let viewport = self.grid_scroll_viewport();
+        let track = self.grid_hscroll_track_width();
         let max = self.grid_scroll_max();
-        let (thumb_w, travel) = scrollbar_thumb(viewport, max);
+        let (thumb_w, travel) = scrollbar_thumb(track, max);
         if travel <= 0.0 {
             return;
         }
@@ -223,9 +205,9 @@ impl GridView {
         grab: f32,
         cx: &mut Context<'_, Self>,
     ) {
-        let viewport = self.grid_scroll_viewport();
+        let track = self.grid_hscroll_track_width();
         let max = self.grid_scroll_max();
-        let (_, travel) = scrollbar_thumb(viewport, max);
+        let (_, travel) = scrollbar_thumb(track, max);
         if travel <= 0.0 {
             return;
         }

@@ -559,24 +559,22 @@ impl GridView {
                 .flex_none()
                 .bg(rgb(theme.border))
         };
-        let mut bar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .flex_none()
-            .child(self.grid_action_button(
-                "grid-refresh",
-                "icons/refresh.svg",
-                t!("grid.refresh").to_string(),
-                active,
-                theme.button_bg,
-                theme.button_border,
-                theme.button_hover_bg,
-                !busy,
-                t!("grid.refresh").to_string(),
-                cx.listener(|this, _event, _window, cx| this.refresh(cx)),
-            ));
+        // 刷新/保存/取消 are one joined three-segment group: no gaps between the segments, a
+        // single shared vertical border, and the first segment starts flush at the pane's left edge.
+        let mut action_group = div().flex().flex_row().items_center().flex_none();
+        action_group = action_group.child(self.grid_action_button(
+            "grid-refresh",
+            "icons/refresh.svg",
+            t!("grid.refresh").to_string(),
+            active,
+            theme.button_bg,
+            theme.button_border,
+            theme.button_hover_bg,
+            !busy,
+            true,
+            t!("grid.refresh").to_string(),
+            cx.listener(|this, _event, _window, cx| this.refresh(cx)),
+        ));
         if self.state.editable {
             let can_save = !self.saving
                 && !busy
@@ -588,7 +586,7 @@ impl GridView {
                     || !self.inserts.is_empty()
                     || !self.state.deletes.is_empty());
             let save_fg = theme.primary_foreground;
-            bar = bar
+            action_group = action_group
                 .child(self.grid_action_button(
                     "grid-commit",
                     "icons/check.svg",
@@ -606,6 +604,7 @@ impl GridView {
                     },
                     primary_hover,
                     can_save,
+                    false,
                     t!("grid.save_changes").to_string(),
                     cx.listener(|this, _event, _window, cx| this.save_grid(cx)),
                 ))
@@ -618,11 +617,20 @@ impl GridView {
                     theme.danger,
                     danger_hover,
                     can_save,
+                    false,
                     t!("grid.cancel_changes").to_string(),
                     cx.listener(|this, _event, _window, cx| this.discard_edits(cx)),
                 ));
         }
-        bar = bar.child(divider()).child(actions);
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_none()
+            .child(action_group)
+            .child(divider())
+            .child(actions);
 
         // DBeaver's navigation toolbar: row first / previous / next / last, then 获取所有数据.
         // Fetch Next Page is hidden in the default bottom toolbar (resultsetViewer.bottom has
@@ -785,6 +793,7 @@ impl GridView {
                     theme.button_hover_bg
                 },
                 true,
+                true,
                 t!("grid.show_sql").to_string(),
                 cx.listener(|this, _event, _window, cx| this.toggle_show_sql(cx)),
             ));
@@ -910,7 +919,7 @@ impl GridView {
             .flex_row()
             .items_center()
             .gap_2()
-            .px_2()
+            .pr_2()
             .h(px(26.0))
             .flex_none()
             .overflow_hidden()
@@ -967,8 +976,10 @@ impl GridView {
         }
     }
 
-    /// A prominent labeled footer action (刷新 / 保存 / 取消): a bordered pill with an icon and
-    /// text so the grid's primary actions stand apart from the plain icon buttons.
+    /// A prominent labeled footer action (刷新 / 保存 / 取消): a bordered segment with an icon and
+    /// text so the grid's primary actions stand apart from the plain icon buttons. `first` is the
+    /// leading segment of a joined group: it alone draws the left border, so the segments after it
+    /// share the previous segment's right border with no gap.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn grid_action_button(
         &self,
@@ -980,6 +991,7 @@ impl GridView {
         border: u32,
         hover_bg: u32,
         enabled: bool,
+        first: bool,
         tooltip: String,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
@@ -994,7 +1006,10 @@ impl GridView {
             .px_2()
             .h(px(22.0))
             .flex_none()
-            .border_1()
+            .border_t_1()
+            .border_b_1()
+            .border_r_1()
+            .when(first, |this| this.border_l_1())
             .border_color(rgb(if enabled { border } else { theme.border }))
             .bg(rgb(if enabled { bg } else { theme.dialog_face }))
             .text_size(px(12.0))
