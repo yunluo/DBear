@@ -10,6 +10,37 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.36] - 2026-12-27
+
+### Changed
+
+- Windows 10-style square corners across the whole UI: the gpui-kit radii
+  (`radius`, `radius_lg`, `window_radius`) are all zero, so kit buttons, inputs,
+  selects, menus, dialogs, tooltips, tabs, switches, sliders, scrollbars and the
+  client-side window frame square off together, and every hard-coded rounded
+  corner in the app's own surfaces (popup panels, tabs' top corners, checkboxes,
+  badges, progress bars, scrollbar thumbs, theme thumbnails, the drag-drop card,
+  chart swatches, icon tiles) is removed. Only circular status dots and radio
+  controls stay round, and the monitor/keyboard/panel/snippets line icons lost
+  their rounded rectangles.
+
+### Fixed
+
+- Column header names always start at the left, right after the type icon,
+  like DBeaver's `GridColumnRenderer`: a narrow numeric column (`id`) no longer
+  pushes its name against the sort badge and funnel with a gap after the `123`
+  icon. Cell values keep their type-based alignment.
+- The editor tab strip no longer leaves a toolbar-background gap between tabs —
+  tabs sit adjacent and share their 1px borders. The 属性/数据 switch fills its
+  bordered container edge to edge with no background showing on either side.
+- The footer's 刷新/保存/取消 are one joined three-segment group (shared
+  vertical borders, flush at the pane's left edge) instead of three separate
+  bordered pills padded away from the edge.
+- The data grid's horizontal scrollbar track spans the full table width like a
+  native scrollbar, so its thumb can be dragged all the way to the left; the
+  track used to start after the row gutter (and frozen columns), leaving the
+  leftmost position unreachable.
+
 ## [0.1.35] - 2026-12-27
 
 ### Added
