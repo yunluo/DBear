@@ -10,6 +10,111 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.35] - 2026-12-27
+
+### Added
+
+- AI assistant and local MCP server: the AI Assistant main tab attaches a bounded schema digest of
+  the chosen connection/database, streams chat answers (OpenAI-compatible Chat Completions and
+  Responses APIs with automatic style fallback, SSE streaming and a non-streaming JSON fallback),
+  and can copy a code block or insert generated SQL into a new query tab without ever executing
+  it. Options → AI Assistant stores the provider settings (Base URL, encrypted API key, model, API
+  style and schema-context switch) and the local MCP server settings. The MCP server listens on
+  loopback (`POST /mcp` with a bearer token) and `DBear.exe mcp` bridges stdio, exposing only
+  read-only metadata tools (`list_connections`, `list_databases`, `list_tables`, `describe_table`)
+  plus `propose_sql`, which merely fills a new query tab; no tool can execute SQL or write/delete
+  data. Settings add `ai_api_style`, `ai_base_url`, `ai_model`, `ai_schema_context`, `mcp_enabled`
+  and `mcp_port`; `docs/ai-mcp.md` documents the protocol and configs.
+- Resource dashboards, result charts and instance monitor: a shared GPUI canvas chart module
+  (bar/line/pie) backs the sidebar Dashboards detail page (bind a connection and database, run the
+  saved SQL in the background on open/refresh, render bar/line/pie charts with loading/error/empty
+  hints and row/elapsed metadata), the query result Chart toggle (chart type buttons, category
+  column picker over the active result's visible columns, multiple numeric series), and the
+  Instance Monitor main tab and connection context-menu entry (2-second auto-refresh toggle,
+  manual/F5 refresh, read-only metric definitions aligned with DBeaver's PostgreSQL/MySQL
+  dashboards plus SQL Server/Oracle equivalents, per-metric error isolation and about five
+  minutes of time-series history).
+- Server messages and the Output panel: each engine reads its server output the way DBeaver's
+  `DBCServerOutputReader` does — PostgreSQL NOTICE/WARNING/… with six severities, MySQL
+  `SHOW WARNINGS` only when a statement's warning count is non-zero, SQL Server INFO tokens from
+  PRINT and low-severity RAISERROR, and Oracle `DBMS_OUTPUT` drained with `GET_LINE` after
+  enabling it (SQLite/Redis/ODBC report none). Vendor patches expose PostgreSQL notices
+  (`take_notices`), tiberius INFO tokens (`take_messages`) and MySQL warning counts (`warnings`);
+  SQL Server gains the pinned script session that keeps USE/SET state across a script's
+  statements. The query editor's Output panel gets the message console with a text filter and a
+  severity filter, copy and clear, monospace text, auto-scroll to the end, a 10 000-line cap per
+  tab, a toolbar alert while hidden, and the Options → Editor switches Open the Output panel on
+  new messages (on) and Clear output log before execution (off); settings version 33.
+- Value viewer panel: the representation menu (Text / JSON / Hex / Image, remembered per column),
+  Word Wrap / Auto Format / Save compact value (minified), Auto-apply value (on by default, one
+  undo step per cell visit) and Save / Ctrl+Enter, the Save menu (Save, Set to NULL, Save to file,
+  Open in external editor, Load from file), a drag-resizable height remembered in settings, F2 /
+  Edit value to focus the editor, Tab back to the grid, truncated read-only display past the text
+  limit, and Options → Grid → Value viewer settings (settings version 34, plus the image crate for
+  BLOB previews).
+- Update check: Help → Check For Update... opens the DBeaver-style Version Update dialog (current
+  and latest version, release notes, Details ... / Upgrade ... / Retry, and Ignore version for the
+  startup check). Options → Updates holds Automatic updates check (on by default; checks about two
+  seconds after startup), the GitHub proxy address dropdown (default
+  `https://github.com/yunluo/DBear`, mirror `https://gh.gitcafe.ink/yunluo/DBear`) and Check Now
+  with an inline result; the About page links to it. The check queries GitHub's `releases/latest`
+  API (mirror API on `api.<host>`, links rewritten to the mirror) and falls back to the
+  `/releases/latest` redirect for the tag when the API is rate-limited or fails; settings version
+  35 adds `update_repo_url`, `update_auto_check` and `update_ignored_version`.
+- Self-update from the release ZIP: Upgrade ... downloads `DBear-<version>-windows-x64.zip` with a
+  live MB/percent progress bar (following GitHub's signed asset redirects; the mirror streams it
+  directly), extracts it into a temporary staging folder, validates the archive (rejects unsafe
+  paths, requires a root `DBear.exe`, probes that the install folder is writable) and offers
+  Restart Now / Later. Restart Now writes the `update-windows.ps1` helper (modeled on DBeaver's
+  `WinZipInstaller`), quits through `on_app_quit`, and the helper waits for the old process, backs
+  up and replaces the application files (rolling back on failure), starts the new `DBear.exe`
+  with `DBEAR_RESTARTED` set and cleans the staging/backup/archive. Unsaved changes are warned
+  about; download/prepare failures surface in the dialog and the Updates page with Retry.
+  `http_io` gains Content-Length and progress-aware binary reads with a 64 MB cap, and keeps
+  non-default repository ports.
+
+### Fixed
+
+- Stale custom drags no longer stick after the left button is released outside the widget: the
+  designer index-fields popup stops reordering fields, detail-list scrollbar thumbs stop
+  scrolling and the database dialog SQL preview ends its selection; designer field selection and
+  the grid column drag indicator also clear/repaint correctly.
+- Module-wide audit hardening:
+  - Drivers: MySQL refuses keyless updates, fixes scoped-metadata bind order and escapes DDL
+    literals and LIKE wildcards; SQLite's CHECK parser no longer slices UTF-8 mid-character;
+    PostgreSQL reads catalog internal `"char"` as text and gates the collation provider; Oracle
+    rolls back failed pooled transactions and keeps `TIMESTAMP WITH TIME ZONE` / `INTERVAL` DDL;
+    SQL Server binds binary columns as hex literals; ODBC binds values over 4000 characters as
+    `SQL_WLONGVARCHAR` and runs row writes in one transaction; Redis keeps raw `\xHH` argument
+    bytes.
+  - Core/config/backup: Redis Sentinel passwords count as secrets; config, secret and key files
+    are written atomically; SQL Server N-prefixed literals; JDBC URL query and UTF-8 path
+    decoding; script rename keeps dots; tunnel keepalive replaces the 30-second inactivity kill;
+    `.dbbak` format v2 escapes newlines in rows (v1 stays readable).
+  - Import/export: positional INSERT width from tuple width, INSERT OR modifier support, XLSX
+    numeric round-trip guard.
+  - App: unsaved guards for closing grids and read-only reconnect, table-drop pane scope, props
+    reload/cell-cancel, designer rule-editor and field-edit dirty state, grid column remap on
+    freeze/hide/reorder, value-viewer teardown, partial-save duplicate prevention, grid/filter
+    menus and virtual columns, manual-commit session safety with unique run tokens and BEGIN
+    abort, SQL scanner dialect and PL/SQL END IF depth, stale-async guards for routines / views /
+    user creation / users / info / search / dump / form / tree, backup temp archive with
+    cancel/row-failure handling and stable archive lookups, and resources/tree/theme-observer/
+    sql-editor/locale fixes.
+- Remaining audit items:
+  - Value-list filtering keeps structured IN/NOT IN values (commas, empty strings and the
+    literal `NULL` survive), SQL NULL gets its own popup entry, and NOT IN entries no longer
+    seed checked values that flipped the condition to IN.
+  - Session restore resolves the active table by identity instead of re-reading a position after
+    another connection drained its pending tables.
+  - SQL import applies MySQL backslash escapes only to MySQL-marked scripts (backticks / `/*!`)
+    with a fallback retry, keeps standard SQL backslashes literal and still honours PostgreSQL
+    `E'...'` strings.
+  - The designer coalesces inline grid/body keystrokes and enum drafts into one undo snapshot per
+    editing run; the grid record view builds only the visible record-column window and skips
+    expander scans for non-complex fields; grouping results render through `uniform_list`; form
+    error text supports drag selection.
+
 ## [0.1.34] - 2026-12-26
 
 ### Fixed

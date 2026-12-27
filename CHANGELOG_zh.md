@@ -6,6 +6,84 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.35] - 2026-12-27
+
+### 新增
+
+- AI 助手与本地 MCP 服务：AI 助手主标签页附带所选连接/数据库的有界结构摘要，流式对话（兼容
+  OpenAI 的 Chat Completions 与 Responses API，自动模式按提供商回退、SSE 流式与非流式 JSON
+  回退），可复制代码块或把生成的 SQL 填入新查询页签（绝不执行）。选项 → AI 助手 保存模型服务配置
+  （Base URL、加密 API Key、模型、接口兼容模式、附带数据库结构开关）与本地 MCP 服务配置。MCP
+  服务仅监听回环地址（`POST /mcp` + Bearer 令牌），另提供 `DBear.exe mcp` stdio 桥，只暴露只读
+  元数据工具（`list_connections`、`list_databases`、`list_tables`、`describe_table`）和不执行的
+  `propose_sql`（仅填入新查询页签）；任何工具都不能执行 SQL 或写入/删除数据。设置新增
+  `ai_api_style`、`ai_base_url`、`ai_model`、`ai_schema_context`、`mcp_enabled`、`mcp_port`；
+  `docs/ai-mcp.md` 说明协议与配置。
+- 看板、结果图表与实例监控：新增共享 GPUI canvas 图表模块（柱状/折线/饼图），支撑侧栏「看板」
+  详情页（绑定连接与数据库，打开/刷新时后台执行保存的 SQL，渲染柱/线/饼图并显示加载/错误/空状态
+  提示、行数与耗时元数据）、查询结果「图表」开关（图表类型按钮、基于当前结果可见列的分类列选择、
+  多数值系列）以及「实例监控」主标签页与连接右键菜单入口（2 秒自动刷新开关、手动/F5 刷新、对齐
+  DBeaver PostgreSQL/MySQL 仪表盘并补齐 SQL Server/Oracle 等价的只读指标定义、单指标错误隔离与
+  约 5 分钟时序历史）。
+- 服务端消息与「输出」面板：各引擎按 DBeaver `DBCServerOutputReader` 的模型读取服务器输出——
+  PostgreSQL NOTICE/WARNING/… 保留六种严重级别，MySQL 仅在语句 warning_count 非零时执行
+  `SHOW WARNINGS`，SQL Server 收集 PRINT 与低级别 RAISERROR 的 INFO token，Oracle 启用
+  `DBMS_OUTPUT` 后用 `GET_LINE` 读取（SQLite/Redis/ODBC 不报告服务端消息）。vendor 补丁暴露
+  PostgreSQL 通知（`take_notices`）、tiberius INFO token（`take_messages`）与 MySQL 警告计数
+  （`warnings`）；SQL Server 获得固定 script session，使 USE/SET 状态跨语句保持。查询编辑器
+  「输出」面板补齐消息控制台：文本过滤、严重度过滤、复制/清空、等宽字体、新输出自动滚动到底、
+  每页签 10,000 行上限、面板隐藏时工具栏按钮提醒，以及 选项 → 编辑器 的 在新消息上打开「输出」面板
+  （默认开）与 执行前清空日志（默认关）开关，设置版本 33。
+- 值查看器面板：表示形式菜单（文本 / JSON / 十六进制 / 图像，按列记忆）、自动换行 /
+  自动格式化 / 保存紧凑值（压缩）、自动应用值（默认开，每次进入单元格为一步撤销）、保存 /
+  Ctrl+Enter、保存菜单（保存、设置为 NULL、保存到文件、在外部编辑器中打开、从文件加载）、
+  可拖拽高度并记忆、F2/编辑值 聚焦编辑器、Tab 返回网格、超出文本上限只读截断显示，以及
+  选项 → 表格 → 值查看器 设置（设置版本 34，新增 image crate 用于 BLOB 预览）。
+- 在线更新检查：帮助 → 检查更新... 打开 DBeaver 式「版本更新」对话框（当前/最新版本、更新说明、
+  详细信息... / 升级... / 重试，以及用于启动检查的 忽略版本）。选项 → 更新 提供 自动检查更新
+  （默认开，启动约 2 秒后检查）、GitHub 代理地址下拉（默认 `https://github.com/yunluo/DBear`，
+  镜像 `https://gh.gitcafe.ink/yunluo/DBear`）与 立即检查 及内联结果；关于页提供入口。检查查询
+  GitHub `releases/latest` API（镜像 API 位于 `api.<host>`，链接改写为镜像地址），API 限流或
+  失败时回退到 `/releases/latest` 重定向获取版本标签；设置版本 35 新增 `update_repo_url`、
+  `update_auto_check`、`update_ignored_version`。
+- 发布 ZIP 自更新：升级... 下载 `DBear-<版本>-windows-x64.zip`，显示实时 MB/百分比进度条
+  （跟随 GitHub 签名资源重定向；镜像直接流式返回），解压到临时 staging 目录并校验（拒绝不安全
+  归档路径、要求根级 `DBear.exe`、探测安装目录可写），然后提供 立即重启 / 稍后。立即重启 写入
+  `update-windows.ps1` 助手（参照 DBeaver `WinZipInstaller`），经 `on_app_quit` 退出；助手等待
+  旧进程退出、备份并替换应用文件（失败时回滚）、以 `DBEAR_RESTARTED` 启动新 `DBear.exe` 并清理
+  staging/备份/归档。存在未保存更改时给出警示；下载/准备失败在对话框和更新页显示并支持 重试。
+  `http_io` 暴露 Content-Length、支持带进度的二进制读取（64 MB 上限），并保留仓库的非默认端口。
+
+### 修复
+
+- 左键在控件外松开后不再残留自定义拖拽：设计器索引字段弹窗停止重排字段、列表面板滚动条拇指
+  停止滚动、数据库对话框 SQL 预览结束文本选择；设计器字段选择与网格列拖拽指示器也会正确清除/
+  重绘。
+- 全模块审计加固：
+  - 驱动：MySQL 拒绝无键更新、修复 scoped metadata 绑定顺序并转义 DDL 字面量与 LIKE 通配符；
+    SQLite CHECK 解析不再截断 UTF-8 字符；PostgreSQL catalog 内部 `"char"` 按文本读取并门控
+    collation provider；Oracle 回滚失败的池化事务并保留 `TIMESTAMP WITH TIME ZONE` / `INTERVAL`
+    DDL；SQL Server 二进制列绑定为十六进制字面量；ODBC 超过 4000 字符的值绑定为
+    `SQL_WLONGVARCHAR` 且行写入在单事务内完成；Redis 保留原始 `\xHH` 参数字节。
+  - 核心/配置/备份：Redis Sentinel 密码视为密钥；配置、密钥与密钥文件原子写入；SQL Server N 前缀
+    字面量；JDBC URL 查询与 UTF-8 路径解码；脚本重命名保留点号；隧道 keepalive 取代 30 秒不活跃
+    终止；`.dbbak` 格式 v2 在行中转义换行（v1 仍可读）。
+  - 导入/导出：位置 INSERT 宽度按元组宽度、支持 INSERT OR 修饰符、XLSX 数值往返保护。
+  - 应用：关闭网格与只读重连的未保存防护、表删除面板作用域、属性重载/单元格取消、设计器规则编辑器
+    与字段编辑脏状态、冻结/隐藏/重排时网格列重映射、值查看器清理、部分保存防重复、网格/过滤菜单与
+    虚拟列、手动提交会话安全（唯一 run token 与 BEGIN 中止）、SQL 扫描器方言与 PL/SQL `END IF`
+    深度、例程/视图/用户创建/用户/信息/搜索/转储/表单/树的过期异步防护、备份临时归档与取消/行失败
+    处理及稳定归档查找、resources/tree/theme observer/sql_editor 与 locale 修复。
+- 其余审计项：
+  - 值清单过滤保留结构化 IN/NOT IN 值（逗号、空字符串与字面 `NULL` 不再丢失），SQL NULL 有独立
+    弹窗项，NOT IN 项不再种子化勾选值（此前会把条件翻成 IN）。
+  - 会话恢复按身份解析活动表，不再在另一连接排空待处理表后按位置重读。
+  - SQL 导入仅对 MySQL 标记脚本（反引号 / `/*!`）应用 MySQL 反斜杠转义并带回退重试，标准 SQL
+    反斜杠保持字面量，仍支持 PostgreSQL `E'...'` 字符串。
+  - 设计器把内联网格/正文按键与枚举草稿合并为每次编辑运行一步撤销快照；网格记录视图每行仅构建
+    可见记录列窗口，非复杂字段跳过展开器扫描；分组结果用 `uniform_list` 渲染；表单错误文本支持
+    拖拽选择。
+
 ## [0.1.34] - 2026-12-26
 
 ### 修复
