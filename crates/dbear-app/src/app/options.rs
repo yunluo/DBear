@@ -767,6 +767,8 @@ impl AppView {
         self.options_restore_session = self.restore_session;
         self.options_single_click_open = self.single_click_open;
         self.options_stop_on_error = self.stop_on_error;
+        self.options_sql_output_auto_show = self.sql_output_auto_show;
+        self.options_sql_output_clear_before_execute = self.sql_output_clear_before_execute;
         self.options_sql_safety_enabled = self.sql_safety_enabled;
         self.options_sql_safety_rules = self.sql_safety_rules.clone();
         self.options_ai_api_style = self.ai_api_style.clone();
@@ -1654,6 +1656,8 @@ impl AppView {
         self.restore_session = self.options_restore_session;
         self.single_click_open = self.options_single_click_open;
         self.stop_on_error = self.options_stop_on_error;
+        self.sql_output_auto_show = self.options_sql_output_auto_show;
+        self.sql_output_clear_before_execute = self.options_sql_output_clear_before_execute;
         self.sql_safety_enabled = self.options_sql_safety_enabled;
         self.sql_safety_rules = self.options_sql_safety_rules.clone();
         // AI assistant / local MCP: the staged fields were validated above; persist the API key
@@ -4506,7 +4510,7 @@ impl AppView {
                             t!("options.editor.ctrl_wheel_zoom").to_string(),
                             Some(t!("options.editor.ctrl_wheel_zoom_hint").to_string()),
                             self.options_editor_ctrl_wheel_zoom,
-                            false,
+                            true,
                         )
                         .on_mouse_down(
                             MouseButton::Right,
@@ -4519,6 +4523,54 @@ impl AppView {
                             |this, _event, _window, cx| {
                                 this.options_editor_ctrl_wheel_zoom =
                                     !this.options_editor_ctrl_wheel_zoom;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-sql-output-auto-show",
+                            t!("options.editor.output_auto_show").to_string(),
+                            Some(t!("options.editor.output_auto_show_hint").to_string()),
+                            self.options_sql_output_auto_show,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.editor.output_auto_show").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_sql_output_auto_show =
+                                    !this.options_sql_output_auto_show;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-sql-output-clear-before-execute",
+                            t!("options.editor.output_clear_before_execute").to_string(),
+                            Some(t!("options.editor.output_clear_before_execute_hint").to_string()),
+                            self.options_sql_output_clear_before_execute,
+                            false,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.editor.output_clear_before_execute").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_sql_output_clear_before_execute =
+                                    !this.options_sql_output_clear_before_execute;
                                 cx.notify();
                             },
                         )),
@@ -4617,6 +4669,8 @@ impl AppView {
             || self.options_restore_session != self.restore_session
             || self.options_single_click_open != self.single_click_open
             || self.options_stop_on_error != self.stop_on_error
+            || self.options_sql_output_auto_show != self.sql_output_auto_show
+            || self.options_sql_output_clear_before_execute != self.sql_output_clear_before_execute
             || self.options_sql_safety_enabled != self.sql_safety_enabled
             || self.options_sql_safety_rules != self.sql_safety_rules
             || self.options_ai_api_style != self.ai_api_style
@@ -4722,6 +4776,8 @@ impl AppView {
                     this.options_restore_session = true;
                     this.options_single_click_open = false;
                     this.options_stop_on_error = false;
+                    this.options_sql_output_auto_show = true;
+                    this.options_sql_output_clear_before_execute = false;
                     this.options_sql_safety_enabled = true;
                     this.options_sql_safety_rules.clear();
                     this.restore_default_data_dir(cx);

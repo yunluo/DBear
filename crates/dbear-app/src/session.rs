@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use dbear_core::{
     CellValue, ColumnInfo, Connection, ConnectionProfile, DriverDialect, FilterCondition,
-    FilterConjunction, FilterExpression, FilterNode, FilterOperator, QueryResult, RoutineDetails,
-    RoutineInfo, RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails,
+    FilterConjunction, FilterExpression, FilterNode, FilterOperator, OutputSeverity, QueryResult,
+    RoutineDetails, RoutineInfo, RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails,
 };
 use gpui::ScrollHandle;
 
@@ -659,6 +659,38 @@ impl Default for QueryChartState {
     }
 }
 
+/// One line of the 输出 panel: a `DBCOutputWriter#println` call
+/// (`SQLEditorOutputViewer.OutputRecord`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputRecord {
+    /// `None` when the engine reports its output without a severity (Oracle `DBMS_OUTPUT`,
+    /// SQL Server messages).
+    pub severity: Option<OutputSeverity>,
+    pub line: String,
+}
+
+/// The 输出 panel of a query tab (`SQLEditorOutputViewer`): the server output of the statements
+/// run so far, the text filter and which severities are hidden.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutputPanelState {
+    /// Every message received, in arrival order, the oldest dropped past [`OUTPUT_MAX_RECORDS`]
+    /// (DBeaver's console trims its output past a water mark).
+    pub records: Vec<OutputRecord>,
+    /// The filter text: only lines containing it are listed (`filterText`).
+    pub filter: String,
+    /// The severities the user unchecked in the filter (`severities` holds the checked ones in
+    /// DBeaver); a line with one of them is not listed. A line without a severity is always listed.
+    pub hidden_severities: BTreeSet<OutputSeverity>,
+    /// Whether the severity checkboxes are showing (DBeaver's filter drop-down menu).
+    pub severity_filter_open: bool,
+    /// Messages arrived while the panel was not showing (`isHasNewOutput`); the toolbar's 输出
+    /// button stays alerted until the panel is opened.
+    pub unread: bool,
+}
+
+/// The most lines one 输出 panel keeps.
+pub const OUTPUT_MAX_RECORDS: usize = 10_000;
+
 /// DBeaver SQL editor side panels (`SQLEditor.showOutputPanel` / `showExecutionLogPanel` /
 /// `showVariablesPanel` / outline view). They open as tabs beside the editor, toggled from the
 /// bottom of the editor's vertical toolbar.
@@ -909,6 +941,8 @@ pub struct QueryTab {
     pub result_tabs: QueryResultTabs,
     /// The active result grid's 图表 view (toggled from the result tab strip).
     pub chart: QueryChartState,
+    /// The 输出 side panel's server output log.
+    pub output: OutputPanelState,
     /// DBeaver SQL editor side panels currently open beside the editor, in tab order.
     pub extra_panels: Vec<SqlExtraPanel>,
     /// Which of [`QueryTab::extra_panels`] is selected (`None` while no panel is open).
@@ -975,6 +1009,7 @@ impl QueryTab {
             result_hidden: false,
             result_tabs: QueryResultTabs::default(),
             chart: QueryChartState::default(),
+            output: OutputPanelState::default(),
             extra_panels: Vec::new(),
             active_extra_panel: None,
             last_run_at: None,

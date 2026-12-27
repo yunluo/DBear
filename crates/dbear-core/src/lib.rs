@@ -5,6 +5,7 @@ pub mod driver;
 pub mod error;
 pub mod model;
 pub mod options;
+pub mod output;
 pub mod portable;
 pub mod properties;
 pub mod registry;
@@ -49,6 +50,7 @@ pub use model::{query_row_limit, set_query_row_limit};
 pub use options::{
     ConnectionOptions, SqlSafetyMode, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer,
 };
+pub use output::{OutputSeverity, ServerMessage};
 pub use portable::{LogicalType, map_schema, map_table_name};
 pub use properties::{
     PrivilegeAction, PropertyColumn, PropertyConstraint, PropertyDependency, PropertyForeignKey,

@@ -4,6 +4,8 @@ use std::iter::{Extend, IntoIterator};
 pub struct MySqlQueryResult {
     pub(super) rows_affected: u64,
     pub(super) last_insert_id: u64,
+    // The `warnings` count of the OK/EOF packet ending the statement.
+    pub(super) warnings: u16,
 }
 
 impl MySqlQueryResult {
@@ -14,6 +16,13 @@ impl MySqlQueryResult {
     pub fn rows_affected(&self) -> u64 {
         self.rows_affected
     }
+
+    /// The number of warnings and notes the server recorded for the statement (the `warning_count`
+    /// status variable). `SHOW WARNINGS`, run as the very next statement on the same connection,
+    /// lists them; the server keeps the diagnostics area of the last statement only.
+    pub fn warnings(&self) -> u16 {
+        self.warnings
+    }
 }
 
 impl Extend<MySqlQueryResult> for MySqlQueryResult {
@@ -21,6 +30,7 @@ impl Extend<MySqlQueryResult> for MySqlQueryResult {
         for elem in iter {
             self.rows_affected += elem.rows_affected;
             self.last_insert_id = elem.last_insert_id;
+            self.warnings = elem.warnings;
         }
     }
 }

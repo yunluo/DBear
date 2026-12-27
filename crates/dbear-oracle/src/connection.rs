@@ -7,8 +7,8 @@ use dbear_core::{
     DatabaseOptions, DriverId, Error, FilterNode, MetadataHit, MetadataHitKind, MetadataSearch,
     ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result,
     RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession,
-    TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit,
-    UserEditSection, ViewDetails, ViewEdit, like_pattern,
+    ServerMessage, TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails,
+    UserEdit, UserEditSection, ViewDetails, ViewEdit, like_pattern,
 };
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
 
@@ -151,6 +151,10 @@ impl OracleConnection {
 /// checked out — with its transaction — across statements.
 struct OracleScriptSession {
     connection: Option<OracleRawConnection>,
+    /// Whether `DBMS_OUTPUT` was enabled on the pinned session (DBeaver turns it on for every
+    /// session, `PREF_DBMS_OUTPUT`), with the same 1 000 000 byte buffer cap. An account that may
+    /// not run the package leaves it `false`, so the buffer is never read.
+    dbms_output: bool,
 }
 
 impl OracleScriptSession {
@@ -194,6 +198,29 @@ impl ScriptSession for OracleScriptSession {
     async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
         self.run(sql).await
     }
+
+    /// The lines `DBMS_OUTPUT.PUT_LINE` wrote while the statements ran
+    /// (`OracleOutputReader#readServerOutput`).
+    async fn read_server_output(&mut self) -> Result<Vec<ServerMessage>> {
+        if !self.dbms_output {
+            return Ok(Vec::new());
+        }
+        let Some(connection) = self.connection.take() else {
+            return Err(Error::Query("The session is closed.".into()));
+        };
+        let outcome = tokio::task::spawn_blocking(move || {
+            let result = read_dbms_output(&connection);
+            (result, connection)
+        })
+        .await;
+        match outcome {
+            Ok((result, connection)) => {
+                self.connection = Some(connection);
+                result
+            }
+            Err(error) => Err(Error::Query(format!("oracle worker panicked: {error}"))),
+        }
+    }
 }
 
 impl Drop for OracleScriptSession {
@@ -209,6 +236,35 @@ impl Drop for OracleScriptSession {
                 });
         }
     }
+}
+
+/// The widest line `DBMS_OUTPUT.GET_LINE` returns: its `line` parameter is `VARCHAR2(32767)`.
+/// The driver sizes an OUT bind's buffer from the value bound in, so the placeholder has that
+/// width.
+const DBMS_OUTPUT_LINE_MAX: usize = 32_767;
+
+/// Drains the session's `DBMS_OUTPUT` buffer line by line with `DBMS_OUTPUT.GET_LINE`, until it
+/// reports an empty buffer (status `1`).
+fn read_dbms_output(connection: &OracleRawConnection) -> Result<Vec<ServerMessage>> {
+    const GET_LINE: &str = "BEGIN DBMS_OUTPUT.GET_LINE(:line, :status); END;";
+    let line = " ".repeat(DBMS_OUTPUT_LINE_MAX);
+    let status = None::<i32>;
+    let params: [&dyn ToDbValue; 2] = [&line, &status];
+    let mut messages = Vec::new();
+    loop {
+        let mut executed = connection
+            .execute(GET_LINE, &params)
+            .map_err(map_query_error)?;
+        let row = executed.out_bind_data();
+        // `status` is 0 when a line was returned and 1 when the buffer is empty.
+        let returned: Option<i32> = row.get(1).map_err(map_query_error)?;
+        if returned.unwrap_or(1) != 0 {
+            break;
+        }
+        let text: Option<String> = row.get(0).map_err(map_query_error)?;
+        messages.push(ServerMessage::new(None, text.unwrap_or_default()));
+    }
+    Ok(messages)
 }
 
 /// Execute a set of already-split statements on one connection, decoding the result sets.
@@ -980,7 +1036,7 @@ impl Connection for OracleConnection {
         let pool = Arc::clone(&self.pool);
         let init_sql = self.init_sql.clone();
         let query_timeout = self.query_timeout;
-        let connection = tokio::task::spawn_blocking(move || {
+        let (connection, dbms_output) = tokio::task::spawn_blocking(move || {
             let connection = pool.acquire().map_err(map_query_error)?;
             if let Some(timeout) = query_timeout {
                 connection
@@ -993,12 +1049,18 @@ impl Connection for OracleConnection {
                 // user's transaction.
                 run_statements(&connection, &split_statements(&init_sql), false)?;
             }
-            Ok(connection)
+            // Turn on DBMS output for the session, as DBeaver does for every Oracle session; an
+            // account without access to the package simply gets no server output.
+            let dbms_output = connection
+                .execute("BEGIN DBMS_OUTPUT.ENABLE(1000000); END;", &[])
+                .is_ok();
+            Ok((connection, dbms_output))
         })
         .await
         .map_err(|error| Error::Query(format!("oracle worker panicked: {error}")))??;
         Ok(Some(Box::new(OracleScriptSession {
             connection: Some(connection),
+            dbms_output,
         })))
     }
 

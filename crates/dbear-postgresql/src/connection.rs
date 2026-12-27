@@ -8,13 +8,14 @@ use dbear_core::{
     DatabaseInfo, DatabaseOptions, DriverId, Error, FilterNode, LockInfo, MetadataHit,
     MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow,
     OptimizationForeignKeyStats, OptimizationIndexColumn, OptimizationIndexStats,
-    OptimizationSnapshot, OptimizationTableStats, PageRequest, PrivilegeCatalog, QueryResult,
-    Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate,
-    ScriptSession, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus, UserAccount,
-    UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit, like_pattern,
+    OptimizationSnapshot, OptimizationTableStats, OutputSeverity, PageRequest, PrivilegeCatalog,
+    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
+    RowUpdate, ScriptSession, ServerMessage, SessionInfo, TableInfo, TablePage, TableSchema,
+    TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
+    like_pattern,
 };
 use futures_util::TryStreamExt;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::{PgNotice, PgPool, PgPoolOptions, PgSeverity};
 use sqlx::{AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo};
 use sqlx::{Postgres, pool::PoolConnection};
 
@@ -284,6 +285,33 @@ impl ScriptSession for PostgresScriptSession {
     async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
         collect_results(&mut self.connection, sql).await
     }
+
+    /// The notices the server sent while running the statements (`PostgreServerOutputReader`):
+    /// each one's severity and primary message, in arrival order.
+    async fn read_server_output(&mut self) -> Result<Vec<ServerMessage>> {
+        Ok(self
+            .connection
+            .take_notices()
+            .iter()
+            .map(server_message)
+            .collect())
+    }
+}
+
+/// Maps a notice to the output viewer's record the way `PostgreServerOutputReader#dumpWarning`
+/// does: the severity of its `V` field and `getMessage()`, i.e. the primary message only.
+fn server_message(notice: &PgNotice) -> ServerMessage {
+    ServerMessage::new(
+        match notice.severity {
+            PgSeverity::Panic | PgSeverity::Fatal | PgSeverity::Error => OutputSeverity::Error,
+            PgSeverity::Warning => OutputSeverity::Warning,
+            PgSeverity::Notice => OutputSeverity::Notice,
+            PgSeverity::Debug => OutputSeverity::Debug,
+            PgSeverity::Info => OutputSeverity::Info,
+            PgSeverity::Log => OutputSeverity::Log,
+        },
+        notice.message.clone(),
+    )
 }
 
 #[async_trait]
@@ -305,8 +333,16 @@ impl Connection for PostgresConnection {
         database: Option<&str>,
     ) -> Result<Option<Box<dyn ScriptSession>>> {
         let pool = self.pool(database).await?;
-        let connection = pool.acquire().await.map_err(map_query_error)?;
+        let mut connection = pool.acquire().await.map_err(map_query_error)?;
+        // Notices stay on the physical connection until taken; drop whatever an earlier user of it
+        // left behind so it is not shown as this script's output.
+        connection.take_notices();
         Ok(Some(Box::new(PostgresScriptSession { connection })))
+    }
+
+    /// PostgreSQL reports its notices with all six severities (`PostgreOutputSeverity`).
+    fn output_severities(&self) -> &'static [OutputSeverity] {
+        &OutputSeverity::ALL
     }
 
     /// PostgreSQL resolves unqualified names through `search_path`, which is session state. Point
@@ -2140,7 +2176,36 @@ const POSTGRES_COLUMN_TYPES: [&str; 34] = [
 
 #[cfg(test)]
 mod tests {
-    use super::CatalogFeatures;
+    use super::{CatalogFeatures, OutputSeverity, PgSeverity, server_message};
+
+    #[test]
+    fn a_notice_keeps_its_severity_and_primary_message() {
+        let notice = |severity| sqlx::postgres::PgNotice {
+            severity,
+            code: "00000".to_string(),
+            message: "relation \"t\" does not exist, skipping".to_string(),
+        };
+        assert_eq!(
+            server_message(&notice(PgSeverity::Notice)).severity,
+            Some(OutputSeverity::Notice)
+        );
+        assert_eq!(
+            server_message(&notice(PgSeverity::Warning)).severity,
+            Some(OutputSeverity::Warning)
+        );
+        assert_eq!(
+            server_message(&notice(PgSeverity::Log)).severity,
+            Some(OutputSeverity::Log)
+        );
+        assert_eq!(
+            server_message(&notice(PgSeverity::Panic)).severity,
+            Some(OutputSeverity::Error)
+        );
+        assert_eq!(
+            server_message(&notice(PgSeverity::Notice)).text,
+            "relation \"t\" does not exist, skipping"
+        );
+    }
 
     #[test]
     fn catalog_features_follow_the_server_version() {

@@ -1356,6 +1356,7 @@ impl AppView {
             None
         };
 
+        let clear_output = self.sql_output_clear_before_execute;
         if let Some(tab) = self.queries.get_mut(index) {
             tab.running = true;
             tab.run_generation = Self::next_run_generation_token();
@@ -1366,6 +1367,11 @@ impl AppView {
             tab.last_run_at = Some(std::time::SystemTime::now());
             tab.run_cancel = Some(cancel.clone());
             tab.skipped_statements = skipped;
+            // DBeaver's CLEAR_OUTPUT_BEFORE_EXECUTE: the 输出 panel starts every run empty.
+            if clear_output {
+                tab.output.records.clear();
+                tab.output.unread = false;
+            }
         }
         // DBeaver's processQueries reveals the results area when a run starts.
         self.reveal_query_results(index);
@@ -1381,6 +1387,8 @@ impl AppView {
             let started = std::time::Instant::now();
             let mut outcomes: Vec<(String, std::time::Duration, Result<Vec<QueryResult>, Error>)> =
                 Vec::with_capacity(statements.len());
+            // Everything the servers said while running the statements, for the 输出 panel.
+            let mut server_output: Vec<dbear_core::ServerMessage> = Vec::new();
             let mut session = super::runsql::ScriptSessionGuard {
                 runtime: runtime.clone(),
                 session: None,
@@ -1510,12 +1518,19 @@ impl AppView {
                         .spawn(async move {
                             let mut active = active;
                             let result = active.execute_many(&sql).await;
-                            (result, active)
+                            // The server's messages of the statement (DBeaver's
+                            // `dumpQueryServerOutput` once the query is done), whether it
+                            // succeeded or not: what a PL/SQL block printed before raising is
+                            // what its author needs to see. A failed statement's error itself
+                            // goes to the 执行日志, and a driver never repeats it here.
+                            let output = active.read_server_output().await.unwrap_or_default();
+                            (result, output, active)
                         })
                         .await
                     {
-                        Ok((result, returned)) => {
+                        Ok((result, output, returned)) => {
                             session.restore(returned);
+                            server_output.extend(output);
                             result
                         }
                         Err(error) => Err(Error::other(error)),
@@ -1674,6 +1689,7 @@ impl AppView {
                     Ok(entries),
                     cx,
                 );
+                view.append_query_output(index, generation, &server_output, cx);
             });
         })
         .detach();

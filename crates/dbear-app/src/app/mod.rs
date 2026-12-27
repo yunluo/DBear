@@ -3226,6 +3226,12 @@ pub struct AppView {
     dashboard_run_generation: u64,
     /// The result 图表 view's X-column picker, shared by the active query tab's chart.
     query_chart_x_combo: Option<Entity<ComboBox>>,
+    /// The 输出 panel's filter field (shared by the query tabs; its text follows the active tab's
+    /// filter) and the tab it was built for.
+    query_output_filter: Option<Entity<TextInput>>,
+    query_output_filter_tab: Option<u64>,
+    /// The 输出 panel's scroll state (`SQLEditorOutputConsoleViewer.scrollToEnd`).
+    query_output_scroll: UniformListScrollHandle,
     /// The 实例监控 dashboard's state (selected connection, metric histories, polling).
     monitor: monitor::MonitorState,
     /// The 管理/系统信息 catalog page open in the main area (PostgreSQL connections), if any.
@@ -3693,6 +3699,10 @@ pub struct AppView {
     query_max_rows: u32,
     /// Stop a script at its first failing statement (Options → General).
     stop_on_error: bool,
+    /// Open the query editor's 输出 panel when the server sends new output (Options → SQL 编辑器).
+    sql_output_auto_show: bool,
+    /// Clear the 输出 panel before each query/script run (Options → SQL 编辑器).
+    sql_output_clear_before_execute: bool,
     /// Whether the SQL safety rules are enabled globally (Options → 安全); on by default.
     sql_safety_enabled: bool,
     /// Per-rule SQL safety level overrides keyed by rule id; missing rules keep their defaults.
@@ -3902,6 +3912,9 @@ pub struct AppView {
     options_query_max_rows: String,
     options_query_max_rows_input: Option<Entity<TextInput>>,
     options_stop_on_error: bool,
+    /// The staged SQL 编辑器 page 输出 panel switches, applied on OK.
+    options_sql_output_auto_show: bool,
+    options_sql_output_clear_before_execute: bool,
     /// The staged 安全 page master switch, applied on OK.
     options_sql_safety_enabled: bool,
     /// The staged 安全 page per-rule overrides, applied on OK.
@@ -4242,6 +4255,7 @@ mod props_bar;
 mod props_edit;
 mod query;
 mod query_editor;
+mod query_output;
 mod query_panels;
 mod query_view;
 pub(crate) mod redis_lex;
@@ -4717,6 +4731,9 @@ impl AppView {
             dashboard_run: resources::DashboardRunState::Idle,
             dashboard_run_generation: 0,
             query_chart_x_combo: None,
+            query_output_filter: None,
+            query_output_filter_tab: None,
+            query_output_scroll: UniformListScrollHandle::new(),
             monitor: monitor::MonitorState::default(),
             catalog_page: None,
             tree_folders_open: settings.tree_folders_open.iter().cloned().collect(),
@@ -4994,6 +5011,8 @@ impl AppView {
             max_statements_per_run: settings.max_statements_per_run,
             query_max_rows: settings.query_max_rows,
             stop_on_error: settings.stop_on_error,
+            sql_output_auto_show: settings.sql_output_auto_show,
+            sql_output_clear_before_execute: settings.sql_output_clear_before_execute,
             sql_safety_enabled: settings.sql_safety_enabled,
             sql_safety_rules: settings.sql_safety_rules.clone(),
             sql_safety_prompt: None,
@@ -5188,6 +5207,8 @@ impl AppView {
             options_query_max_rows: settings.query_max_rows.to_string(),
             options_query_max_rows_input: None,
             options_stop_on_error: settings.stop_on_error,
+            options_sql_output_auto_show: settings.sql_output_auto_show,
+            options_sql_output_clear_before_execute: settings.sql_output_clear_before_execute,
             options_sql_safety_enabled: settings.sql_safety_enabled,
             options_sql_safety_rules: settings.sql_safety_rules.clone(),
             options_copy_menu: None,
@@ -6012,6 +6033,8 @@ impl AppView {
             max_statements_per_run: self.max_statements_per_run,
             query_max_rows: self.query_max_rows,
             stop_on_error: self.stop_on_error,
+            sql_output_auto_show: self.sql_output_auto_show,
+            sql_output_clear_before_execute: self.sql_output_clear_before_execute,
             ai_api_style: self.ai_api_style.clone(),
             ai_base_url: self.ai_base_url.clone(),
             ai_model: self.ai_model.clone(),
@@ -6810,6 +6833,9 @@ impl AppView {
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.props_search_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
+        if let Some(input) = self.query_output_filter.as_ref() {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
         if let Some(dialog) = self.props_filter_dialog.as_ref() {
             for input in [&dialog.include_input, &dialog.exclude_input] {
                 input.update(cx, |input, cx| input.set_theme(theme, cx));
@@ -8984,5 +9010,92 @@ mod tests {
                 resources::DashboardRunState::Failed(_)
             ));
         });
+    }
+
+    /// Server output reaches the query tab's 输出 panel: it opens on the first message (DBeaver's
+    /// default), alerts the toolbar button instead when that is off, and the panel draws.
+    #[gpui_kit::test]
+    fn server_output_opens_and_feeds_the_query_output_panel(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-query-output-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+        let _cleanup = TempDirGuard(root.clone());
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        let (main_handle, view) = open_test_window(cx, size(px(1100.0), px(720.0)), view);
+        view.update(cx, |app, cx| app.open_new_query(cx));
+
+        let messages = vec![
+            dbear_core::ServerMessage::new(dbear_core::OutputSeverity::Notice, "first"),
+            dbear_core::ServerMessage::new(None, "second"),
+        ];
+        view.update(cx, |app, cx| {
+            assert!(app.sql_output_auto_show, "DBeaver's default");
+            let generation = app.queries[0].run_generation;
+            app.append_query_output(0, generation, &messages, cx);
+            // A run that was superseded meanwhile does not feed the panel.
+            app.append_query_output(0, generation + 1, &messages, cx);
+
+            let tab = &app.queries[0];
+            assert_eq!(tab.output.records.len(), 2);
+            assert_eq!(tab.output.records[0].line, "first");
+            assert_eq!(
+                tab.output.records[0].severity,
+                Some(dbear_core::OutputSeverity::Notice)
+            );
+            assert!(tab.output.records[1].severity.is_none());
+            assert_eq!(
+                tab.active_extra_panel,
+                Some(SqlExtraPanel::Output),
+                "the panel opened on the new output"
+            );
+            assert!(!tab.output.unread);
+        });
+        cx.update_window(main_handle, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .expect("the output panel draws");
+
+        view.update(cx, |app, cx| {
+            // With the automatic opening off, new output alerts the toolbar button instead.
+            app.sql_output_auto_show = false;
+            app.toggle_sql_extra_panel(0, SqlExtraPanel::Output, cx);
+            let generation = app.queries[0].run_generation;
+            app.append_query_output(0, generation, &messages, cx);
+            let tab = &app.queries[0];
+            assert_eq!(tab.output.records.len(), 4);
+            assert!(tab.output.unread, "the button stays alerted");
+            assert_eq!(tab.active_extra_panel, None, "the panel stays closed");
+
+            // Opening it clears the alert, as does clearing the console.
+            app.toggle_sql_extra_panel(0, SqlExtraPanel::Output, cx);
+            assert!(!app.queries[0].output.unread);
+            app.clear_query_output(0, cx);
+            assert!(app.queries[0].output.records.is_empty());
+
+            // An engine without severities (SQLite) reports none, so the filter row hides its
+            // severity filter.
+            assert!(app.query_output_severities(0).is_empty());
+        });
+        cx.update_window(main_handle, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .expect("the emptied output panel draws");
     }
 }

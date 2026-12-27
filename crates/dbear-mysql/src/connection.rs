@@ -7,11 +7,12 @@ use dbear_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterCondition, FilterConjunction, FilterNode,
     FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, MetadataHit, MetadataHitKind,
-    MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
-    TriggerDef, UserAccount, UserDetails, UserEdit, ViewDetails, ViewEdit, format_member_list,
-    is_member_list_type, is_numeric_type, like_pattern, parse_member_list,
+    MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, OutputSeverity, PageRequest,
+    PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind,
+    RowInsert, RowUpdate, ScriptSession, ServerMessage, TableInfo, TableOptions, TablePage,
+    TableSchema, TableStatus, TriggerDef, UserAccount, UserDetails, UserEdit, ViewDetails,
+    ViewEdit, format_member_list, is_member_list_type, is_numeric_type, like_pattern,
+    parse_member_list,
 };
 use futures_util::TryStreamExt;
 use sqlx::mysql::{MySqlColumn, MySqlRow};
@@ -22,6 +23,49 @@ use sqlx::{
 use sqlx::{MySql, MySqlConnection, MySqlPool, pool::PoolConnection};
 
 use crate::engine::Engine;
+
+/// The levels `SHOW WARNINGS` reports: `Note`, `Warning` and `Error`.
+const MYSQL_OUTPUT_SEVERITIES: [OutputSeverity; 3] = [
+    OutputSeverity::Info,
+    OutputSeverity::Warning,
+    OutputSeverity::Error,
+];
+
+/// Reads the last statement's warnings and notes when it produced any (`warnings` is the count
+/// from its OK/EOF packet) and resets the count, so a second call adds nothing.
+async fn read_warnings(
+    connection: &mut MySqlConnection,
+    warnings: &mut u16,
+) -> Result<Vec<ServerMessage>> {
+    if *warnings == 0 {
+        return Ok(Vec::new());
+    }
+    *warnings = 0;
+    let rows = match sqlx::raw_sql("SHOW WARNINGS")
+        .fetch_all(&mut *connection)
+        .await
+    {
+        Ok(rows) => rows,
+        // A proxy that rejects `SHOW WARNINGS` is not a reason to fail the query; the run
+        // itself already succeeded.
+        Err(error) => return Err(map_query_error(error)),
+    };
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let text = column_text(row, &["Message"])?;
+            Some(ServerMessage::new(
+                match column_text(row, &["Level"]).as_deref() {
+                    Some("Note") => Some(OutputSeverity::Info),
+                    Some("Warning") => Some(OutputSeverity::Warning),
+                    Some("Error") => Some(OutputSeverity::Error),
+                    _ => None,
+                },
+                text,
+            ))
+        })
+        .collect())
+}
 
 pub struct MysqlConnection {
     pub(crate) pool: MySqlPool,
@@ -771,16 +815,31 @@ impl MysqlConnection {
 /// `USE` in effect for every statement in the run.
 struct MySqlScriptSession {
     connection: PoolConnection<MySql>,
+    /// The warning count of the last statement that ran (the `warning_count` of its OK/EOF
+    /// packet). The server keeps the diagnostics area of one statement only, so `SHOW WARNINGS`
+    /// must be the very next statement; the count says whether it is worth the round trip.
+    warnings: u16,
 }
 
 #[async_trait]
 impl ScriptSession for MySqlScriptSession {
     async fn execute(&mut self, sql: &str) -> Result<QueryResult> {
-        execute_one(&mut self.connection, sql).await
+        self.warnings = 0;
+        let result = execute_one_counted(&mut self.connection, sql, &mut self.warnings).await;
+        result.inspect_err(|_| self.warnings = 0)
     }
 
     async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
-        fetch_results(&mut self.connection, sql).await
+        self.warnings = 0;
+        let result = fetch_results_counted(&mut self.connection, sql, &mut self.warnings).await;
+        result.inspect_err(|_| self.warnings = 0)
+    }
+
+    /// The warnings and notes of the last statement (Connector/J's `getWarnings()` runs the same
+    /// `SHOW WARNINGS`). A failed statement's error is reported as the query error and is not
+    /// repeated here.
+    async fn read_server_output(&mut self) -> Result<Vec<ServerMessage>> {
+        read_warnings(&mut self.connection, &mut self.warnings).await
     }
 }
 
@@ -809,7 +868,15 @@ impl Connection for MysqlConnection {
                 .await
                 .map_err(map_query_error)?;
         }
-        Ok(Some(Box::new(MySqlScriptSession { connection })))
+        Ok(Some(Box::new(MySqlScriptSession {
+            connection,
+            warnings: 0,
+        })))
+    }
+
+    /// MySQL reports notes, warnings and errors of a statement (`SHOW WARNINGS`).
+    fn output_severities(&self) -> &'static [OutputSeverity] {
+        &MYSQL_OUTPUT_SEVERITIES
     }
 
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>> {
@@ -4157,6 +4224,16 @@ where
 /// Run `sql` (one statement or a script) and decode every result set it returns, pairing each with
 /// its statement when the counts line up.
 async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Vec<QueryResult>> {
+    fetch_results_counted(connection, sql, &mut 0).await
+}
+
+/// [`fetch_results`], also reporting the warning count of the last statement that ran.
+async fn fetch_results_counted(
+    connection: &mut MySqlConnection,
+    sql: &str,
+    last_warnings: &mut u16,
+) -> Result<Vec<QueryResult>> {
+    *last_warnings = 0;
     // MySQL's protocol reports `SERVER_MORE_RESULTS_EXISTS` after each statement, which sqlx
     // surfaces through `fetch_many` as an `Either::Left` boundary between result sets. That is
     // what lets one script return several result sets without us having to split it (the server
@@ -4175,6 +4252,7 @@ async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Ve
     while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
         match item {
             Either::Left(done) => {
+                *last_warnings = done.warnings();
                 let has_result_set = !columns.is_empty() || !rows.is_empty();
                 results.push(QueryResult {
                     statement: String::new(),
@@ -4239,6 +4317,16 @@ async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Ve
 
 /// Run one statement (the caller has already selected the database) and decode its single result.
 async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<QueryResult> {
+    execute_one_counted(connection, sql, &mut 0).await
+}
+
+/// [`execute_one`], also reporting the statement's warning count.
+async fn execute_one_counted(
+    connection: &mut MySqlConnection,
+    sql: &str,
+    last_warnings: &mut u16,
+) -> Result<QueryResult> {
+    *last_warnings = 0;
     if returns_result_set(sql) {
         let limit = dbear_core::query_row_limit();
         let mut stream =
@@ -4250,24 +4338,27 @@ async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<Quer
         // must not be left mid-response for its next user) but dropped, so memory stays bounded.
         let mut truncated = false;
         while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
-            if let Either::Right(row) = item {
-                if columns.is_empty() && decoded.is_empty() {
-                    columns = columns_from_row(&row);
-                    kinds = cell_kinds(&row);
+            match item {
+                Either::Left(done) => *last_warnings = done.warnings(),
+                Either::Right(row) => {
+                    if columns.is_empty() && decoded.is_empty() {
+                        columns = columns_from_row(&row);
+                        kinds = cell_kinds(&row);
+                    }
+                    if limit > 0 && decoded.len() >= limit as usize {
+                        truncated = true;
+                        continue;
+                    }
+                    let mut values = Vec::with_capacity(columns.len());
+                    for index in 0..columns.len() {
+                        values.push(decode_cell_typed(
+                            &row,
+                            index,
+                            kinds.get(index).copied().unwrap_or(CellKind::Raw),
+                        ));
+                    }
+                    decoded.push(values);
                 }
-                if limit > 0 && decoded.len() >= limit as usize {
-                    truncated = true;
-                    continue;
-                }
-                let mut values = Vec::with_capacity(columns.len());
-                for index in 0..columns.len() {
-                    values.push(decode_cell_typed(
-                        &row,
-                        index,
-                        kinds.get(index).copied().unwrap_or(CellKind::Raw),
-                    ));
-                }
-                decoded.push(values);
             }
         }
         drop(stream);
@@ -4290,6 +4381,7 @@ async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<Quer
             .execute(&mut *connection)
             .await
             .map_err(map_query_error)?;
+        *last_warnings = result.warnings();
         Ok(QueryResult {
             statement: sql.to_string(),
             columns: Vec::new(),

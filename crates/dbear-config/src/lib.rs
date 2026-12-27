@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 32;
+const SETTINGS_VERSION: u32 = 33;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -904,6 +904,14 @@ struct SettingsFile {
     /// Stop a script at its first failing statement (off: run the rest and report each).
     #[serde(default)]
     stop_on_error: bool,
+    /// Open the query editor's 输出 panel when the server sends new output (DBeaver's
+    /// `OUTPUT_PANEL_AUTO_SHOW`, on by default).
+    #[serde(default = "default_true")]
+    sql_output_auto_show: bool,
+    /// Clear the 输出 panel before each query/script run (DBeaver's
+    /// `CLEAR_OUTPUT_BEFORE_EXECUTE`, off by default).
+    #[serde(default)]
+    sql_output_clear_before_execute: bool,
     /// AI assistant provider API mode: `"auto"`, `"chat"` or `"responses"`.
     #[serde(default = "default_ai_api_style")]
     ai_api_style: String,
@@ -1191,6 +1199,10 @@ pub struct AppSettings {
     pub query_max_rows: u32,
     /// Stop a script at its first failing statement (off: run the rest and report each).
     pub stop_on_error: bool,
+    /// Open the query editor's 输出 panel when the server sends new output.
+    pub sql_output_auto_show: bool,
+    /// Clear the 输出 panel before each query/script run.
+    pub sql_output_clear_before_execute: bool,
     /// AI assistant provider API mode: `"auto"`, `"chat"` (Chat Completions) or `"responses"`.
     pub ai_api_style: String,
     /// OpenAI-compatible base URL (the part before `/chat/completions` or `/responses`).
@@ -1272,6 +1284,8 @@ impl Default for AppSettings {
             max_statements_per_run: DEFAULT_MAX_STATEMENTS,
             query_max_rows: DEFAULT_QUERY_MAX_ROWS,
             stop_on_error: false,
+            sql_output_auto_show: true,
+            sql_output_clear_before_execute: false,
             ai_api_style: default_ai_api_style(),
             ai_base_url: default_ai_base_url(),
             ai_model: default_ai_model(),
@@ -1763,6 +1777,8 @@ impl ConfigStore {
             max_statements_per_run: file.max_statements_per_run,
             query_max_rows: file.query_max_rows,
             stop_on_error: file.stop_on_error,
+            sql_output_auto_show: file.sql_output_auto_show,
+            sql_output_clear_before_execute: file.sql_output_clear_before_execute,
             ai_api_style: file.ai_api_style,
             ai_base_url: file.ai_base_url,
             ai_model: file.ai_model,
@@ -1840,6 +1856,8 @@ impl ConfigStore {
             max_statements_per_run: settings.max_statements_per_run,
             query_max_rows: settings.query_max_rows,
             stop_on_error: settings.stop_on_error,
+            sql_output_auto_show: settings.sql_output_auto_show,
+            sql_output_clear_before_execute: settings.sql_output_clear_before_execute,
             ai_api_style: settings.ai_api_style.clone(),
             ai_base_url: settings.ai_base_url.clone(),
             ai_model: settings.ai_model.clone(),
@@ -2287,6 +2305,22 @@ mod tests {
             serde_json::from_str(r#"{ "version": 28, "grid_find_all_interactive": false }"#)
                 .expect("parse v28");
         assert!(!chosen.grid_find_all_interactive);
+    }
+
+    #[test]
+    fn server_output_settings_default_like_dbeaver_and_keep_a_saved_choice() {
+        // A file written before the switches existed: the 输出 panel opens on new server output
+        // and is not cleared before a run, as DBeaver defaults to.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 32 }"#).expect("parse v32");
+        assert!(older.sql_output_auto_show);
+        assert!(!older.sql_output_clear_before_execute);
+
+        let chosen: SettingsFile = serde_json::from_str(
+            r#"{ "version": 33, "sql_output_auto_show": false, "sql_output_clear_before_execute": true }"#,
+        )
+        .expect("parse v33");
+        assert!(!chosen.sql_output_auto_show);
+        assert!(chosen.sql_output_clear_before_execute);
     }
 
     #[test]

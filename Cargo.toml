@@ -19,7 +19,13 @@ members = [
     "tools/dbbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
-exclude = ["vendor/sqlx-mysql", "vendor/sqlx-sqlite", "vendor/oracledb"]
+exclude = [
+    "vendor/sqlx-mysql",
+    "vendor/sqlx-postgres",
+    "vendor/sqlx-sqlite",
+    "vendor/tiberius",
+    "vendor/oracledb",
+]
 
 [workspace.package]
 version = "0.1.34"
@@ -161,6 +167,14 @@ sqlx-mysql = { path = "vendor/sqlx-mysql" }
 # 0.9.1), so the bundled SQLite picks up the RUSTSEC-2026-0459 fix in libsqlite3-sys 0.39+.
 # See `vendor/sqlx-sqlite/DBEAR_PATCHES.md`.
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
+# sqlx-postgres 0.9.0 with the server's NOTICE messages handed to the caller
+# (`PgConnection::take_notices`), which upstream only logs. They are the 数据库服务器输出 the query
+# editor's 输出 panel shows. See `vendor/sqlx-postgres/DBEAR_PATCHES.md`.
+sqlx-postgres = { path = "vendor/sqlx-postgres" }
+# tiberius 0.13.0 with the server's INFO tokens (`PRINT`, low-severity `RAISERROR`) collected by
+# `QueryStream::take_messages`, which upstream decodes and drops. See
+# `vendor/tiberius/DBEAR_PATCHES.md`.
+tiberius = { path = "vendor/tiberius" }
 # oracledb 26.0.0-beta.6 with legacy 10G (0x939) password-verifier support for databases/users
 # that only carry the old DES verifier. See `vendor/oracledb/DBEAR_PATCHES.md`.
 oracledb = { path = "vendor/oracledb" }

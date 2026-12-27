@@ -196,6 +196,7 @@ impl MySqlConnection {
                     let done = MySqlQueryResult {
                         rows_affected,
                         last_insert_id: ok.last_insert_id,
+                        warnings: ok.warnings,
                     };
 
                     r#yield!(Either::Left(done));
@@ -225,20 +226,21 @@ impl MySqlConnection {
                     let packet = self.inner.stream.recv_packet().await?;
 
                     if packet[0] == 0xfe {
-                        let (rows_affected, last_insert_id, status) = if packet.len() < 9 {
+                        let (rows_affected, last_insert_id, status, warnings) = if packet.len() < 9 {
                             // EOF packet
                             let eof = packet.eof(self.inner.stream.capabilities)?;
-                            (0, 0, eof.status)
+                            (0, 0, eof.status, eof.warnings)
                         } else {
                             // OK packet
                             let ok = packet.ok()?;
-                            (ok.affected_rows, ok.last_insert_id, ok.status)
+                            (ok.affected_rows, ok.last_insert_id, ok.status, ok.warnings)
                         };
 
                         self.inner.status_flags = status;
                         r#yield!(Either::Left(MySqlQueryResult {
                             rows_affected,
                             last_insert_id,
+                            warnings,
                         }));
 
                         if status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {

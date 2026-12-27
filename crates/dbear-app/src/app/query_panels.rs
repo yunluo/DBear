@@ -538,6 +538,10 @@ impl AppView {
         } else {
             query.extra_panels.push(panel);
             query.active_extra_panel = Some(panel);
+            // Showing the 输出 panel clears its toolbar alert (`updateOutputViewerIcon(false)`).
+            if panel == SqlExtraPanel::Output {
+                query.output.unread = false;
+            }
             if panel == SqlExtraPanel::Variables {
                 self.query_variables_cache.remove(&query.id);
             }
@@ -556,6 +560,9 @@ impl AppView {
         };
         if query.extra_panels.contains(&panel) {
             query.active_extra_panel = Some(panel);
+            if panel == SqlExtraPanel::Output {
+                query.output.unread = false;
+            }
             cx.notify();
         }
     }
@@ -834,6 +841,9 @@ impl AppView {
                 .is_some();
         let run_enabled = is_sql && has_connection && !running;
         let open_panels = query.extra_panels.clone();
+        // Output that arrived while the 输出 panel is closed alerts its button
+        // (`updateOutputViewerIcon(true)`, `IMG_OUTPUT_ALERT`).
+        let output_unread = query.output.unread;
         let shortcut = |id: &str, fallback: &str| match self.command_shortcut_label(id, os) {
             Some(shortcut) => format!(" ({shortcut})"),
             None => fallback.to_string(),
@@ -928,7 +938,11 @@ impl AppView {
                     "query-side-panel-{}-{query_index}",
                     panel.command_id()
                 )),
-                panel.icon(),
+                if panel == SqlExtraPanel::Output && output_unread {
+                    "icons/page_output_alert.svg"
+                } else {
+                    panel.icon()
+                },
                 t!(panel.tooltip_key()).to_string(),
                 true,
                 active,
@@ -1097,7 +1111,7 @@ impl AppView {
         }
 
         let body = match active {
-            SqlExtraPanel::Output => self.render_query_output_panel(),
+            SqlExtraPanel::Output => self.render_query_output_panel(query_index, cx),
             SqlExtraPanel::ExecutionLog => self.render_query_log_panel(query_index),
             SqlExtraPanel::Variables => self.render_query_variables_panel(query_index),
             SqlExtraPanel::Outline => self.render_query_outline_panel(query_index, cx),
@@ -1127,26 +1141,6 @@ impl AppView {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// 输出 (`SQLEditorOutputViewer`): the database server output console. DBear's drivers do not
-    /// surface server notices yet, so an empty console shows the same empty area (and errors are
-    /// listed in 执行日志, as in DBeaver).
-    fn render_query_output_panel(&self) -> AnyElement {
-        let theme = self.theme;
-        div()
-            .id("query-output-panel")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .p_2()
-            .overflow_y_scroll()
-            .font_family("Consolas")
-            .text_size(px(11.5))
-            .text_color(rgb(theme.text_muted))
-            .child(t!("query.panel.output_empty").to_string())
-            .into_any_element()
     }
 
     /// 执行日志 (`SQLLogPanel` / `QueryLogViewer`): the last run's statements with Time, Type,

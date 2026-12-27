@@ -7,12 +7,13 @@ use dbear_core::{
     DatabaseOptions, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef, IndexDef,
     MetadataHit, MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow,
     PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
-    RoutineKind, RowInsert, RowUpdate, ServerSecurableGrant, TableInfo, TableOptions, TablePage,
-    TableSchema, TableStatus, TriggerDef, UniqueKeyDef, UserAccount, UserDetails, UserEdit,
-    UserEditSection, UserMapping, ViewDetails, ViewEdit, ViewInfo, like_pattern,
+    RoutineKind, RowInsert, RowUpdate, ScriptSession, ServerMessage, ServerSecurableGrant,
+    TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UniqueKeyDef,
+    UserAccount, UserDetails, UserEdit, UserEditSection, UserMapping, ViewDetails, ViewEdit,
+    ViewInfo, like_pattern,
 };
 use futures_util::TryStreamExt;
-use tiberius::{QueryItem, Row, ToSql};
+use tiberius::{QueryItem, Row, ToSql, TokenInfo};
 
 use crate::driver::map_query_error;
 use crate::helpers::{
@@ -880,34 +881,27 @@ impl Connection for SqlServerConnection {
         if let Some(database) = database {
             use_database(&mut client, database).await?;
         }
-        let statements = split_statements(sql);
-        if statements.is_empty() {
-            return Ok(vec![empty_result(sql.trim().to_string())]);
+        run_script(&mut client, sql, &mut Vec::new()).await
+    }
+
+    /// Pin one pooled client for the whole script, so `USE`, `SET` and an open transaction
+    /// apply to every statement of the run (and the server's messages can be read from it).
+    async fn script_session(
+        &self,
+        database: Option<&str>,
+    ) -> Result<Option<Box<dyn ScriptSession>>> {
+        let mut client = self
+            .pool
+            .get_owned()
+            .await
+            .map_err(|error| Error::Connection(error.to_string()))?;
+        if let Some(database) = database {
+            use_database(&mut client, database).await?;
         }
-        if needs_single_batch(&statements) {
-            // A script that declares batch-scoped variables cannot be split across
-            // round-trips; run it whole (without the client-side `GO` lines) and return one
-            // result per result set.
-            return run_batch_sets(&mut client, &statements.join(";\n")).await;
-        }
-        // A single statement the splitter could not divide —several `SELECT`s without
-        // semicolons, which SQL Server runs as one batch —still carries every result set.
-        if statements.len() == 1 && returns_result_set(&statements[0]) {
-            return run_batch_sets(&mut client, &statements[0]).await;
-        }
-        let mut results = Vec::with_capacity(statements.len());
-        for statement in &statements {
-            match run_statement(&mut client, statement, &[]).await {
-                Ok(result) => results.push(result),
-                Err(error) => {
-                    // The same reset as `execute_query`: a failed plan run must not leave
-                    // SHOWPLAN_ALL on the pooled client.
-                    let _ = run_statement(&mut client, "SET SHOWPLAN_ALL OFF", &[]).await;
-                    return Err(error);
-                }
-            }
-        }
-        Ok(results)
+        Ok(Some(Box::new(SqlServerScriptSession {
+            client,
+            messages: Vec::new(),
+        })))
     }
 
     async fn create_database(&self, name: &str, options: &DatabaseOptions) -> Result<()> {
@@ -2320,7 +2314,14 @@ pub(crate) async fn run_statement(
     sql: &str,
     params: &[Option<String>],
 ) -> Result<QueryResult> {
-    run_statement_with_limit(client, sql, params, dbear_core::query_row_limit()).await
+    run_statement_collecting(
+        client,
+        sql,
+        params,
+        dbear_core::query_row_limit(),
+        &mut Vec::new(),
+    )
+    .await
 }
 
 /// [`run_statement`] with an explicit row cap; `0` reads every row (used by table paging, whose
@@ -2330,6 +2331,18 @@ async fn run_statement_with_limit(
     sql: &str,
     params: &[Option<String>],
     limit: u32,
+) -> Result<QueryResult> {
+    run_statement_collecting(client, sql, params, limit, &mut Vec::new()).await
+}
+
+/// [`run_statement_with_limit`], also collecting the server's informational messages (`PRINT`,
+/// low-severity `RAISERROR`, ...) the response carried, in arrival order.
+async fn run_statement_collecting(
+    client: &mut SqlClient,
+    sql: &str,
+    params: &[Option<String>],
+    limit: u32,
+    messages: &mut Vec<TokenInfo>,
 ) -> Result<QueryResult> {
     let binds: Vec<&dyn ToSql> = params.iter().map(|value| value as &dyn ToSql).collect();
     if returns_result_set(sql) {
@@ -2364,6 +2377,7 @@ async fn run_statement_with_limit(
                 }
             }
         }
+        messages.extend(stream.take_messages());
         // A statement classified by its leading keyword may still send no result set at all
         // (`SET NOCOUNT ON`, `DECLARE @x INT`); only the metadata the server actually sent
         // decides, so no empty result tab is opened for those.
@@ -2379,10 +2393,11 @@ async fn run_statement_with_limit(
             truncated,
         })
     } else if is_dml(sql) || !params.is_empty() {
-        let result = client
+        let mut result = client
             .execute(Cow::Borrowed(sql), &binds)
             .await
             .map_err(map_query_error)?;
+        messages.extend(result.take_messages());
         Ok(QueryResult {
             statement: sql.to_string(),
             columns: Vec::new(),
@@ -2427,6 +2442,7 @@ async fn run_statement_with_limit(
                 }
             }
         }
+        messages.extend(stream.take_messages());
         // A statement the leading keyword did not recognise can still carry a result set the
         // server sent (`DBCC USEROPTIONS`, `FETCH` from a cursor, an `EXEC` inside a comment-prefixed
         // batch, ...). The metadata decides, so its rows reach the grid instead of being dropped
@@ -2457,6 +2473,15 @@ fn needs_single_batch(statements: &[String]) -> bool {
 /// `DONE` row counts are not exposed by the batch path, so DML-only scripts yield a single
 /// empty result.
 async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryResult>> {
+    run_batch_sets_collecting(client, sql, &mut Vec::new()).await
+}
+
+/// [`run_batch_sets`], also collecting the server's informational messages.
+async fn run_batch_sets_collecting(
+    client: &mut SqlClient,
+    sql: &str,
+    messages: &mut Vec<TokenInfo>,
+) -> Result<Vec<QueryResult>> {
     let limit = dbear_core::query_row_limit();
     let mut stream = client
         .simple_query(Cow::Borrowed(sql))
@@ -2493,6 +2518,7 @@ async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryRe
             }
         }
     }
+    messages.extend(stream.take_messages());
     if let Some(previous) = current.take() {
         results.push(previous);
     }
@@ -2500,6 +2526,99 @@ async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryRe
         results.push(empty_result(sql.trim().to_string()));
     }
     Ok(results)
+}
+
+/// Run a script as the query editor asks for it (one [`QueryResult`] per statement that produced
+/// a result set, every statement's rows in order), on `client`. A script that declares
+/// batch-scoped variables cannot be split across round trips, so it is sent whole (without the
+/// client-side `GO` lines); a single statement the splitter could not divide — several `SELECT`s
+/// without semicolons, which SQL Server runs as one batch — still carries every result set.
+async fn run_script(
+    client: &mut SqlClient,
+    sql: &str,
+    messages: &mut Vec<TokenInfo>,
+) -> Result<Vec<QueryResult>> {
+    let statements = split_statements(sql);
+    if statements.is_empty() {
+        return Ok(vec![empty_result(sql.trim().to_string())]);
+    }
+    if needs_single_batch(&statements) {
+        return run_batch_sets_collecting(client, &statements.join(";\n"), messages).await;
+    }
+    if statements.len() == 1 && returns_result_set(&statements[0]) {
+        return run_batch_sets_collecting(client, &statements[0], messages).await;
+    }
+    let limit = dbear_core::query_row_limit();
+    let mut results = Vec::with_capacity(statements.len());
+    for statement in &statements {
+        match run_statement_collecting(client, statement, &[], limit, messages).await {
+            Ok(result) => results.push(result),
+            Err(error) => {
+                // A failed plan run (`SET SHOWPLAN_ALL ON …`) leaves the session returning plans;
+                // reset it before the client goes back, or every later query on it would return a
+                // plan instead of rows.
+                let _ = run_statement(client, "SET SHOWPLAN_ALL OFF", &[]).await;
+                return Err(error);
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// A pinned SQL Server client for running a script statement by statement (see
+/// [`dbear_core::ScriptSession`]), which also keeps the server's messages of the statements run.
+struct SqlServerScriptSession {
+    client: bb8::PooledConnection<'static, ConnectionManager>,
+    /// The `INFO` tokens of the statements run so far and not yet read by the caller.
+    messages: Vec<TokenInfo>,
+}
+
+#[async_trait]
+impl ScriptSession for SqlServerScriptSession {
+    async fn execute(&mut self, sql: &str) -> Result<QueryResult> {
+        let limit = dbear_core::query_row_limit();
+        let result =
+            run_statement_collecting(&mut self.client, sql, &[], limit, &mut self.messages).await;
+        if result.is_err() {
+            // The same reset as `run_script`: a failed plan run must not leave SHOWPLAN_ALL on.
+            let _ = run_statement(&mut self.client, "SET SHOWPLAN_ALL OFF", &[]).await;
+        }
+        result
+    }
+
+    async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
+        run_script(&mut self.client, sql, &mut self.messages).await
+    }
+
+    /// The server's informational messages of the statements run so far: `PRINT` text and
+    /// low-severity `RAISERROR` (DBeaver's `DefaultServerOutputReader` shows the same text).
+    async fn read_server_output(&mut self) -> Result<Vec<ServerMessage>> {
+        Ok(std::mem::take(&mut self.messages)
+            .iter()
+            .flat_map(server_messages)
+            .collect())
+    }
+}
+
+/// One informational message as the output viewer lists it. A message raised with a number
+/// (`RAISERROR('…', 10, 1)`, a server notice such as a changed database context) is preceded by
+/// its location line, the way SQL Server and its JDBC driver print it; `PRINT` has no number
+/// (0) and shows its text alone.
+fn server_messages(info: &TokenInfo) -> Vec<ServerMessage> {
+    let mut messages = Vec::new();
+    if info.number != 0 {
+        let mut location = format!(
+            "Msg {}, Level {}, State {}, ",
+            info.number, info.class, info.state
+        );
+        if !info.procedure.is_empty() {
+            location.push_str(&format!("Procedure {}, ", info.procedure));
+        }
+        location.push_str(&format!("Line {}", info.line));
+        messages.push(ServerMessage::new(None, location));
+    }
+    messages.push(ServerMessage::new(None, info.message.clone()));
+    messages
 }
 
 fn decode_row(row: &Row) -> Vec<CellValue> {
@@ -3559,6 +3678,34 @@ fn page_order(page: &PageRequest) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn print_shows_its_text_and_a_numbered_message_its_location_first() {
+        let info = |number: u32, class: u8, message: &str, procedure: &str, line: u32| TokenInfo {
+            number,
+            state: 1,
+            class,
+            message: message.to_string(),
+            server: String::new(),
+            procedure: procedure.to_string(),
+            line,
+        };
+        let printed = server_messages(&info(0, 0, "hello", "", 3));
+        assert_eq!(printed.len(), 1, "PRINT carries no location line");
+        assert_eq!(printed[0].severity, None);
+        assert_eq!(printed[0].text, "hello");
+
+        let raised = server_messages(&info(50000, 10, "halfway", "", 7));
+        assert_eq!(raised.len(), 2);
+        assert_eq!(raised[0].text, "Msg 50000, Level 10, State 1, Line 7");
+        assert_eq!(raised[1].text, "halfway");
+
+        let in_procedure = server_messages(&info(50001, 10, "x", "dbo.audit", 12));
+        assert_eq!(
+            in_procedure[0].text,
+            "Msg 50001, Level 10, State 1, Procedure dbo.audit, Line 12"
+        );
+    }
 
     #[test]
     fn an_unsorted_page_uses_a_constant_order() {

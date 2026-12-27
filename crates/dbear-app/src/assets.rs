@@ -427,6 +427,9 @@ impl AssetSource for Assets {
                 Some(include_bytes!("../assets/icons/page_explain_plan.svg"))
             }
             "icons/page_output.svg" => Some(include_bytes!("../assets/icons/page_output.svg")),
+            "icons/page_output_alert.svg" => {
+                Some(include_bytes!("../assets/icons/page_output_alert.svg"))
+            }
             "icons/page_error.svg" => Some(include_bytes!("../assets/icons/page_error.svg")),
             "icons/variable.svg" => Some(include_bytes!("../assets/icons/variable.svg")),
             "icons/toggle_outline.svg" => {

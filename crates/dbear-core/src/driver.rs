@@ -12,6 +12,7 @@ use crate::model::{
     MetadataSearch, ObjectCreate, ObjectDump, ObjectNamespace, OptimizationSnapshot, PageRequest,
     QueryResult, RowInsert, RowUpdate, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus,
 };
+use crate::output::{OutputSeverity, ServerMessage};
 use crate::properties::{PrivilegeAction, TableProperties, TablePropertyChanges};
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
 use crate::user::{
@@ -325,6 +326,13 @@ pub trait ScriptSession: Send {
     async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
         Ok(vec![self.execute(sql).await?])
     }
+
+    /// Reads the server output the statements run so far on this session produced (DBeaver's
+    /// `DBCServerOutputReader#readServerOutput`) and takes it: a second call without a statement in
+    /// between returns nothing. The default is empty, for engines without server output.
+    async fn read_server_output(&mut self) -> Result<Vec<ServerMessage>> {
+        Ok(Vec::new())
+    }
 }
 
 /// What a live stream from the server should watch.
@@ -497,6 +505,13 @@ pub trait Connection: Send + Sync {
         _schema: Option<&str>,
     ) -> Result<Option<Box<dyn ScriptSession>>> {
         self.script_session(database).await
+    }
+
+    /// The severities this engine's server output can carry. The output viewer offers them as
+    /// filters (DBeaver `DBCServerOutputReaderExt#getSupportedSeverities`); empty for engines
+    /// whose output has no severity.
+    fn output_severities(&self) -> &'static [OutputSeverity] {
+        &[]
     }
 
     /// Create a database with the given engine-agnostic options. Fields the engine does not use

@@ -57,7 +57,12 @@ it verbatim; every change since is listed here. Licence: MIT OR Apache-2.0 (the 
     that statement is now logged and skipped; the `SET NAMES` statement that follows is still
     required, so a dead connection still fails the login. `MySqlConnection::session_settings_rejected`
     exposes the rejection, and DBear uses it to put the pool on the text protocol: such a server
-    (OceanBase 3.x) also disables `COM_STMT_PREPARE` (issue #62).
+   (OceanBase 3.x) also disables `COM_STMT_PREPARE` (issue #62).
+11. **The statement's warning count** (`src/query_result.rs`, `src/connection/executor.rs`).
+    `MySqlQueryResult` keeps the `warnings` count of the OK/EOF packet that ended the statement
+    and exposes it as `MySqlQueryResult::warnings()`. It is what lets a driver run `SHOW WARNINGS`
+    (an extra round trip) only when the statement produced warnings or notes, as Connector/J does
+    for JDBC `getWarnings()`.
 
 ## Removing it
 
