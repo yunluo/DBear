@@ -2998,16 +2998,19 @@ enum MainTab {
     History,
     /// A dashboard entry's detail page (read-only this round; chart rendering comes later).
     Dashboard,
+    /// The AI assistant chat page (read-only schema context; SQL is never executed from here).
+    Ai,
 }
 
 // The DBeaver-style toolbar's page buttons. 表/视图/函数 are not here — the navigator tree
 // carries those categories (DBeaver has no object-list ribbon either); the rest are management
 // pages with no tree entry of their own.
-const MAIN_TABS: [(MainTab, &str, &str); 4] = [
+const MAIN_TABS: [(MainTab, &str, &str); 5] = [
     (MainTab::Users, "icons/user.svg", "main.users"),
     (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),
     (MainTab::History, "icons/activity.svg", "main.history"),
+    (MainTab::Ai, "icons/zap.svg", "main.ai"),
 ];
 
 /// Default and clamp widths of the drag-resizable side panes.
@@ -3074,6 +3077,8 @@ enum OptionsSection {
     Shortcuts,
     /// The 表格 page: grid display preferences (the field-comment toggle).
     Grid,
+    /// The AI assistant / local MCP page.
+    Ai,
     About,
 }
 
@@ -3455,6 +3460,42 @@ pub struct AppView {
     main_tab: MainTab,
     /// The executed statements of this session, newest first (DBeaver's Query Manager log).
     query_history: Vec<QueryHistoryEntry>,
+    // ----- AI assistant & local MCP -----------------------------------------------------------
+    /// AI provider settings; the API key lives in the encrypted secrets store.
+    ai_api_style: String,
+    ai_base_url: String,
+    ai_model: String,
+    ai_schema_context: bool,
+    ai_api_key: String,
+    /// Local MCP server settings; the bearer token lives in the encrypted secrets store.
+    mcp_enabled: bool,
+    mcp_port: u16,
+    mcp_token: String,
+    mcp_state: Arc<mcp::McpState>,
+    mcp_ui_rx: Option<tokio::sync::mpsc::UnboundedReceiver<mcp::McpOpenQueryRequest>>,
+    mcp_server: Option<mcp::McpServerHandle>,
+    mcp_server_error: Option<String>,
+    mcp_ui_started: bool,
+    mcp_connections_fingerprint: u64,
+    /// The AI assistant chat page state.
+    ai_chat: ai_view::AiChatState,
+    /// Staged fields for Options → AI assistant / MCP.
+    options_ai_api_style: String,
+    options_ai_base_url: String,
+    options_ai_model: String,
+    options_ai_api_key: String,
+    options_ai_schema_context: bool,
+    options_mcp_enabled: bool,
+    options_mcp_port: String,
+    options_mcp_token: String,
+    options_ai_error: Option<String>,
+    options_mcp_copied: Option<&'static str>,
+    options_ai_api_style_combo: Option<Entity<ComboBox>>,
+    options_ai_base_url_input: Option<Entity<TextInput>>,
+    options_ai_api_key_input: Option<Entity<TextInput>>,
+    options_ai_model_input: Option<Entity<TextInput>>,
+    options_mcp_port_input: Option<Entity<TextInput>>,
+    options_mcp_token_input: Option<Entity<TextInput>>,
     db_dialog: Option<DbDialog>,
     db_charset_combo: Option<Entity<ComboBox>>,
     db_collation_combo: Option<Entity<ComboBox>>,
@@ -4117,6 +4158,9 @@ pub struct AppView {
     _window_closed: Subscription,
 }
 
+mod ai;
+mod ai_options;
+mod ai_view;
 mod backup;
 mod catalog;
 mod collection;
@@ -4161,11 +4205,13 @@ mod grid_view;
 mod grid_virtual;
 mod groups;
 mod history;
+mod http_io;
 mod import;
 mod info_pane;
 mod keymap;
 pub(crate) mod line_edit;
 mod list_ops;
+pub(crate) mod mcp;
 mod menu_bar;
 mod metadata_search;
 mod objects;
@@ -4327,6 +4373,19 @@ impl AppView {
     ) -> Self {
         let secrets = config.load_secrets().unwrap_or_default();
         let settings = load_startup_settings(&config);
+        let ai_api_key = secrets.get(ai::API_KEY_SECRET).cloned().unwrap_or_default();
+        let mut mcp_token = secrets.get(mcp::TOKEN_SECRET).cloned().unwrap_or_default();
+        // If settings.json was edited by hand to enable MCP without a token, give the endpoint a
+        // real bearer token on startup instead of running with an empty one that rejects every
+        // request. The token is stored in the same encrypted secrets file.
+        if settings.mcp_enabled && mcp_token.is_empty() {
+            mcp_token = ai::generate_token();
+            let mut updated = secrets.clone();
+            updated.insert(mcp::TOKEN_SECRET.to_string(), mcp_token.clone());
+            let _ = config.save_secrets(&updated);
+        }
+        let (mcp_ui_tx, mcp_ui_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mcp_state = Arc::new(mcp::McpState::new(mcp_token.clone(), mcp_ui_tx));
         let data_dir = config.root().display().to_string();
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
         // as the expansion of connections, databases and groups. With it off, the tree starts
@@ -4785,6 +4844,37 @@ impl AppView {
             tree_pane,
             main_tab: MainTab::Tables,
             query_history: Vec::new(),
+            ai_api_style: settings.ai_api_style.clone(),
+            ai_base_url: settings.ai_base_url.clone(),
+            ai_model: settings.ai_model.clone(),
+            ai_schema_context: settings.ai_schema_context,
+            ai_api_key,
+            mcp_enabled: settings.mcp_enabled,
+            mcp_port: settings.mcp_port,
+            mcp_token,
+            mcp_state,
+            mcp_ui_rx: Some(mcp_ui_rx),
+            mcp_server: None,
+            mcp_server_error: None,
+            mcp_ui_started: false,
+            mcp_connections_fingerprint: 0,
+            ai_chat: ai_view::AiChatState::new(),
+            options_ai_api_style: settings.ai_api_style.clone(),
+            options_ai_base_url: settings.ai_base_url.clone(),
+            options_ai_model: settings.ai_model.clone(),
+            options_ai_api_key: String::new(),
+            options_ai_schema_context: settings.ai_schema_context,
+            options_mcp_enabled: settings.mcp_enabled,
+            options_mcp_port: settings.mcp_port.to_string(),
+            options_mcp_token: String::new(),
+            options_ai_error: None,
+            options_mcp_copied: None,
+            options_ai_api_style_combo: None,
+            options_ai_base_url_input: None,
+            options_ai_api_key_input: None,
+            options_ai_model_input: None,
+            options_mcp_port_input: None,
+            options_mcp_token_input: None,
             db_dialog: None,
             db_charset_combo: None,
             db_collation_combo: None,
@@ -5896,6 +5986,12 @@ impl AppView {
             max_statements_per_run: self.max_statements_per_run,
             query_max_rows: self.query_max_rows,
             stop_on_error: self.stop_on_error,
+            ai_api_style: self.ai_api_style.clone(),
+            ai_base_url: self.ai_base_url.clone(),
+            ai_model: self.ai_model.clone(),
+            ai_schema_context: self.ai_schema_context,
+            mcp_enabled: self.mcp_enabled,
+            mcp_port: self.mcp_port,
         }
     }
 
@@ -6784,6 +6880,19 @@ impl AppView {
         if let Some(manager) = self.object_privileges.as_ref() {
             manager.update(cx, |manager, cx| manager.set_theme(theme, cx));
         }
+        for input in [
+            self.ai_chat.input.as_ref(),
+            self.options_ai_base_url_input.as_ref(),
+            self.options_ai_api_key_input.as_ref(),
+            self.options_ai_model_input.as_ref(),
+            self.options_mcp_port_input.as_ref(),
+            self.options_mcp_token_input.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
         for combo in [
             self.db_charset_combo.as_ref(),
             self.db_collation_combo.as_ref(),
@@ -6805,6 +6914,9 @@ impl AppView {
             self.main_size_combo.as_ref(),
             self.grid_font_combo.as_ref(),
             self.grid_size_combo.as_ref(),
+            self.ai_chat.connection_combo.as_ref(),
+            self.ai_chat.database_combo.as_ref(),
+            self.options_ai_api_style_combo.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -7158,6 +7270,8 @@ fn install_editor_highlight_theme(theme: Theme, cx: &mut App) {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.track_session(cx);
+        self.ensure_mcp_runtime(cx);
+        self.sync_mcp_connections();
         // A disabled main tab (Users/Functions on an engine without them, Backups on a StarRocks
         // compatibility connection) must not stay active after the connection scope changes.
         let main_tab = self.main_tab;
@@ -8715,5 +8829,69 @@ mod tests {
         cx.update(|cx| {
             assert!(!gpui_kit::component::Theme::global(cx).is_dark());
         });
+    }
+
+    /// The AI assistant page and its Options page render without a connected database, and the
+    /// "insert SQL into a new query tab" action only fills the editor buffer (never runs it).
+    #[gpui_kit::test]
+    fn ai_assistant_and_mcp_options_pages_draw_without_executing(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-ai-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+        let _cleanup = TempDirGuard(root.clone());
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        let (main_handle, view) = open_test_window(cx, size(px(1100.0), px(720.0)), view);
+
+        view.update(cx, |app, cx| app.select_main_tab(MainTab::Ai, cx));
+        cx.update_window(main_handle, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .expect("AI page draws");
+
+        view.update(cx, |app, cx| {
+            let opened = app
+                .open_sql_in_new_query(None, None, "SELECT 1;", cx)
+                .expect("open query tab");
+            assert!(app.queries.iter().any(|tab| tab.id == opened.tab_id));
+            let active = app.active_query.expect("active query");
+            let tab = &app.queries[active];
+            assert_eq!(tab.sql, "SELECT 1;");
+            assert!(!tab.running, "inserting SQL must not execute it");
+            assert!(tab.results.is_empty());
+        });
+
+        view.update(cx, |app, cx| {
+            app.open_options(cx);
+            app.options_section = OptionsSection::Ai;
+        });
+        cx.run_until_parked();
+        let options_handle = view
+            .read_with(cx, |app, _| app.options_window)
+            .expect("options window opened");
+        cx.update_window(options_handle.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .expect("AI options page draws");
+        cx.update_window(main_handle, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .expect("main window draws with options open");
     }
 }

@@ -904,6 +904,24 @@ struct SettingsFile {
     /// Stop a script at its first failing statement (off: run the rest and report each).
     #[serde(default)]
     stop_on_error: bool,
+    /// AI assistant provider API mode: `"auto"`, `"chat"` or `"responses"`.
+    #[serde(default = "default_ai_api_style")]
+    ai_api_style: String,
+    /// OpenAI-compatible base URL for the AI assistant.
+    #[serde(default = "default_ai_base_url")]
+    ai_base_url: String,
+    /// Provider model name for the AI assistant.
+    #[serde(default = "default_ai_model")]
+    ai_model: String,
+    /// Whether the selected connection's schema is attached to AI prompts (on by default).
+    #[serde(default = "default_true")]
+    ai_schema_context: bool,
+    /// Whether the local MCP server is enabled (off by default).
+    #[serde(default)]
+    mcp_enabled: bool,
+    /// Local MCP server port on 127.0.0.1.
+    #[serde(default = "default_mcp_port")]
+    mcp_port: u16,
     /// Version 11's 运行 keystroke. Read so an upgrade keeps it (folded into `shortcuts`), never
     /// written.
     #[serde(default, skip_serializing)]
@@ -1007,6 +1025,29 @@ pub const DEFAULT_QUERY_MAX_ROWS: u32 = 10_000;
 
 fn default_query_max_rows() -> u32 {
     DEFAULT_QUERY_MAX_ROWS
+}
+
+/// Default OpenAI-compatible provider endpoint for the AI assistant.
+pub const DEFAULT_AI_BASE_URL: &str = "https://api.openai.com/v1";
+/// Default model name offered by the AI assistant until the user changes it.
+pub const DEFAULT_AI_MODEL: &str = "gpt-4o-mini";
+/// Default port of the local MCP server (bound to 127.0.0.1 only).
+pub const DEFAULT_MCP_PORT: u16 = 47821;
+
+fn default_ai_api_style() -> String {
+    "auto".to_string()
+}
+
+fn default_ai_base_url() -> String {
+    DEFAULT_AI_BASE_URL.to_string()
+}
+
+fn default_ai_model() -> String {
+    DEFAULT_AI_MODEL.to_string()
+}
+
+fn default_mcp_port() -> u16 {
+    DEFAULT_MCP_PORT
 }
 
 #[derive(Debug, Clone)]
@@ -1150,6 +1191,18 @@ pub struct AppSettings {
     pub query_max_rows: u32,
     /// Stop a script at its first failing statement (off: run the rest and report each).
     pub stop_on_error: bool,
+    /// AI assistant provider API mode: `"auto"`, `"chat"` (Chat Completions) or `"responses"`.
+    pub ai_api_style: String,
+    /// OpenAI-compatible base URL (the part before `/chat/completions` or `/responses`).
+    pub ai_base_url: String,
+    /// Provider model name.
+    pub ai_model: String,
+    /// Whether the selected connection's schema is attached to AI prompts.
+    pub ai_schema_context: bool,
+    /// Whether the local MCP server is enabled. Off by default; loopback only.
+    pub mcp_enabled: bool,
+    /// Local MCP server port (127.0.0.1).
+    pub mcp_port: u16,
 }
 
 impl Default for AppSettings {
@@ -1219,6 +1272,12 @@ impl Default for AppSettings {
             max_statements_per_run: DEFAULT_MAX_STATEMENTS,
             query_max_rows: DEFAULT_QUERY_MAX_ROWS,
             stop_on_error: false,
+            ai_api_style: default_ai_api_style(),
+            ai_base_url: default_ai_base_url(),
+            ai_model: default_ai_model(),
+            ai_schema_context: true,
+            mcp_enabled: false,
+            mcp_port: DEFAULT_MCP_PORT,
         }
     }
 }
@@ -1704,6 +1763,12 @@ impl ConfigStore {
             max_statements_per_run: file.max_statements_per_run,
             query_max_rows: file.query_max_rows,
             stop_on_error: file.stop_on_error,
+            ai_api_style: file.ai_api_style,
+            ai_base_url: file.ai_base_url,
+            ai_model: file.ai_model,
+            ai_schema_context: file.ai_schema_context,
+            mcp_enabled: file.mcp_enabled,
+            mcp_port: file.mcp_port,
         })
     }
 
@@ -1775,6 +1840,12 @@ impl ConfigStore {
             max_statements_per_run: settings.max_statements_per_run,
             query_max_rows: settings.query_max_rows,
             stop_on_error: settings.stop_on_error,
+            ai_api_style: settings.ai_api_style.clone(),
+            ai_base_url: settings.ai_base_url.clone(),
+            ai_model: settings.ai_model.clone(),
+            ai_schema_context: settings.ai_schema_context,
+            mcp_enabled: settings.mcp_enabled,
+            mcp_port: settings.mcp_port,
             run_shortcut: None,
             run_selected_shortcut: None,
         };
@@ -2703,6 +2774,43 @@ mod tests {
         assert_eq!(minimal.sort_columns.len(), 1);
         assert!(!minimal.is_empty());
         assert!(GridSavedFilter::default().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ai_and_mcp_settings_round_trip_with_defaults() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 32 }"#).expect("parse v32");
+        assert_eq!(older.ai_api_style, "auto");
+        assert_eq!(older.ai_base_url, DEFAULT_AI_BASE_URL);
+        assert_eq!(older.ai_model, DEFAULT_AI_MODEL);
+        assert!(older.ai_schema_context);
+        assert!(!older.mcp_enabled);
+        assert_eq!(older.mcp_port, DEFAULT_MCP_PORT);
+
+        let root = temp_dir("ai-mcp-settings");
+        let store = ConfigStore::with_root(&root);
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.ai_api_style, "auto");
+        assert_eq!(settings.ai_base_url, DEFAULT_AI_BASE_URL);
+        assert_eq!(settings.ai_model, DEFAULT_AI_MODEL);
+        assert!(settings.ai_schema_context);
+        assert!(!settings.mcp_enabled);
+        assert_eq!(settings.mcp_port, DEFAULT_MCP_PORT);
+
+        settings.ai_api_style = "responses".to_string();
+        settings.ai_base_url = "http://127.0.0.1:11434/v1".to_string();
+        settings.ai_model = "local-model".to_string();
+        settings.ai_schema_context = false;
+        settings.mcp_enabled = true;
+        settings.mcp_port = 47822;
+        store.save_settings(&settings).expect("save");
+        let loaded = store.load_settings().expect("load");
+        assert_eq!(loaded.ai_api_style, "responses");
+        assert_eq!(loaded.ai_base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(loaded.ai_model, "local-model");
+        assert!(!loaded.ai_schema_context);
+        assert!(loaded.mcp_enabled);
+        assert_eq!(loaded.mcp_port, 47822);
         let _ = fs::remove_dir_all(&root);
     }
 }

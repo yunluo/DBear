@@ -769,6 +769,20 @@ impl AppView {
         self.options_stop_on_error = self.stop_on_error;
         self.options_sql_safety_enabled = self.sql_safety_enabled;
         self.options_sql_safety_rules = self.sql_safety_rules.clone();
+        self.options_ai_api_style = self.ai_api_style.clone();
+        self.options_ai_base_url = self.ai_base_url.clone();
+        self.options_ai_model = self.ai_model.clone();
+        self.options_ai_api_key = self.ai_api_key.clone();
+        self.options_ai_schema_context = self.ai_schema_context;
+        self.options_mcp_enabled = self.mcp_enabled;
+        self.options_mcp_port = self.mcp_port.to_string();
+        self.options_mcp_token = self.mcp_token.clone();
+        if self.options_mcp_token.is_empty() {
+            self.options_mcp_token = super::ai::generate_token();
+        }
+        self.options_ai_error = None;
+        self.options_mcp_copied = None;
+        self.ensure_ai_options_controls(cx);
         self.options_data_dir = self.config.root().display().to_string();
         self.options_data_dir_error = None;
         self.options_data_dir_moving = false;
@@ -1566,6 +1580,27 @@ impl AppView {
             return false;
         }
         self.options_sql_template_error = None;
+        // Validate the AI/MCP fields before applying any other setting so an invalid Base URL or
+        // MCP port cannot leave the window half-applied.
+        let ai_base_url = match super::ai::validate_base_url(&self.options_ai_base_url) {
+            Ok(url) => url,
+            Err(error) => {
+                self.options_ai_error = Some(error);
+                self.options_section = OptionsSection::Ai;
+                cx.notify();
+                return false;
+            }
+        };
+        let mcp_port = match self.options_mcp_port.trim().parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => {
+                self.options_ai_error = Some(t!("options.ai.invalid_port").to_string());
+                self.options_section = OptionsSection::Ai;
+                cx.notify();
+                return false;
+            }
+        };
+        self.options_ai_error = None;
         self.editor_font_family = self.options_editor_font_family.clone();
         self.editor_font_size = self.options_editor_font_size;
         self.nav_font_family = self.options_nav_font_family.clone();
@@ -1621,6 +1656,27 @@ impl AppView {
         self.stop_on_error = self.options_stop_on_error;
         self.sql_safety_enabled = self.options_sql_safety_enabled;
         self.sql_safety_rules = self.options_sql_safety_rules.clone();
+        // AI assistant / local MCP: the staged fields were validated above; persist the API key
+        // and token in the encrypted secrets store, then start/stop/restart the loopback MCP
+        // endpoint.
+        self.ai_api_style = super::ai::ApiStyle::from_setting(&self.options_ai_api_style)
+            .setting_value()
+            .to_string();
+        self.ai_base_url = ai_base_url;
+        self.ai_model = self.options_ai_model.trim().to_string();
+        self.ai_api_key = self.options_ai_api_key.trim().to_string();
+        self.ai_schema_context = self.options_ai_schema_context;
+        self.ai_chat.schema_cache = None;
+        self.mcp_enabled = self.options_mcp_enabled;
+        self.mcp_port = mcp_port;
+        let mut token = self.options_mcp_token.trim().to_string();
+        if token.is_empty() && self.mcp_enabled {
+            token = super::ai::generate_token();
+        }
+        self.mcp_token = token;
+        self.options_mcp_token = self.mcp_token.clone();
+        self.persist_secrets(cx);
+        self.sync_mcp_server(cx);
         // The 编辑器 settings reach the editors that are already open, not only the next one: the
         // font is rendered from the wrapper's options every frame, and 显示行号 / 自动换行 are
         // pushed into each editor's state here.
@@ -1720,7 +1776,7 @@ impl AppView {
         }
     }
 
-    fn combo_element(combo: &Option<Entity<ComboBox>>) -> AnyElement {
+    pub(super) fn combo_element(combo: &Option<Entity<ComboBox>>) -> AnyElement {
         match combo.clone() {
             Some(combo) => combo.into_any_element(),
             None => div().into_any_element(),
@@ -1831,6 +1887,7 @@ impl AppView {
                 OptionsSection::Security => t!("options.security").to_string(),
                 OptionsSection::Shortcuts => t!("options.shortcuts").to_string(),
                 OptionsSection::Grid => t!("options.grid").to_string(),
+                OptionsSection::Ai => t!("options.ai").to_string(),
                 OptionsSection::About => t!("options.about").to_string(),
             };
             div()
@@ -1889,7 +1946,7 @@ impl AppView {
 
     /// A right-click handler for a setting's row: offers to copy its name, or its path for sharing
     /// ("Options › General › …").
-    fn copy_label_menu(
+    pub(super) fn copy_label_menu(
         &self,
         label: String,
         cx: &mut Context<'_, Self>,
@@ -2071,6 +2128,19 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.options_section = OptionsSection::Grid;
+                    this.recording_shortcut = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.options_nav_item(
+                    "options-ai",
+                    "icons/zap.svg",
+                    t!("options.ai").to_string(),
+                    self.options_section == OptionsSection::Ai,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.options_section = OptionsSection::Ai;
                     this.recording_shortcut = None;
                     cx.notify();
                 })),
@@ -2527,6 +2597,7 @@ impl AppView {
             OptionsSection::Security => self.options_security_body(cx).into_any_element(),
             OptionsSection::Shortcuts => self.options_shortcuts_body(cx).into_any_element(),
             OptionsSection::Grid => self.options_grid_body(cx).into_any_element(),
+            OptionsSection::Ai => self.options_ai_body(cx).into_any_element(),
             OptionsSection::About => self.options_about_body(cx).into_any_element(),
         }
     }
@@ -4548,6 +4619,18 @@ impl AppView {
             || self.options_stop_on_error != self.stop_on_error
             || self.options_sql_safety_enabled != self.sql_safety_enabled
             || self.options_sql_safety_rules != self.sql_safety_rules
+            || self.options_ai_api_style != self.ai_api_style
+            || self.options_ai_base_url.trim() != self.ai_base_url.trim()
+            || self.options_ai_model.trim() != self.ai_model.trim()
+            || self.options_ai_api_key.trim() != self.ai_api_key.trim()
+            || self.options_ai_schema_context != self.ai_schema_context
+            || self.options_mcp_enabled != self.mcp_enabled
+            || self
+                .options_mcp_port
+                .trim()
+                .parse::<u16>()
+                .is_ok_and(|port| port != self.mcp_port)
+            || self.options_mcp_token.trim() != self.mcp_token.trim()
             || self.options_data_dir_changed()
             || self
                 .options_max_statements
@@ -4776,6 +4859,7 @@ fn options_section_label(section: OptionsSection) -> String {
         OptionsSection::Security => t!("options.security"),
         OptionsSection::Shortcuts => t!("options.shortcuts"),
         OptionsSection::Grid => t!("options.grid"),
+        OptionsSection::Ai => t!("options.ai"),
         OptionsSection::About => t!("options.about"),
     }
     .to_string()

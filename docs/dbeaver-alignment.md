@@ -130,6 +130,15 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | SQL 模板/自动替换 | Options → SQL 模板 页(DBeaver SQL Editor → Templates):模板列表 + 新建/删除/恢复默认 + 名称/上下文/描述/模板内容编辑;**内置模板**对齐 `templates/default-templates.xml` 与 `oracle-templates.xml`(`scount`/`swhere`/`scgb`/`sob`/`sf` + Oracle `curtime`);用户模板、内置覆盖与内置删除记录持久化到 settings.json `sql_templates`(设置版本 32)。模板变量按 `SQLContext.evaluate` + Eclipse JFace 语法解析:`${table}`/`${column}`/`${schema}`/`${catalog}`/`${type}` 从补全目录取值(表/列默认第一项,列依赖 `${table}`),`${col:column(table)}` 支持带参列解析,全局变量 `${cursor}`/`${selection}`/`${word_selection}`/`${line_selection}`/`${dollar}`/`${date}`/`${time}`/`${year}`/`${user}`。SQL 编辑器菜单「补全模板名称」(Ctrl+Alt+Space,`query.assist_templates`)打开仅模板补全列表:按 `template_matches_dialect`(`sql` / `sql_<provider>`)与名称前缀过滤,按显示串排序,选中后替换为展开 SQL | ✅ | 对齐 DBeaver 26.0.2 `SQLTemplateStore`/`SQLTemplatesRegistry`/`SQLCompletionProcessor.makeTemplateProposals`/`SQLEntityResolver`/`SQLContainerResolver`/`SQLAttributeResolver`/`SQLDataTypeResolver`;变量取首候选直接展开(无 Eclipse linked-mode 逐变量切换),补全插入时不带选区文本 |
 | 参数绑定(:var) | 执行前「绑定参数」对话框:`:name` 按方言绑定为字符串字面量(MySQL 转义反斜杠,PostgreSQL 用 `E'...'`),`${name}` 原样替换;值按页签记忆预填,参数在编辑器/信息日志着色;仅 SQL 页签生效(Redis/文档命令不扫描);字符串/注释/dollar 引文/`::` 转换/数字时钟/数组切片 `arr[:2]`/PG `E'...'` 转义串内不误识别;组查询按目标方言分别绑定,参数扫描取全部实时目标方言并集 (`eb480ab`, `d95b379`, `742bc59`) | ✅ | |
 
+## 4.1 AI 助手与本地 MCP
+
+| 功能 | DBear | 状态 | 备注 |
+| --- | --- | --- | --- |
+| AI 助手聊天页 | 主工具栏「AI 助手」页签:连接/数据库选择、附带数据库结构开关、流式对话、代码块复制/「插入查询页签」;SQL 只入页签不执行 | ✅ | `ai.rs`/`ai_view.rs`/`ai_options.rs`;对齐 DBeaver AI Assistant 的 Chat 面板与 "execute in new console" 思路,但按用户要求严格只读:无任何 SQL 执行/写入/删除工具 |
+| Chat Completions / Responses API 兼容 | OpenAI 兼容 `chat/completions` 与 `responses` 两种接口;设置页可选 自动/Chat/Responses,自动模式在端点不支持时回退;SSE 流式与非流式 JSON 均支持 | ✅ | 对齐 DBeaver `OpenAIClientChat`/`OpenAIClientResponses` + `OpenAiAPIStreamConsumer`;API Key 存加密 `secrets.json` |
+| 本地 MCP 服务(给 Agent 调用) | `Options → AI 助手 → 本地 MCP 服务`:默认关闭,仅 `127.0.0.1` + Bearer token(加密保存),Streamable HTTP `POST /mcp` JSON-RPC 2.0,另提供 `DBear.exe mcp` stdio 桥;设置页复制 stdio/HTTP 配置 | ✅ | 对齐 DBeaver 本地 MCP 能力概念;`mcp.rs`;工具:`list_connections`/`list_databases`/`list_tables`/`describe_table`/`propose_sql` |
+| Agent 安全边界 | 无 SQL 执行/写入/删除工具;`propose_sql` 仅把 SQL 文本填入新查询页签并返回 `executed: false`;单元测试断言工具目录无执行类工具 | ✅ | `docs/ai-mcp.md`;连接需在 DBear 中打开(不静默后台连库);提示词明确禁止声称执行 |
+
 ## 5. 对象信息与 DDL
 
 | DBeaver 功能 | DBear | 状态 | 备注 |

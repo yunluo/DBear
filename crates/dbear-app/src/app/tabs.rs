@@ -276,6 +276,9 @@ impl AppView {
             } else if self.main_tab == MainTab::Dashboard {
                 main_zoom = true;
                 self.render_dashboard_detail(window, cx).into_any_element()
+            } else if self.main_tab == MainTab::Ai {
+                main_zoom = true;
+                self.render_ai_assistant(window, cx).into_any_element()
             } else if self.catalog_page.is_some() {
                 main_zoom = true;
                 self.render_catalog_page(window, cx)
@@ -3040,8 +3043,8 @@ impl AppView {
             MainTab::Users => self.refresh_users_feedback(cx),
             MainTab::Queries => self.refresh_query_files_feedback(cx),
             MainTab::Backups => self.refresh_selected_backup(cx),
-            // The history is a log of what already ran; there is nothing to refresh.
-            MainTab::History | MainTab::Dashboard => {}
+            // The history is a log of what already ran; the AI/MCP pages are refreshed live.
+            MainTab::History | MainTab::Dashboard | MainTab::Ai => {}
             MainTab::Tables | MainTab::Views | MainTab::Functions => {
                 let Some(pane) = self.object_pane.as_ref() else {
                     return;

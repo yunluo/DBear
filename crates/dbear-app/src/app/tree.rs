@@ -788,7 +788,7 @@ impl AppView {
     }
 
     pub(super) fn persist_secrets(&mut self, cx: &mut Context<'_, Self>) {
-        let secrets: BTreeMap<String, String> = self
+        let mut secrets: BTreeMap<String, String> = self
             .connections
             .iter()
             .filter(|node| node.password_saved)
@@ -798,6 +798,14 @@ impl AppView {
                     .map(|password| (node.profile.id.clone(), password))
             })
             .collect();
+        // The secrets file also holds the AI provider key and the local MCP token; rebuilding it
+        // from connection passwords alone must not wipe them.
+        if !self.ai_api_key.is_empty() {
+            secrets.insert(ai::API_KEY_SECRET.to_string(), self.ai_api_key.clone());
+        }
+        if !self.mcp_token.is_empty() {
+            secrets.insert(mcp::TOKEN_SECRET.to_string(), self.mcp_token.clone());
+        }
         if let Err(error) = self.config.save_secrets(&secrets) {
             self.warn_persist("passwords", error, cx);
         }

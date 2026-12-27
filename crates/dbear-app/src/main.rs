@@ -42,10 +42,27 @@ use crate::assets::Assets;
 use crate::runtime::Runtime;
 
 fn main() {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // `DBear.exe mcp` is the stdio bridge for MCP clients (Claude Code/Codex/Cursor etc.). It
+    // forwards newline-delimited JSON-RPC to the running window's loopback MCP endpoint, so it
+    // must run before the single-instance lock and without starting the GUI.
+    if raw_args
+        .first()
+        .is_some_and(|arg| arg.to_string_lossy().eq_ignore_ascii_case("mcp"))
+    {
+        let config = match dbear_config::ConfigStore::new() {
+            Ok(config) => config,
+            Err(error) => {
+                eprintln!("DBear mcp: cannot resolve the configuration directory: {error}");
+                std::process::exit(1);
+            }
+        };
+        std::process::exit(app::mcp::run_stdio_bridge(&config));
+    }
     // Dropping a SQLite database onto DBear.exe launches the executable with the file as its
     // argument; the running copy opens it when one exists, so a second process never starts.
-    let startup_paths: Vec<std::path::PathBuf> = std::env::args_os()
-        .skip(1)
+    let startup_paths: Vec<std::path::PathBuf> = raw_args
+        .iter()
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_file())
         .collect();
