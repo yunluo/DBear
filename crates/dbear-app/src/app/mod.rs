@@ -3628,7 +3628,7 @@ pub struct AppView {
     mcp_port: u16,
     mcp_token: String,
     mcp_state: Arc<mcp::McpState>,
-    mcp_ui_rx: Option<tokio::sync::mpsc::UnboundedReceiver<mcp::McpOpenQueryRequest>>,
+    mcp_ui_rx: Option<tokio::sync::mpsc::Receiver<mcp::McpOpenQueryRequest>>,
     mcp_server: Option<mcp::McpServerHandle>,
     mcp_server_error: Option<String>,
     mcp_ui_started: bool,
@@ -4617,7 +4617,7 @@ impl AppView {
             updated.insert(mcp::TOKEN_SECRET.to_string(), mcp_token.clone());
             let _ = config.save_secrets(&updated);
         }
-        let (mcp_ui_tx, mcp_ui_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mcp_ui_tx, mcp_ui_rx) = tokio::sync::mpsc::channel(16);
         let mcp_state = Arc::new(mcp::McpState::new(mcp_token.clone(), mcp_ui_tx));
         let data_dir = config.root().display().to_string();
         // The audit log's retention window is enforced at startup (DBeaver's `purgeOldLogs`).
@@ -5864,7 +5864,9 @@ impl AppView {
             input.set_placeholder(t!("backup.search").to_string(), cx);
         });
         self.tree_search_input.update(cx, |input, cx| {
-            input.set_placeholder(t!("sidebar.search").to_string(), cx);
+            // The tree filter's placeholder follows the active scope (目录/数据库/对象),
+            // not the fixed sidebar.search key.
+            input.set_placeholder(t!(self.tree_filter_type.placeholder_key()).to_string(), cx);
         });
         self.routine_find_input.update(cx, |input, cx| {
             input.set_placeholder(t!("routine.find").to_string(), cx);
@@ -6996,6 +6998,9 @@ impl AppView {
                 .hash(&mut hasher);
         }
         self.connections.len().hash(&mut hasher);
+        // The failure corner mark is drawn from this set; hash it so a mark change always
+        // invalidates the cached snapshot (it used to rely on coinciding with a status change).
+        self.failed_connections.hash(&mut hasher);
         for node in &self.connections {
             node.profile.name.hash(&mut hasher);
             match &node.status {

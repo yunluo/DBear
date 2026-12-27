@@ -47,8 +47,8 @@ async fn read_warnings(
     {
         Ok(rows) => rows,
         // A proxy that rejects `SHOW WARNINGS` is not a reason to fail the query; the run
-        // itself already succeeded.
-        Err(error) => return Err(map_query_error(error)),
+        // itself already succeeded, so the warnings are simply unavailable.
+        Err(_) => return Ok(Vec::new()),
     };
     Ok(rows
         .iter()

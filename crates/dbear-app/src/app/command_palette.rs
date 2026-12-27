@@ -161,11 +161,13 @@ impl AppView {
             items.extend(self.palette_commands(query, os));
             items
         };
+        // DBeaver's comparator: the qualified name, case-insensitive, and nothing else —
+        // applied before the display cap, so the visible rows are the *best* matches, not the
+        // first ones the catalog walk happened to produce.
+        items.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
         if items.len() > PALETTE_VISIBLE_ROWS {
             items.truncate(PALETTE_VISIBLE_ROWS);
         }
-        // DBeaver's comparator: the qualified name, case-insensitive, and nothing else.
-        items.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
         let Some(dialog) = self.command_palette.as_mut() else {
             return;
         };
@@ -443,7 +445,7 @@ impl AppView {
 /// literally, case-insensitive.
 fn palette_matches(pattern: &str, name: &str) -> bool {
     let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-    let name: Vec<char> = name.chars().collect();
+    let name: Vec<char> = name.to_lowercase().chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star, mut mark) = (None::<usize>, 0usize);
     while ti < name.len() {
@@ -477,6 +479,8 @@ mod tests {
         // A trailing wildcard is implied by the caller, `?` is one character, `*` any run,
         // and the match is case-insensitive (DBeaver's makeLikePattern semantics).
         assert!(palette_matches("users*", "users"));
+        assert!(palette_matches("users*", "Users"));
+        assert!(palette_matches("users*", "USERS"));
         assert!(palette_matches("us*s", "users"));
         assert!(palette_matches("u?ers", "users"));
         assert!(palette_matches("USERS*", "users"));

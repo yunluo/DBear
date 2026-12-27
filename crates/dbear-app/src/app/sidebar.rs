@@ -712,10 +712,21 @@ fn snapshot_database(
         && (tree_search_matches(query, &database.name)
             || remark.is_some_and(|text| tree_search_matches(query, text)));
 
-    // The containers scope stops at the database row (DBeaver's container filter matches
-    // catalogs/databases/schemas, not the objects inside): a hit keeps the bare row, expanded.
+    // The containers scope stops below the database row (DBeaver's container filter matches
+    // catalogs/databases/schemas, not the objects inside): a database-name hit keeps the bare
+    // row, and a schema-name hit keeps the database row with just the matching schemas visible
+    // (the placeholder promises 目录、数据库或模式 — dropping schemas here would make 模式
+    // names unsearchable in this scope).
     if searching && filter_type == TreeFilterType::Container {
-        if !database_matches && !parent_matched {
+        let schema_hits = if database_matches {
+            Vec::new()
+        } else {
+            database_schemas(database)
+                .into_iter()
+                .filter(|schema| schema_search_matches(query, &database.name, schema))
+                .collect::<Vec<_>>()
+        };
+        if !database_matches && schema_hits.is_empty() && !parent_matched {
             return None;
         }
         return Some(TreeDatabase {
@@ -723,14 +734,16 @@ fn snapshot_database(
             name: database.name.clone(),
             remark: remark.map(str::to_string),
             opened: database.opened,
-            expanded: database_matches,
+            // The row expands so the kept schema rows render; a database-name hit expands onto
+            // the empty folder exactly like before.
+            expanded: database_matches || !schema_hits.is_empty(),
             categories: database.categories.clone(),
             schema_categories: database.schema_categories.clone(),
             tables: Loadable::Idle,
             routines: Loadable::Idle,
             sequences: Loadable::Idle,
-            schemas: Vec::new(),
-            expanded_schemas: BTreeSet::new(),
+            schemas: schema_hits,
+            expanded_schemas: database.expanded_schemas.clone(),
             namespaces: Loadable::Idle,
             table_sizes: std::rc::Rc::new(std::collections::HashMap::new()),
             table_max_size: 0,
@@ -2777,7 +2790,17 @@ impl TreePane {
                 let click_count = event.click_count();
                 let _ = open_app.update(cx, |app, cx| {
                     if app.click_opens(click_count, event.modifiers()) {
-                        app.toggle_database_expanded(connection_index, database_index, cx);
+                        // 单击模式 folds as well as expands. In double-click mode the first click
+                        // of the pair already ran the plain branch below and expanded the branch
+                        // — toggling here would fold it straight back (the folder rows guard the
+                        // same hazard with `click_count == 1`) — so the second click keeps
+                        // DBeaver's EXPAND-only container semantics ([`Self::open_database`]
+                        // never collapses).
+                        if app.single_click_open {
+                            app.toggle_database_expanded(connection_index, database_index, cx);
+                        } else {
+                            app.open_database(connection_index, database_index, cx);
+                        }
                         // The content pane follows the toggle unless the click folded the branch
                         // away (the pane keeps showing the folded database).
                         if app.database_is_expanded(connection_index, database_index) {
@@ -2829,6 +2852,11 @@ impl TreePane {
                     .flex_none()
                     .cursor_pointer()
                     .on_click(cx.listener(move |_this, _event, _window, cx| {
+                        // The chevron sits inside the row's clickable div; gpui dispatches
+                        // clicks bottom-up through nested hitboxes, so without this the row
+                        // handler runs after the toggle and toggles straight back (single-click
+                        // mode: net zero, chevron dead).
+                        cx.stop_propagation();
                         let _ = chevron_app.update(cx, |app, cx| {
                             app.toggle_database_expanded(connection_index, database_index, cx);
                         });
@@ -4315,14 +4343,18 @@ impl TreePane {
             // engine reports a size (SQLite's dbstat, PG's pg_total_relation_size, MySQL's
             // data+index); the id lets the tests assert the badge drew for such a table.
             .when_some(size, |row, size| {
-                let percent = if max_size == 0 {
+                let percent = if max_size == 0 || size == 0 {
                     0
                 } else {
-                    ((size * 100 / max_size) as f32).ceil() as i32
+                    ((size.saturating_mul(100) / max_size) as i32).min(100)
                 };
-                let fill = (percent.clamp(0, 100) as f32 / 100.0 * (STATISTICS_BAR_WIDTH - 3.0))
-                    .ceil()
-                    .max(1.0);
+                let fill = if percent == 0 {
+                    0.0
+                } else {
+                    (percent as f32 / 100.0 * (STATISTICS_BAR_WIDTH - 3.0))
+                        .ceil()
+                        .max(1.0)
+                };
                 let tooltip_size = size;
                 row.child(
                     div()

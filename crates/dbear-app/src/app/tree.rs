@@ -98,10 +98,13 @@ impl AppView {
     /// query of its own: a database has to be opened (which loads its objects) before its tables
     /// are searchable. Each keystroke supersedes the previous pending job.
     pub(super) fn set_tree_search(&mut self, text: String, cx: &mut Context<'_, Self>) {
+        // Supersede any pending debounce job before the equality early-return: a keystroke that
+        // deletes a character and re-types it within the delay would otherwise leave the old
+        // job armed to write the deleted text back afterwards.
+        self.tree_search_job = self.tree_search_job.wrapping_add(1);
         if self.tree_search == text {
             return;
         }
-        self.tree_search_job = self.tree_search_job.wrapping_add(1);
         let job = self.tree_search_job;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -135,6 +138,14 @@ impl AppView {
     pub(super) fn clear_tree_search(&mut self, cx: &mut Context<'_, Self>) {
         self.tree_search_job = self.tree_search_job.wrapping_add(1);
         self.tree_search.clear();
+        // Write the empty text back into the box: Esc, 定位 and 全部折叠 all come through here
+        // while the field still shows the filter word — leaving it would make the next
+        // keystroke append to the stale word over an unfiltered tree. All three paths sit
+        // outside the key-handling stack (Esc defers), so the rewrite cannot fight an in-flight
+        // input event; `set_text` applies on the next render without re-entering on_change.
+        self.tree_search_input.update(cx, |input, cx| {
+            input.set_text("", cx);
+        });
         self.schedule_settings_save(cx);
         self.tree_pane.update(cx, |_, cx| cx.notify());
         cx.notify();
@@ -3208,6 +3219,20 @@ impl AppView {
         let close_connection = connection.clone();
         let close_database = database.clone();
         let close_name = name.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = format!(
+            "{} {database}.{name}",
+            match operation {
+                TableOperation::Empty => "EMPTY TABLE",
+                TableOperation::Truncate => "TRUNCATE TABLE",
+            }
+        );
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -3223,9 +3248,21 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
                 view.end_busy(cx);
+                view.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         // The table is still there but empty: re-fetch the open grids.
@@ -3273,6 +3310,25 @@ impl AppView {
         let close_connection = connection.clone();
         let close_database = database.clone();
         let operation_names = names.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = format!(
+            "{} {}",
+            match operation {
+                TableOperation::Empty => "EMPTY TABLE",
+                TableOperation::Truncate => "TRUNCATE TABLE",
+            },
+            names
+                .iter()
+                .map(|name| format!("{database}.{name}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -3295,9 +3351,22 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(failures) if failures.is_empty() => None,
+                Ok(failures) => Some(failures.join("; ")),
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
                 view.end_busy(cx);
+                view.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(failures) => {
                         for name in &names {
@@ -3346,6 +3415,21 @@ impl AppView {
             .get(connection_index)
             .map(|node| node.profile.id.clone())
             .unwrap_or_default();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = format!(
+            "DROP TABLE {}",
+            names
+                .iter()
+                .map(|name| format!("{database}.{name}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -3364,9 +3448,22 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok((_, failures)) if failures.is_empty() => None,
+                Ok((_, failures)) => Some(failures.join("; ")),
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
                 view.end_busy(cx);
+                view.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok((dropped, failures)) => {
                         for name in &dropped {
@@ -3558,6 +3655,14 @@ impl AppView {
             .get(connection_index)
             .map(|node| node.profile.id.clone())
             .unwrap_or_default();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = format!("ALTER TABLE {database}.{old_name} RENAME TO {new_name}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -3570,8 +3675,20 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
+                view.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         // The old table no longer exists under its former name.

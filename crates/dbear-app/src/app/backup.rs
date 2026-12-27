@@ -2983,6 +2983,11 @@ impl AppView {
             .as_ref()
             .map(|dialog| dialog.cancel.clone())
             .unwrap_or_default();
+        let connection_name = connection_index
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
         cx.spawn(async move |this, cx| {
             // Open the archive once; each object is read (and decompressed) on demand so peak
             // memory stays at one table instead of every selected table.
@@ -3059,6 +3064,7 @@ impl AppView {
                 let rows = dump.rows.len();
                 let connection = connection.clone();
                 let database = database.clone();
+                let started = std::time::Instant::now();
                 let result = match runtime
                     .spawn(async move { connection.restore_object(&database, &dump).await })
                     .await
@@ -3066,6 +3072,19 @@ impl AppView {
                     Ok(inner) => inner,
                     Err(error) => Err(Error::other(error)),
                 };
+                let elapsed = started.elapsed();
+                let audit_sql = format!("-- restore {name} ({rows} row(s)) into {audit_database}");
+                let audit_error = result.as_ref().err().map(|error| error.to_string());
+                let _ = this.update(cx, |app, _cx| {
+                    app.audit_write_named(
+                        &connection_name,
+                        Some(audit_database.as_str()),
+                        &audit_sql,
+                        if result.is_ok() { rows as u64 } else { 0 },
+                        elapsed,
+                        audit_error.as_deref(),
+                    );
+                });
                 let _ = this.update(cx, |app, cx| match result {
                     Ok(()) => {
                         let message = t!("backup.log.restored", name = name.clone()).to_string();
@@ -3865,7 +3884,7 @@ impl AppView {
                     .w(px(7.0))
                     .h(px(7.0))
                     .flex_none()
-                    .rounded(px(9999.0))
+                    .rounded_full()
                     .bg(rgb(color)),
             )
             .child(

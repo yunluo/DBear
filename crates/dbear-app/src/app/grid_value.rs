@@ -479,7 +479,8 @@ fn view_text(
             }
             (dump, false)
         }
-        ValueViewKind::Text => limit_text(content.edit_text(), max_kb as usize * 1000),
+        // Binary (KiB) everywhere — the hex dump notice also divides by 1024.
+        ValueViewKind::Text => limit_text(content.edit_text(), max_kb as usize * 1024),
         ValueViewKind::Json => {
             let text = content.edit_text();
             let text = if auto_format {
@@ -487,7 +488,7 @@ fn view_text(
             } else {
                 text
             };
-            limit_text(text, max_kb as usize * 1000)
+            limit_text(text, max_kb as usize * 1024)
         }
     }
 }
@@ -1187,7 +1188,7 @@ impl GridView {
                 } else {
                     live
                 };
-                let (formatted, limited) = limit_text(formatted, max_kb as usize * 1000);
+                let (formatted, limited) = limit_text(formatted, max_kb as usize * 1024);
                 let dirty = {
                     let Some(cell) = self
                         .value_editor

@@ -638,7 +638,7 @@ impl AppView {
     /// Task receiving `propose_sql` requests from the MCP server and opening tabs on the UI thread.
     pub(super) fn start_mcp_ui_task(
         &mut self,
-        mut rx: mpsc::UnboundedReceiver<mcp::McpOpenQueryRequest>,
+        mut rx: mpsc::Receiver<mcp::McpOpenQueryRequest>,
         cx: &mut Context<'_, Self>,
     ) {
         cx.spawn(async move |this, cx| {
@@ -681,7 +681,11 @@ impl AppView {
                 self.start_mcp_ui_task(rx, cx);
             }
         }
-        self.mcp_state.set_token(self.mcp_token.clone());
+        // Push the token only when it changed (Options → AI 应用 it): `set_token` clones the
+        // secret and takes the state's write lock, so it must not run every frame.
+        if !self.mcp_state.has_token(&self.mcp_token) {
+            self.mcp_state.set_token(self.mcp_token.clone());
+        }
         if self.mcp_enabled && self.mcp_server.is_none() && self.mcp_server_error.is_none() {
             self.start_mcp_server_internal();
         }
@@ -732,7 +736,26 @@ impl AppView {
 
     pub(super) fn sync_mcp_connections(&mut self) {
         use std::hash::{Hash, Hasher};
+        // Fingerprint first, build later: this runs every render frame, so the cheap pass
+        // (borrows hashed, nothing cloned) short-circuits the snapshot construction below.
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for node in &self.connections {
+            let connected = matches!(node.status, ConnectionStatus::Connected(_));
+            node.profile.id.hash(&mut hasher);
+            node.profile.name.hash(&mut hasher);
+            node.profile.driver.hash(&mut hasher);
+            node.profile.settings.read_only.hash(&mut hasher);
+            connected.hash(&mut hasher);
+            node.profile.database.hash(&mut hasher);
+            if let ConnectionStatus::Connected(connection) = &node.status {
+                (Arc::as_ptr(connection) as *const () as usize).hash(&mut hasher);
+            }
+        }
+        let fingerprint = hasher.finish();
+        if fingerprint == self.mcp_connections_fingerprint {
+            return;
+        }
+        self.mcp_connections_fingerprint = fingerprint;
         let snapshot: Vec<mcp::McpConnection> = self
             .connections
             .iter()
@@ -743,15 +766,6 @@ impl AppView {
                     _ => None,
                 };
                 let driver = node.profile.driver.to_string();
-                node.profile.id.hash(&mut hasher);
-                node.profile.name.hash(&mut hasher);
-                driver.hash(&mut hasher);
-                node.profile.settings.read_only.hash(&mut hasher);
-                connected.hash(&mut hasher);
-                node.profile.database.hash(&mut hasher);
-                if let Some(connection) = connection.as_ref() {
-                    (Arc::as_ptr(connection) as *const () as usize).hash(&mut hasher);
-                }
                 let file_based = driver == "sqlite" || driver == "access";
                 let default_database = (!file_based)
                     .then(|| node.profile.database.clone())
@@ -769,11 +783,6 @@ impl AppView {
                 }
             })
             .collect();
-        let fingerprint = hasher.finish();
-        if fingerprint == self.mcp_connections_fingerprint {
-            return;
-        }
-        self.mcp_connections_fingerprint = fingerprint;
         self.mcp_state.set_connections(snapshot);
     }
 

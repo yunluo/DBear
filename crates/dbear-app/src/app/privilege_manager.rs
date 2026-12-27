@@ -7,6 +7,7 @@
 //! account. The account-centric view lives in the account editor; this is the object-centric one.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use super::user_create::{
     PrivilegeTooltip, catalog_label, preset_privileges, privilege_label, privilege_summary, section,
@@ -55,6 +56,9 @@ pub(super) struct PrivilegeManager {
     pub(super) theme: Theme,
     connection: Arc<dyn Connection>,
     pub(super) connection_name: String,
+    /// The audit log's data root when auditing is enabled (the manager is an independent OS
+    /// window with no AppView handle), `None` when the setting is off.
+    audit_root: Option<PathBuf>,
     /// The engine's privilege catalog (groups, privileges and presets).
     catalog: PrivilegeCatalog,
     /// The window root's focus, so ESC closes the window.
@@ -98,6 +102,7 @@ impl PrivilegeManager {
         catalog: PrivilegeCatalog,
         runtime: Arc<Runtime>,
         theme: Theme,
+        audit_root: Option<PathBuf>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
@@ -105,6 +110,7 @@ impl PrivilegeManager {
             theme,
             connection,
             connection_name,
+            audit_root,
             catalog,
             focus: cx.focus_handle(),
             databases: Vec::new(),
@@ -596,6 +602,14 @@ impl PrivilegeManager {
         let connection = self.connection.clone();
         let runtime = self.runtime.clone();
         let rows = self.rows.clone();
+        let connection_name = self.connection_name.clone();
+        let audit_root = self.audit_root.clone();
+        let audit_database = database.clone();
+        let audit_sql = format!(
+            "-- object privileges {database}/{name}: {} account(s)",
+            rows.len()
+        );
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move {
@@ -604,8 +618,27 @@ impl PrivilegeManager {
                         .await
                 })
                 .await;
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |manager, cx| {
                 manager.saving = false;
+                if let Some(root) = audit_root.as_ref() {
+                    audit::log_statement(
+                        root,
+                        audit::AuditEntry {
+                            connection: &connection_name,
+                            database: Some(audit_database.as_str()),
+                            statement: &audit_sql,
+                            rows: 0,
+                            elapsed,
+                            error: outcome.as_deref(),
+                        },
+                    );
+                }
                 match result {
                     Ok(Ok(())) => {
                         manager.dirty = false;

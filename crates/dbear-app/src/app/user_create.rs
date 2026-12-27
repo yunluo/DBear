@@ -3210,11 +3210,32 @@ impl AppView {
             return;
         };
         let runtime = self.runtime.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_sql = format!("-- save user {}@{}", edit.account.user, edit.account.host);
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move { connection.save_user(&edit).await })
                 .await;
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |app, cx| {
+                app.audit_write_named(
+                    &connection_name,
+                    None,
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 if app
                     .create_user_dialog
                     .as_ref()

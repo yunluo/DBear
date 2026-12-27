@@ -381,6 +381,7 @@ impl AssetSource for Assets {
             "icons/tab-list.svg" => Some(include_bytes!("../assets/icons/tab-list.svg")),
             "icons/warning.svg" => Some(include_bytes!("../assets/icons/warning.svg")),
             "icons/warning_mark.svg" => Some(include_bytes!("../assets/icons/warning_mark.svg")),
+            "icons/circle-x.svg" => Some(include_bytes!("../assets/icons/circle-x.svg")),
             "icons/transaction.svg" => Some(include_bytes!("../assets/icons/transaction.svg")),
             "icons/text.svg" => Some(include_bytes!("../assets/icons/text.svg")),
             "icons/filter.svg" => Some(include_bytes!("../assets/icons/filter.svg")),

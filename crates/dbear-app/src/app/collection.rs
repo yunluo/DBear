@@ -388,6 +388,20 @@ impl AppView {
             dialog.error = None;
         }
         let runtime = self.runtime.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = match &original {
+            Some(original) => format!(
+                "ALTER COLLECTION {database}/{original} -> {}",
+                definition.name
+            ),
+            None => format!("CREATE COLLECTION {database}/{}", definition.name),
+        };
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -405,30 +419,51 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(()) => {
-                    app.collection_dialog = None;
-                    app.collection_name_input = None;
-                    app.collection_validator_input = None;
-                    app.collection_level_combo = None;
-                    app.collection_action_combo = None;
-                    if let (Some(connection), Some(database)) = (
-                        app.connection_arc(connection_index),
-                        app.database_name(connection_index, database_index),
-                    ) {
-                        app.load_tables(connection_index, database_index, connection, database, cx);
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
+                match result {
+                    Ok(()) => {
+                        app.collection_dialog = None;
+                        app.collection_name_input = None;
+                        app.collection_validator_input = None;
+                        app.collection_level_combo = None;
+                        app.collection_action_combo = None;
+                        if let (Some(connection), Some(database)) = (
+                            app.connection_arc(connection_index),
+                            app.database_name(connection_index, database_index),
+                        ) {
+                            app.load_tables(
+                                connection_index,
+                                database_index,
+                                connection,
+                                database,
+                                cx,
+                            );
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-                Err(error) => {
-                    if let Some(dialog) = app.collection_dialog.as_mut() {
-                        dialog.saving = false;
-                        dialog.error = Some(match error {
-                            Error::Query(text) => text,
-                            other => other.to_string(),
-                        });
+                    Err(error) => {
+                        if let Some(dialog) = app.collection_dialog.as_mut() {
+                            dialog.saving = false;
+                            dialog.error = Some(match error {
+                                Error::Query(text) => text,
+                                other => other.to_string(),
+                            });
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
                 }
             });
         })

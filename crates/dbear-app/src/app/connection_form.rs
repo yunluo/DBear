@@ -2605,13 +2605,24 @@ impl AppView {
         {
             let environment = settings.environment.clone();
             let mut picker = div().flex().flex_row().items_center().gap_1();
-            for preset in [
-                "form.advanced.environment_dev",
-                "form.advanced.environment_test",
-                "form.advanced.environment_prod",
+            for (preset, canonical) in [
+                ("form.advanced.environment_dev", "dev"),
+                ("form.advanced.environment_test", "test"),
+                ("form.advanced.environment_prod", "prod"),
             ] {
                 let label = t!(preset).to_string();
-                let active = environment == label;
+                // The chip lights for its localized label or the canonical synonyms a
+                // hand-typed profile may carry ("prod" / "production" both arm the guard).
+                let trimmed = environment.trim();
+                let active = match canonical {
+                    "prod" => settings.is_production(),
+                    "dev" => {
+                        environment == label
+                            || trimmed.eq_ignore_ascii_case("dev")
+                            || trimmed.eq_ignore_ascii_case("development")
+                    }
+                    _ => environment == label || trimmed.eq_ignore_ascii_case("test"),
+                };
                 picker = picker.child(
                     div()
                         .id(SharedString::from(format!("form-environment-{preset}")))

@@ -336,6 +336,9 @@ pub(super) struct MonitorMetricState {
     history_times: VecDeque<String>,
     /// Snapshot data for `Categories` metrics.
     categories: Option<charts::ChartData>,
+    /// Chart payload for time-series metrics, rebuilt when a sample lands so rendering borrows
+    /// it instead of re-collecting every history point on every frame.
+    series_chart: Option<charts::ChartData>,
     latest: Vec<Option<f64>>,
     last_error: Option<String>,
 }
@@ -353,6 +356,7 @@ fn fresh_metrics(engine: MonitorEngine) -> Vec<MonitorMetricState> {
             history: VecDeque::new(),
             history_times: VecDeque::new(),
             categories: None,
+            series_chart: None,
             latest: Vec::new(),
             last_error: None,
         })
@@ -688,7 +692,6 @@ impl AppView {
         }
         let task_sqls = sqls.clone();
         cx.spawn(async move |this, cx| {
-            let started = Instant::now();
             let results = runtime
                 .spawn(async move {
                     let mut tasks = Vec::with_capacity(task_sqls.len());
@@ -702,7 +705,6 @@ impl AppView {
                     futures_util::future::join_all(tasks).await
                 })
                 .await;
-            let elapsed = started.elapsed();
             let _ = this.update(cx, |app, cx| {
                 if app.monitor.generation != generation
                     || app.monitor.poll_generation != poll_generation
@@ -713,7 +715,7 @@ impl AppView {
                 match results {
                     Ok(results) => {
                         let now = chrono::Local::now().format("%H:%M:%S").to_string();
-                        app.apply_monitor_results(engine, &sqls, &results, elapsed, now);
+                        app.apply_monitor_results(engine, &sqls, &results, now);
                     }
                     Err(error) => {
                         app.monitor.error = Some(Error::other(error).to_string());
@@ -730,7 +732,6 @@ impl AppView {
         engine: MonitorEngine,
         sqls: &[&'static str],
         results: &[dbear_core::Result<QueryResult>],
-        elapsed: Duration,
         now: String,
     ) {
         let defs = metric_defs(engine);
@@ -850,7 +851,6 @@ impl AppView {
                 }
             }
         }
-        let _ = elapsed;
         if sample_ok {
             self.monitor.last_updated = Some(now);
             self.monitor.last_poll_at = Some(Instant::now());
@@ -996,33 +996,24 @@ impl AppView {
                         }
                     }
                 };
+                // Both payloads live in the metric state (rebuild happens when a sample
+                // lands); rendering borrows them — no per-frame chart re-collection.
                 let (data, kind) = match def.shape {
-                    MonitorShape::Categories => (
-                        metric.categories.clone().unwrap_or_default(),
-                        charts::ChartKind::Bar,
-                    ),
-                    _ => {
-                        let data = charts::ChartData {
-                            categories: metric.history_times.iter().cloned().collect(),
-                            series: metric
-                                .series_labels
-                                .iter()
-                                .enumerate()
-                                .map(|(series_index, name)| charts::ChartSeries {
-                                    name: name.clone(),
-                                    values: metric
-                                        .history
-                                        .iter()
-                                        .map(|point| point.get(series_index).copied().flatten())
-                                        .collect(),
-                                })
-                                .collect(),
-                        };
-                        (data, def.chart_kind)
+                    MonitorShape::Categories => {
+                        (metric.categories.as_ref(), charts::ChartKind::Bar)
                     }
+                    _ => (metric.series_chart.as_ref(), def.chart_kind),
                 };
-                let chart: AnyElement = if data.is_empty() {
-                    div()
+                let chart: AnyElement = match data {
+                    Some(data) if !data.is_empty() => charts::render_chart(
+                        SharedString::from(format!("monitor-chart-{}", def.id)),
+                        data,
+                        kind,
+                        def.format,
+                        150.0,
+                        theme,
+                    ),
+                    _ => div()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1031,16 +1022,7 @@ impl AppView {
                         .text_size(px(11.5))
                         .text_color(rgb(theme.text_muted))
                         .child(SharedString::from(t!("monitor.waiting").to_string()))
-                        .into_any_element()
-                } else {
-                    charts::render_chart(
-                        SharedString::from(format!("monitor-chart-{}", def.id)),
-                        &data,
-                        kind,
-                        def.format,
-                        150.0,
-                        theme,
-                    )
+                        .into_any_element(),
                 };
                 let mut card = div()
                     .flex()
@@ -1194,6 +1176,28 @@ fn apply_timeseries(
             metric.history_times.pop_front();
         }
     }
+    // Rebuild the chart payload with the sample (rendering only borrows it — see
+    // `MonitorMetricState::series_chart`).
+    metric.series_chart = if metric.history.is_empty() {
+        None
+    } else {
+        Some(charts::ChartData {
+            categories: metric.history_times.iter().cloned().collect(),
+            series: metric
+                .series_labels
+                .iter()
+                .enumerate()
+                .map(|(series_index, name)| charts::ChartSeries {
+                    name: name.clone(),
+                    values: metric
+                        .history
+                        .iter()
+                        .map(|point| point.get(series_index).copied().flatten())
+                        .collect(),
+                })
+                .collect(),
+        })
+    };
 }
 
 #[cfg(test)]
@@ -1267,6 +1271,7 @@ mod tests {
             history: VecDeque::new(),
             history_times: VecDeque::new(),
             categories: None,
+            series_chart: None,
             latest: Vec::new(),
             last_error: None,
         };
@@ -1280,6 +1285,8 @@ mod tests {
         );
         assert_eq!(metric.latest, vec![None]);
         assert!(metric.history.is_empty());
+        // The chart cache follows the history: empty history keeps it empty.
+        assert!(metric.series_chart.is_none());
         apply_timeseries(
             &mut metric,
             def,
@@ -1302,6 +1309,11 @@ mod tests {
         }
         assert_eq!(metric.history.len(), MONITOR_HISTORY);
         assert_eq!(metric.history_times.len(), MONITOR_HISTORY);
+        // The cached chart payload tracks the capped history (rendering borrows it).
+        let chart = metric.series_chart.as_ref().expect("chart cache rebuilt");
+        assert_eq!(chart.categories.len(), MONITOR_HISTORY);
+        assert_eq!(chart.series.len(), 1);
+        assert_eq!(chart.series[0].values.len(), MONITOR_HISTORY);
     }
 
     #[test]

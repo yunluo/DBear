@@ -982,19 +982,42 @@ impl AppView {
             return;
         };
         let runtime = self.runtime.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_sql = format!("DROP USER {user}@{host}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move { connection.drop_user(&user, &host).await })
                 .await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(Ok(())) => app.refresh_users(cx),
-                Ok(Err(error)) => {
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
-                }
-                Err(error) => {
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.audit_write_named(
+                    &connection_name,
+                    None,
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
+                match result {
+                    Ok(Ok(())) => app.refresh_users(cx),
+                    Ok(Err(error)) => {
+                        app.error_dialog = Some(error.to_string());
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        app.error_dialog = Some(error.to_string());
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1030,6 +1053,9 @@ impl AppView {
         let theme = self.theme;
         let runtime = self.runtime.clone();
         let catalog = self.user_privilege_catalog(connection_index);
+        let audit_root = self
+            .audit_log_enabled
+            .then(|| self.config.root().to_path_buf());
         let manager = cx.new(|cx| {
             privilege_manager::PrivilegeManager::new(
                 connection,
@@ -1037,6 +1063,7 @@ impl AppView {
                 catalog,
                 runtime,
                 theme,
+                audit_root,
                 cx,
             )
         });

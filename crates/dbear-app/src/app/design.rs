@@ -2541,6 +2541,8 @@ impl TableDesignView {
             self.field_selecting = false;
             self.field_cell_press = None;
             self.field_cell_dragged = false;
+            // Repaint: the pressed-cell highlight must not linger until some unrelated repaint.
+            cx.notify();
             return;
         }
         if row >= self.schema.columns.len() {
@@ -6087,11 +6089,14 @@ impl TableDesignView {
 
         self.saving = true;
         let connection = self.connection.clone();
+        let connection_name = self.connection_name.clone();
         let database = self.database.clone();
         let table = self.table.clone();
         let schema = self.schema.clone();
         let app = self.app.clone();
         let runtime = self.runtime.clone();
+        let audit_sql = sql;
+        let started = std::time::Instant::now();
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -6117,6 +6122,23 @@ impl TableDesignView {
             let succeeded = result.is_ok();
             let _ = this.update(cx, |view, cx| {
                 view.saving = false;
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(app) = view.app.upgrade() {
+                    app.update(cx, |app, _cx| {
+                        app.audit_write_named(
+                            &connection_name,
+                            Some(database.as_str()),
+                            &audit_sql,
+                            u64::from(succeeded),
+                            elapsed,
+                            outcome.as_deref(),
+                        );
+                    });
+                }
                 match result {
                     Ok(()) => {
                         view.dirty = false;
@@ -6152,11 +6174,17 @@ impl TableDesignView {
         self.table = name;
         self.saving = true;
         let connection = self.connection.clone();
+        let connection_name = self.connection_name.clone();
         let database = self.database.clone();
         let table = self.table.clone();
         let schema = self.schema.clone();
         let app = self.app.clone();
         let runtime = self.runtime.clone();
+        let audit_sql = format!(
+            "-- create table {database}.{table} via designer\n{}",
+            connection.table_schema_script(&database, &table, None, &schema)
+        );
+        let started = std::time::Instant::now();
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -6180,6 +6208,23 @@ impl TableDesignView {
             let succeeded = result.is_ok();
             let _ = this.update(cx, |view, cx| {
                 view.saving = false;
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(app) = view.app.upgrade() {
+                    app.update(cx, |app, _cx| {
+                        app.audit_write_named(
+                            &connection_name,
+                            Some(database.as_str()),
+                            &audit_sql,
+                            u64::from(succeeded),
+                            elapsed,
+                            outcome.as_deref(),
+                        );
+                    });
+                }
                 match result {
                     Ok(()) => {
                         view.dirty = false;

@@ -1901,6 +1901,23 @@ impl AppView {
         );
     }
 
+    /// Audit one object-management / DDL write (designer save, import, restore, account or
+    /// privilege save, object drop/rename/truncate, ...) by the connection's display name.
+    /// DBeaver logs every statement at the statement layer, so every write path is covered
+    /// there; DBear drives object changes through typed driver calls instead of SQL strings,
+    /// so each path logs a statement-shaped summary (`-- ...`) as one entry.
+    pub(super) fn audit_write_named(
+        &self,
+        connection_name: &str,
+        database: Option<&str>,
+        statement: &str,
+        rows: u64,
+        elapsed: std::time::Duration,
+        error: Option<&str>,
+    ) {
+        self.audit_statement(connection_name, database, statement, rows, elapsed, error);
+    }
+
     /// Whether `connection_index`'s profile is a production database (its environment label is
     /// one of the standard 生产 labels — DBeaver's `prod` connection type).
     pub(super) fn connection_is_production(&self, connection_index: usize) -> bool {

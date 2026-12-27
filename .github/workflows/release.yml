@@ -171,6 +171,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The updater verifies the downloaded ZIP against this file's SHA-256 line before it
+      # extracts anything, so a mirror re-serving a different archive is rejected.
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum DBear-*.zip > checksums.txt
+          cat checksums.txt
+
       # The release body only links to the per-language changelogs, so adding a language never
       # grows the body. The English and Chinese files must still document this version — English
       # is every language's fallback, and the repository's rule is that both carry every version.

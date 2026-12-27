@@ -1048,6 +1048,15 @@ impl AppView {
             .as_ref()
             .map(|wizard| wizard.cancel.clone())
             .unwrap_or_default();
+        // Audit identity for the run: the connection's display name and the file at the root of
+        // the batch summaries.
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_file = file.clone();
+        let audit_database = database.clone();
         cx.spawn(async move |this, cx| {
             let mut imported_tables = 0usize;
             // Targets that actually received rows, so their open grids can reload when the run ends.
@@ -1073,6 +1082,7 @@ impl AppView {
                     let connection = connection.clone();
                     let database = database.clone();
                     let target = plan.target.clone();
+                    let started = std::time::Instant::now();
                     let result = runtime
                         .spawn(async move {
                             connection
@@ -1080,11 +1090,26 @@ impl AppView {
                                 .await
                         })
                         .await;
+                    let elapsed = started.elapsed();
                     let error = match result {
                         Ok(Ok(())) => None,
                         Ok(Err(error)) => Some(error.to_string()),
                         Err(error) => Some(error.to_string()),
                     };
+                    let audit_sql = format!(
+                        "-- import {audit_file}: create table {}.{}",
+                        audit_database, plan.target
+                    );
+                    let _ = this.update(cx, |app, _cx| {
+                        app.audit_write_named(
+                            &connection_name,
+                            Some(audit_database.as_str()),
+                            &audit_sql,
+                            u64::from(error.is_none()),
+                            elapsed,
+                            error.as_deref(),
+                        );
+                    });
                     if let Some(error) = error {
                         errors += 1;
                         logged_errors += 1;
@@ -1115,6 +1140,8 @@ impl AppView {
                     let batch_connection = connection.clone();
                     let batch_database = database.clone();
                     let target = plan.target.clone();
+                    let batch_count = inserts.len();
+                    let started = std::time::Instant::now();
                     let result = runtime
                         .spawn(async move {
                             batch_connection
@@ -1122,11 +1149,29 @@ impl AppView {
                                 .await
                         })
                         .await;
+                    let elapsed = started.elapsed();
                     let outcome = match result {
                         Ok(Ok(counts)) => Ok(counts),
                         Ok(Err(error)) => Err(error.to_string()),
                         Err(error) => Err(error.to_string()),
                     };
+                    let audit_sql = format!(
+                        "-- import {audit_file}: {batch_count} row(s) into {}.{}",
+                        audit_database, plan.target
+                    );
+                    let _ = this.update(cx, |app, _cx| {
+                        app.audit_write_named(
+                            &connection_name,
+                            Some(audit_database.as_str()),
+                            &audit_sql,
+                            match &outcome {
+                                Ok((added, updated)) => (*added + *updated) as u64,
+                                Err(_) => 0,
+                            },
+                            elapsed,
+                            outcome.as_ref().err().map(String::as_str),
+                        );
+                    });
                     if let Ok((batch_added, batch_updated)) = outcome {
                         sheet_rows += batch_added + batch_updated;
                         added += batch_added;
@@ -1160,6 +1205,7 @@ impl AppView {
                         let connection = connection.clone();
                         let database = database.clone();
                         let target = plan.target.clone();
+                        let started = std::time::Instant::now();
                         let result = runtime
                             .spawn(async move {
                                 connection
@@ -1167,11 +1213,29 @@ impl AppView {
                                     .await
                             })
                             .await;
+                        let elapsed = started.elapsed();
                         let outcome = match result {
                             Ok(Ok(counts)) => Ok(counts),
                             Ok(Err(error)) => Err(error.to_string()),
                             Err(error) => Err(error.to_string()),
                         };
+                        let audit_sql = format!(
+                            "-- import {audit_file}: 1 row into {}.{}",
+                            audit_database, plan.target
+                        );
+                        let _ = this.update(cx, |app, _cx| {
+                            app.audit_write_named(
+                                &connection_name,
+                                Some(audit_database.as_str()),
+                                &audit_sql,
+                                match &outcome {
+                                    Ok((added, updated)) => (*added + *updated) as u64,
+                                    Err(_) => 0,
+                                },
+                                elapsed,
+                                outcome.as_ref().err().map(String::as_str),
+                            );
+                        });
                         processed += 1;
                         match outcome {
                             Ok((row_added, row_updated)) => {

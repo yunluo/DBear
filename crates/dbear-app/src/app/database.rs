@@ -375,6 +375,13 @@ impl AppView {
         }
         let runtime = self.runtime.clone();
         let created_name = name.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_sql = format!("CREATE DATABASE {name}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.create_database(&name, &options).await })
@@ -383,8 +390,20 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
+                view.audit_write_named(
+                    &connection_name,
+                    None,
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         view.db_name_input = None;
@@ -455,6 +474,13 @@ impl AppView {
             form.error = None;
         }
         let runtime = self.runtime.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_sql = format!("ALTER DATABASE {name}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -467,8 +493,20 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
+                view.audit_write_named(
+                    &connection_name,
+                    None,
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => view.db_dialog = None,
                     Err(error) => {
@@ -498,6 +536,13 @@ impl AppView {
         let runtime = self.runtime.clone();
         let close_connection = connection.clone();
         let close_database = name.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_sql = format!("DROP DATABASE {name}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.drop_database(&name).await })
@@ -506,8 +551,20 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
+                view.audit_write_named(
+                    &connection_name,
+                    None,
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         if let Some(database_index) =
@@ -1181,6 +1238,14 @@ impl AppView {
             dialog.error = None;
         }
         let runtime = self.runtime.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = format!("CREATE SCHEMA {database}.{name}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn({
@@ -1194,8 +1259,20 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
+                view.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         view.schema_name_input = None;
@@ -1269,6 +1346,14 @@ impl AppView {
             .map(|node| node.profile.id.clone())
             .unwrap_or_default();
         let runtime = self.runtime.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = format!("DROP SCHEMA {database}.{schema}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn({
@@ -1282,8 +1367,20 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |view, cx| {
+                view.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         // The dropped schema's tables carried `schema.table` remark keys.

@@ -7,6 +7,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $updateLock = $null
+$backup = $null
 
 function Show-UpdateFailure([string]$Message) {
     Write-Output "Update failed: $Message"
@@ -133,6 +134,10 @@ try {
                 Write-Output "Cannot restore ${name}: $_"
             }
         }
+        # The rollback put everything back; drop the now-empty backup folder so a later failure
+        # message does not point at leftovers. A folder that could not be emptied stays (and the
+        # failure message below names it).
+        try { [IO.Directory]::Delete($backup, $true) } catch { }
         throw $failure
     }
 
@@ -166,7 +171,19 @@ try {
     Write-Output 'Update complete.'
     exit 0
 } catch {
-    Show-UpdateFailure $_.Exception.Message
+    $message = $_.Exception.Message
+    # A crash between "old files moved to the backup" and "new files copied" leaves the
+    # installation unable to start — tell the user where the previous files are preserved so
+    # they can be restored by hand.
+    try {
+        if ($backup -and [IO.Directory]::Exists($backup)) {
+            $leftover = @(Get-ChildItem -LiteralPath $backup -Force | Select-Object -First 1)
+            if ($leftover.Count -gt 0) {
+                $message = "$message`r`n`r`nThe previous application files are preserved in: $backup"
+            }
+        }
+    } catch { }
+    Show-UpdateFailure $message
     exit 1
 } finally {
     if ($null -ne $updateLock) {

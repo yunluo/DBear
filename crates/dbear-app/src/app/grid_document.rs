@@ -159,9 +159,13 @@ impl GridView {
             return;
         }
         let connection = self.state.connection.clone();
+        let connection_name = self.state.connection_name.clone();
         let database = self.state.database.clone();
+        let audit_database = database.clone();
         let table = self.state.table.clone();
         let runtime = self.runtime.clone();
+        let audit_sql = format!("-- replace document {database}.{table}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -174,21 +178,40 @@ impl GridView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-            let _ = this.update(cx, |grid, cx| match result {
-                Ok(()) => {
-                    grid.state.document_edits.remove(&row);
-                    grid.state.document_error = None;
-                    grid.show_toast(ToastKind::Success, t!("grid.saved").to_string(), cx);
-                    grid.reload_after_write(cx);
+            let _ = this.update(cx, |grid, cx| {
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(app) = grid.app.upgrade() {
+                    app.update(cx, |app, _cx| {
+                        app.audit_write_named(
+                            &connection_name,
+                            Some(audit_database.as_str()),
+                            &audit_sql,
+                            1,
+                            elapsed,
+                            outcome.as_deref(),
+                        );
+                    });
                 }
-                Err(error) => {
-                    let message = match error {
-                        Error::Query(text) => text,
-                        other => other.to_string(),
-                    };
-                    grid.state.document_error = Some(message.clone());
-                    grid.show_error(message, cx);
-                    cx.notify();
+                match result {
+                    Ok(()) => {
+                        grid.state.document_edits.remove(&row);
+                        grid.state.document_error = None;
+                        grid.show_toast(ToastKind::Success, t!("grid.saved").to_string(), cx);
+                        grid.reload_after_write(cx);
+                    }
+                    Err(error) => {
+                        let message = match error {
+                            Error::Query(text) => text,
+                            other => other.to_string(),
+                        };
+                        grid.state.document_error = Some(message.clone());
+                        grid.show_error(message, cx);
+                        cx.notify();
+                    }
                 }
             });
         })

@@ -2590,6 +2590,15 @@ impl AppView {
             _ => Vec::new(),
         };
         let spec = dbear_core::ObjectCreate { kind, ttl, values };
+        let connection_index = dialog.connection_index;
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_database = database.clone();
+        let audit_sql = format!("-- create key {database}/{name} ({})", spec.kind);
+        let started = std::time::Instant::now();
         if let Some(dialog) = self.new_key_dialog.as_mut() {
             dialog.saving = true;
             dialog.error = None;
@@ -2600,7 +2609,21 @@ impl AppView {
             let result = runtime
                 .spawn(async move { connection.create_object(&database, &name, &spec).await })
                 .await;
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |app, cx| {
+                app.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 let Some(dialog) = app.new_key_dialog.as_mut() else {
                     return;
                 };
@@ -2861,6 +2884,13 @@ impl AppView {
         let connection_index = dialog.connection_index;
         let database_index = dialog.database_index;
         let status_database = database.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_sql = format!("-- set ttl {database}/{key} = {ttl:?}");
+        let started = std::time::Instant::now();
         if let Some(dialog) = self.key_ttl_dialog.as_mut() {
             dialog.saving = true;
             dialog.error = None;
@@ -2871,7 +2901,21 @@ impl AppView {
             let result = runtime
                 .spawn(async move { connection.set_object_ttl(&database, &key, ttl).await })
                 .await;
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
             let _ = this.update(cx, |app, cx| {
+                app.audit_write_named(
+                    &connection_name,
+                    Some(status_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 let Some(dialog) = app.key_ttl_dialog.as_mut() else {
                     return;
                 };

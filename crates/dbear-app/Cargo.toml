@@ -43,6 +43,8 @@ encoding_rs.workspace = true
 image.workspace = true
 # Reading the portable release ZIP in the update installer (see the workspace note).
 zip.workspace = true
+# Verifying the release ZIP against the release's `checksums.txt` (see the workspace note).
+sha2.workspace = true
 base64.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 futures-util.workspace = true

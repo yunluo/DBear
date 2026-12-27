@@ -2707,9 +2707,13 @@ impl AppView {
         else {
             return;
         };
-        let (connection, database) = {
+        let (connection, connection_name, database) = {
             let state = &grid.read(cx).state;
-            (state.connection.clone(), state.database.clone())
+            (
+                state.connection.clone(),
+                state.connection_name.clone(),
+                state.database.clone(),
+            )
         };
         let Some(Loadable::Loaded(properties)) = self.grid_table_properties.get(&grid_id) else {
             return;
@@ -2751,6 +2755,9 @@ impl AppView {
         let runtime = self.runtime.clone();
         let old_table = table.clone();
         let schema_for_title = schema.clone();
+        let audit_database = database.clone();
+        let audit_sql = format!("-- table properties {schema}.{table} changed");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn({
@@ -2769,6 +2776,19 @@ impl AppView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.end_busy(cx);
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                this.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    u64::from(result.is_ok()),
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         // The form's draft is now the server's state: drop it and let the reload
@@ -2878,6 +2898,7 @@ impl AppView {
             return;
         };
         let connection = grid.read(cx).state.connection.clone();
+        let connection_name = grid.read(cx).state.connection_name.clone();
         let database = grid.read(cx).state.database.clone();
         let Some(Loadable::Loaded(properties)) = self.grid_table_properties.get(&grid_id) else {
             return;
@@ -2887,6 +2908,12 @@ impl AppView {
         let grantee = grantee.to_string();
         let actions = actions.to_vec();
         let runtime = self.runtime.clone();
+        let audit_database = database.clone();
+        let audit_sql = format!(
+            "-- table privileges {schema}.{table} ({grantee}): {} change(s)",
+            actions.len()
+        );
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn({
@@ -2912,6 +2939,19 @@ impl AppView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.end_busy(cx);
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                this.audit_write_named(
+                    &connection_name,
+                    Some(audit_database.as_str()),
+                    &audit_sql,
+                    u64::from(result.is_ok()),
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         // Reload the document so every page (and the bold role markers) refresh.
@@ -3279,20 +3319,34 @@ impl TabBar {
             .cursor_pointer()
             .text_size(px(12.0))
             .when(active, |style| {
-                style
+                // Every tab draws its own right border, and only the first tab of the strip
+                // closes the left edge: a left border on a non-first tab would sit beside the
+                // previous tab's right border and make the seam 2px wide.
+                let style = style
                     .bg(active_bg)
                     .border_t_1()
-                    .border_l_1()
                     .border_r_1()
                     .border_color(rgb(theme.border))
-                    .text_color(rgb(theme.text))
+                    .text_color(rgb(theme.text));
+                if display_index == 0 {
+                    style.border_l_1()
+                } else {
+                    style
+                }
             })
             .when(!active, |style| {
-                style
+                let style = style
                     .bg(inactive_bg)
-                    .border_1()
+                    .border_t_1()
+                    .border_b_1()
+                    .border_r_1()
                     .border_color(rgb(theme.border))
-                    .text_color(rgb(theme.text_muted))
+                    .text_color(rgb(theme.text_muted));
+                if display_index == 0 {
+                    style.border_l_1()
+                } else {
+                    style
+                }
             })
             .hover(move |style| style.bg(hover_bg).text_color(rgb(theme.text)))
             .on_drag(
@@ -3446,20 +3500,34 @@ impl TabBar {
             .cursor_pointer()
             .text_size(px(12.0))
             .when(active, |style| {
-                style
+                // Every tab draws its own right border, and only the first tab of the strip
+                // closes the left edge: a left border on a non-first tab would sit beside the
+                // previous tab's right border and make the seam 2px wide.
+                let style = style
                     .bg(active_bg)
                     .border_t_1()
-                    .border_l_1()
                     .border_r_1()
                     .border_color(rgb(theme.border))
-                    .text_color(rgb(theme.text))
+                    .text_color(rgb(theme.text));
+                if display_index == 0 {
+                    style.border_l_1()
+                } else {
+                    style
+                }
             })
             .when(!active, |style| {
-                style
+                let style = style
                     .bg(inactive_bg)
-                    .border_1()
+                    .border_t_1()
+                    .border_b_1()
+                    .border_r_1()
                     .border_color(rgb(theme.border))
-                    .text_color(rgb(theme.text_muted))
+                    .text_color(rgb(theme.text_muted));
+                if display_index == 0 {
+                    style.border_l_1()
+                } else {
+                    style
+                }
             })
             .hover(move |style| style.bg(hover_bg).text_color(rgb(theme.text)))
             .on_drag(
@@ -3607,20 +3675,34 @@ impl TabBar {
             .cursor_pointer()
             .text_size(px(12.0))
             .when(active, |style| {
-                style
+                // Every tab draws its own right border, and only the first tab of the strip
+                // closes the left edge: a left border on a non-first tab would sit beside the
+                // previous tab's right border and make the seam 2px wide.
+                let style = style
                     .bg(active_bg)
                     .border_t_1()
-                    .border_l_1()
                     .border_r_1()
                     .border_color(rgb(theme.border))
-                    .text_color(rgb(theme.text))
+                    .text_color(rgb(theme.text));
+                if display_index == 0 {
+                    style.border_l_1()
+                } else {
+                    style
+                }
             })
             .when(!active, |style| {
-                style
+                let style = style
                     .bg(inactive_bg)
-                    .border_1()
+                    .border_t_1()
+                    .border_b_1()
+                    .border_r_1()
                     .border_color(rgb(theme.border))
-                    .text_color(rgb(theme.text_muted))
+                    .text_color(rgb(theme.text_muted));
+                if display_index == 0 {
+                    style.border_l_1()
+                } else {
+                    style
+                }
             })
             .hover(move |style| style.bg(hover_bg).text_color(rgb(theme.text)))
             .on_drag(

@@ -941,7 +941,8 @@ impl SchemaDigest {
         }
         out.push_str("Schema:\n");
         let mut omitted = self.omitted_tables;
-        for table in &self.tables {
+        let table_count = self.tables.len();
+        for (table_index, table) in self.tables.iter().enumerate() {
             let kind = match table.kind {
                 ObjectKind::Table => "table",
                 ObjectKind::View => "view",
@@ -970,7 +971,8 @@ impl SchemaDigest {
                 ));
             }
             if out.len() + entry.len() > MAX_SCHEMA_CHARS {
-                omitted += 1;
+                // Every remaining table is omitted, not just this one.
+                omitted += table_count - table_index;
                 break;
             }
             out.push_str(&entry);

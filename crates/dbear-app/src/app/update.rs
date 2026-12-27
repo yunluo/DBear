@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
+use sha2::Digest as _;
 use tokio::sync::mpsc;
 
 use super::http_io;
@@ -28,6 +29,9 @@ const MAX_UPDATE_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
 /// The most entries an update archive may hold.
 const MAX_ARCHIVE_ENTRIES: usize = 4096;
+/// Body idle guard for update transfers: a download that delivers no bytes for this long fails
+/// with a visible error instead of hanging the dialog's Checking/Downloading state forever.
+const UPDATE_BODY_IDLE_TIMEOUT_SECS: u64 = 60;
 
 /// The PowerShell helper that replaces the executable once DBear exits and restarts it.
 #[cfg(target_os = "windows")]
@@ -401,7 +405,8 @@ pub(super) async fn check_update(
         Duration::from_secs(10),
         Duration::from_secs(15),
     )
-    .await;
+    .await
+    .map(|response| response.with_body_idle_timeout(UPDATE_BODY_IDLE_TIMEOUT_SECS));
     let mut api_error = match response {
         Ok(response) if response.is_success() => match response.text(512 * 1024).await {
             Ok(body) => match parse_release(&repo, &body, current_version) {
@@ -452,7 +457,8 @@ async fn release_from_redirect(
         Duration::from_secs(10),
         Duration::from_secs(15),
     )
-    .await?;
+    .await?
+    .with_body_idle_timeout(UPDATE_BODY_IDLE_TIMEOUT_SECS);
     if !(300..400).contains(&response.status) {
         return Err(format!(
             "the release page returned HTTP {} instead of redirecting",
@@ -561,7 +567,9 @@ fn resolve_redirect(base: &http_io::ParsedUrl, location: &str) -> String {
 }
 
 /// Send a GET request and follow up to eight redirects (GitHub's release downloads redirect to a
-/// signed asset CDN; the mirror follows them itself and answers 200).
+/// signed asset CDN; the mirror follows them itself and answers 200). Every response's body
+/// carries an idle guard: a transfer that stops delivering bytes fails with an error the update
+/// UI can show, instead of pinning Checking/Downloading forever.
 async fn request_following_redirects(
     url: &str,
     headers: &[(&str, String)],
@@ -579,7 +587,8 @@ async fn request_following_redirects(
             connect_timeout,
             response_timeout,
         )
-        .await?;
+        .await?
+        .with_body_idle_timeout(UPDATE_BODY_IDLE_TIMEOUT_SECS);
         if (300..400).contains(&response.status) {
             if let Some(location) = response
                 .location
@@ -818,6 +827,23 @@ async fn download_and_prepare(
     if bytes.is_empty() {
         return Err("the downloaded update archive is empty".to_string());
     }
+    // Integrity: when the release ships a `checksums.txt` next to the archive, the downloaded
+    // ZIP must match its SHA-256 line — a mirror that re-serves a different archive is rejected
+    // before anything is extracted or executed. Releases without the file skip the check (the
+    // archive layout checks in `prepare_update` still apply).
+    let archive_name = archive
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(expected) = fetch_expected_checksum(&url, &headers, &archive_name).await {
+        let digest = sha2::Sha256::digest(&bytes);
+        let actual: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        if !expected.eq_ignore_ascii_case(&actual) {
+            return Err(format!(
+                "the downloaded archive failed its SHA-256 check (expected {expected}, got {actual})"
+            ));
+        }
+    }
     if let Some(parent) = archive.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create the update folder: {error}"))?;
@@ -833,6 +859,54 @@ async fn download_and_prepare(
     .await
     .map_err(|error| format!("the update preparation task failed: {error}"))??;
     Ok(prepared)
+}
+
+/// The expected SHA-256 for `archive_name` from the release's `checksums.txt`, when the release
+/// ships one (earlier releases do not; `None` skips the check). The file sits next to the
+/// archive in the release's download folder and follows the same mirrors/redirects.
+async fn fetch_expected_checksum(
+    zip_url: &str,
+    headers: &[(&str, String)],
+    archive_name: &str,
+) -> Option<String> {
+    if archive_name.is_empty() {
+        return None;
+    }
+    let (base, _) = zip_url.rsplit_once('/')?;
+    let checksum_url = format!("{base}/checksums.txt");
+    let response = request_following_redirects(
+        &checksum_url,
+        headers,
+        Duration::from_secs(15),
+        Duration::from_secs(60),
+    )
+    .await
+    .ok()?;
+    if !response.is_success() {
+        return None;
+    }
+    let body = response.text(64 * 1024).await.ok()?;
+    checksum_line_for(&body, archive_name)
+}
+
+/// The expected hash for `archive_name` in a `sha256sum` listing (`<64 hex chars>` whitespace
+/// `<name>`, an indicator `*` marks binary mode), lowercased. `None` when no line names the
+/// archive or the hash is not 64 hex characters.
+fn checksum_line_for(body: &str, archive_name: &str) -> Option<String> {
+    for line in body.lines() {
+        let Some((hash, name)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let hash = hash.trim();
+        let name = name.trim().trim_start_matches('*');
+        if name.eq_ignore_ascii_case(archive_name)
+            && hash.len() == 64
+            && hash.chars().all(|character| character.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 /// Start the detached PowerShell helper that replaces the application files after this process
@@ -952,6 +1026,12 @@ impl AppView {
                             !downloaded.eq_ignore_ascii_case(info.tag.trim())
                         }) {
                             app.update_download = UpdateDownload::Idle;
+                            // Invalidate an in-flight download of the superseded version:
+                            // without this its late Done result would resurrect a Ready
+                            // state the new release just discarded, and the 升级 button
+                            // would stay silently swallowed by the Ready guard.
+                            app.update_download_generation =
+                                app.update_download_generation.wrapping_add(1);
                         }
                         let ignored = app
                             .update_ignored_version
@@ -1494,5 +1574,24 @@ mod tests {
         assert!(!dir.join("evil.txt").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checksum_listing_finds_the_archive_line() {
+        let hash = "a".repeat(64);
+        let body = format!(
+            "{hash}  DBear-0.1.36-windows-x64.zip\nb64ish  other.zip\n\n{hash} *dbear-0.1.36-windows-x64.zip\n"
+        );
+        assert_eq!(
+            checksum_line_for(&body, "DBear-0.1.36-windows-x64.zip").as_deref(),
+            Some(hash.as_str())
+        );
+        // Binary-mode indicator (`*`) and case differences still match; a short hash does not.
+        assert_eq!(
+            checksum_line_for(&body, "dbear-0.1.36-windows-x64.zip").as_deref(),
+            Some(hash.as_str())
+        );
+        assert_eq!(checksum_line_for(&body, "other.zip"), None);
+        assert_eq!(checksum_line_for("", "DBear-0.1.36-windows-x64.zip"), None);
     }
 }

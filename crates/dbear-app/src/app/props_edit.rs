@@ -1156,8 +1156,16 @@ impl AppView {
             (ready.original.clone(), ready.working.clone())
         };
         self.close_props_cell_edit();
+        let connection_name = self
+            .grids
+            .iter()
+            .find(|grid| grid.read(cx).state.id == grid_id)
+            .map(|grid| grid.read(cx).state.connection_name.clone())
+            .unwrap_or_default();
         cx.notify();
         let runtime = self.runtime.clone();
+        let audit_sql = sql;
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = {
                 let connection = connection.clone();
@@ -1181,6 +1189,19 @@ impl AppView {
                 {
                     ready.saving = false;
                 }
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                this.audit_write_named(
+                    &connection_name,
+                    Some(database.as_str()),
+                    &audit_sql,
+                    u64::from(result.is_ok()),
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         this.props_column_edits.remove(&grid_id);

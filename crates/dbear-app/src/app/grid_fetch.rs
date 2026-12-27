@@ -18,6 +18,15 @@ use super::*;
 /// bound; the export wizard pages the server separately so exporting the full table is unaffected.
 const MAX_LOADED_ROWS: usize = 1_000_000;
 
+/// Keyset paging only applies to fully ascending sorts: every driver's seek clause is a plain
+/// tuple `>` comparison, which positions rows *after* the seek key in ascending order only.
+/// Under a descending (or mixed-direction) `ORDER BY` the rows satisfying the seek predicate sit
+/// *above* the key — the already-loaded head of the table — so seeking there would append the
+/// same rows again; such sorts keep the offset page instead.
+fn seek_sort_supported(order_by: &[dbear_core::SortColumn]) -> bool {
+    !order_by.iter().any(|sort| sort.descending)
+}
+
 /// The footer's 结果集提取大小 box (`ResultSetViewer.resultSetSize`): digits only, Enter commits
 /// and Escape restores the applied value. Typing a valid positive number applies it right away,
 /// like DBeaver's `ModifyListener`, so the next segment read uses the new size.
@@ -215,14 +224,17 @@ impl GridView {
     /// The keyset seek key for the next segment (DBeaver has no keyset — it re-reads a growing
     /// window from offset 0 by default; the offset page is DBear's fallback): the last loaded
     /// row's sort values followed by the primary-key tie-breakers, as `(column, value)` pairs.
-    /// Empty when keyset paging does not apply: no user sort, no primary key, virtual-column
-    /// sorting (rows are re-sorted client-side and a server seek would disagree), or a `NULL`
-    /// in the last row's key values (a tuple comparison cannot place NULLs portably).
+    /// Empty when keyset paging does not apply: no user sort, a descending or mixed-direction
+    /// sort (every driver's seek clause is a plain tuple `>` comparison, which only places rows
+    /// *after* the key in ascending order — a DESC page would re-read rows above the key),
+    /// no primary key, virtual-column sorting (rows are re-sorted client-side and a server
+    /// seek would disagree), or a `NULL` in the last row's key values (a tuple comparison
+    /// cannot place NULLs portably).
     pub(super) fn seek_key(
         &self,
         order_by: &[dbear_core::SortColumn],
     ) -> Vec<(String, Option<String>)> {
-        if order_by.is_empty() || !self.is_table_segment_grid() {
+        if order_by.is_empty() || !seek_sort_supported(order_by) || !self.is_table_segment_grid() {
             return Vec::new();
         }
         let natural = if self.state.all_columns.is_empty() {
@@ -707,6 +719,24 @@ mod tests {
             (Some(400), false)
         );
         assert_eq!(segment_outcome(0, 600, 600, None, None), (None, true));
+    }
+
+    #[test]
+    fn seek_sort_rejects_descending_and_mixed_directions() {
+        let asc = |name: &str| dbear_core::SortColumn {
+            column: name.to_string(),
+            descending: false,
+        };
+        let desc = |name: &str| dbear_core::SortColumn {
+            column: name.to_string(),
+            descending: true,
+        };
+        assert!(seek_sort_supported(&[asc("id")]));
+        assert!(seek_sort_supported(&[asc("name"), asc("id")]));
+        // A DESC page would re-read the already-loaded head of the table.
+        assert!(!seek_sort_supported(&[desc("id")]));
+        // Mixed directions cannot be expressed as one tuple `>` comparison either.
+        assert!(!seek_sort_supported(&[asc("name"), desc("id")]));
     }
 
     #[test]

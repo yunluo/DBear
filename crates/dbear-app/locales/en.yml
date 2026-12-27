@@ -2238,7 +2238,7 @@ update.dialog.failed: "Cannot obtain version information. Perhaps the network co
 update.dialog.download_progress: "%{received} MB of %{total} MB (%{percent}%)"
 update.dialog.download_bytes: "%{received} MB downloaded"
 update.dialog.download_hint: "When the download finishes you will be asked to restart DBear to extract and install the update."
-update.dialog.ready: "The update package is downloaded and verified. Restarting DBear will extract and copy it into the application folder, then start the new version."
+update.dialog.ready: "The update package is downloaded and prepared (its SHA-256 was verified against the release's checksums when the release ships them). Restarting DBear will extract and copy it into the application folder, then start the new version."
 update.dialog.unsaved_warning: "There are unsaved changes; restarting now will discard them."
 update.dialog.restarting: "Restarting DBear..."
 update.dialog.download_failed: "Could not download or prepare the update."

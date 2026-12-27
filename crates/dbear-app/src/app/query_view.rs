@@ -540,7 +540,15 @@ impl AppView {
     ) -> AnyElement {
         self.ensure_query_chart_combo(cx);
         let theme = self.theme;
-        let (column_names, source_indices, rows) = {
+        let (chart_type, x_source) = self
+            .queries
+            .get(query_index)
+            .map(|query| (query.chart.chart_type.clone(), query.chart.x_column))
+            .unwrap_or_else(|| ("bar".to_string(), None));
+        // The chart aggregates inside the grid's borrow: cloning the loaded rows (up to
+        // DEFAULT_QUERY_MAX_ROWS × every column) per frame for at most 300 aggregated points
+        // would be the most expensive clone in the app.
+        let (column_names, source_indices, data) = {
             let state = &grid.read(cx).state;
             let visible = state.visible_columns.min(state.columns.len());
             let names = (0..visible)
@@ -549,22 +557,13 @@ impl AppView {
             let sources = (0..visible)
                 .map(|index| state.column_order.get(index).copied().unwrap_or(index))
                 .collect::<Vec<_>>();
-            (names, sources, state.rows.clone())
+            let x_display =
+                x_source.and_then(|source| sources.iter().position(|column| *column == source));
+            let data =
+                charts::ChartData::from_rows_mapped(&names, &state.rows, Some(&sources), x_display);
+            (names, sources, data)
         };
-        let (chart_type, x_source) = self
-            .queries
-            .get(query_index)
-            .map(|query| (query.chart.chart_type.clone(), query.chart.x_column))
-            .unwrap_or_else(|| ("bar".to_string(), None));
         let kind = charts::ChartKind::from_setting(&chart_type);
-        let x_display =
-            x_source.and_then(|source| source_indices.iter().position(|column| *column == source));
-        let data = charts::ChartData::from_rows_mapped(
-            &column_names,
-            &rows,
-            Some(&source_indices),
-            x_display,
-        );
 
         let mut x_options = vec![ComboOption::new("", t!("query.chart_x_auto").to_string())];
         for (display, &source) in source_indices.iter().enumerate() {

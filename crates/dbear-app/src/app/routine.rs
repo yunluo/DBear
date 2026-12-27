@@ -345,24 +345,29 @@ impl AppView {
             return;
         };
         let tab_id = tab.id;
+        let connection_index = tab.connection_index;
         let Some(routine) = tab.routine.as_ref() else {
             return;
         };
         if routine.saving {
             return;
         }
-        let Some(connection) = tab.connection_index.and_then(|i| self.connection_arc(i)) else {
+        let Some(connection) = connection_index.and_then(|i| self.connection_arc(i)) else {
             return;
         };
         let database = tab.database.clone().unwrap_or_default();
         let definition = tab.sql.clone();
-        let dialect = tab
-            .connection_index
+        let dialect = connection_index
             .map(|index| self.driver_dialect(index))
             .unwrap_or_default();
         let (kind, name) = sql::routine_identity_for(&definition, dialect)
             .unwrap_or_else(|| (routine.kind, routine.name.clone()));
         let original = routine.original_name.clone().zip(routine.original_kind);
+        let connection_name = self
+            .connections
+            .get(connection_index.unwrap_or(usize::MAX))
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
         let edit = RoutineEdit {
             kind,
             name: name.clone(),
@@ -378,6 +383,12 @@ impl AppView {
         let runtime = self.runtime.clone();
         let list_connection = connection.clone();
         let list_database = database.clone();
+        let audit_sql = connection.routine_sql(
+            &database,
+            original.as_ref().map(|(name, kind)| (name.as_str(), *kind)),
+            &edit,
+        );
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -392,6 +403,19 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |app, cx| {
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                app.audit_write_named(
+                    &connection_name,
+                    Some(list_database.as_str()),
+                    &audit_sql,
+                    u64::from(result.is_ok()),
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 let index = app.query_index_by_id(tab_id);
                 match result {
                     Ok(()) => {
@@ -548,7 +572,13 @@ impl AppView {
         let list_connection = connection.clone();
         let list_database = database.clone();
         let tab_name = name.clone();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
+            let elapsed_start = std::time::Instant::now();
             let result = match runtime
                 .spawn(async move { connection.drop_routine(&database, kind, &name).await })
                 .await
@@ -556,39 +586,55 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(()) => {
-                    // Close the editor tab for the dropped routine, if any.
-                    if let Some(index) = app.queries.iter().position(|tab| {
-                        tab.routine.as_ref().is_some_and(|routine| {
-                            routine.original_name.as_deref() == Some(tab_name.as_str())
-                                && routine.kind == kind
-                        })
-                    }) {
-                        app.close_query(index, cx);
+            let elapsed = elapsed_start.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
+            let _ = this.update(cx, |app, cx| {
+                let drop_sql = format!("DROP {} {list_database}.{tab_name}", kind.sql_name());
+                app.audit_write_named(
+                    &connection_name,
+                    Some(list_database.as_str()),
+                    &drop_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
+                match result {
+                    Ok(()) => {
+                        // Close the editor tab for the dropped routine, if any.
+                        if let Some(index) = app.queries.iter().position(|tab| {
+                            tab.routine.as_ref().is_some_and(|routine| {
+                                routine.original_name.as_deref() == Some(tab_name.as_str())
+                                    && routine.kind == kind
+                            })
+                        }) {
+                            app.close_query(index, cx);
+                        }
+                        // Drop the routine info selection when it pointed at the routine just removed.
+                        if app.info_routine_selected.as_ref().is_some_and(
+                            |(_, selected_database, selected_name, selected_kind)| {
+                                *selected_database == database_index
+                                    && selected_name == &tab_name
+                                    && *selected_kind == kind
+                            },
+                        ) {
+                            app.clear_info_selection();
+                        }
+                        app.reconcile_after_routine_dropped(
+                            connection_index,
+                            database_index,
+                            &tab_name,
+                            cx,
+                        );
+                        app.reload_routines(&list_connection, &list_database, cx);
+                        cx.notify();
                     }
-                    // Drop the routine info selection when it pointed at the routine just removed.
-                    if app.info_routine_selected.as_ref().is_some_and(
-                        |(_, selected_database, selected_name, selected_kind)| {
-                            *selected_database == database_index
-                                && selected_name == &tab_name
-                                && *selected_kind == kind
-                        },
-                    ) {
-                        app.clear_info_selection();
+                    Err(error) => {
+                        app.error_dialog = Some(error.to_string());
+                        cx.notify();
                     }
-                    app.reconcile_after_routine_dropped(
-                        connection_index,
-                        database_index,
-                        &tab_name,
-                        cx,
-                    );
-                    app.reload_routines(&list_connection, &list_database, cx);
-                    cx.notify();
-                }
-                Err(error) => {
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
                 }
             });
         })

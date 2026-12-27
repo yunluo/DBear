@@ -161,11 +161,18 @@ impl HttpResponse {
                 self.body.pending_pos = 0;
                 progress(out.len() as u64, expected);
             }
-            if !self.body.fill().await? {
+            if !self.body.fill_guarded().await? {
                 break;
             }
         }
         Ok(out)
+    }
+
+    /// Fail the body reads when the server goes silent for `seconds` — a stalled transfer must
+    /// end in an error the update UI can show, not a permanent Checking/Downloading state.
+    pub(crate) fn with_body_idle_timeout(mut self, seconds: u64) -> Self {
+        self.body.idle_timeout = Some(seconds);
+        self
     }
 
     /// Read one decoded body line (without its line break). `Ok(None)` is EOF.
@@ -349,6 +356,9 @@ pub(crate) async fn request(
             pending_pos: 0,
             eof: false,
             total: 0,
+            // No idle guard by default: the AI stream may legitimately pause for a long
+            // stretch between tokens. The updater opts in per request.
+            idle_timeout: None,
         },
     })
 }
@@ -430,6 +440,9 @@ struct BodyReader {
     pending_pos: usize,
     eof: bool,
     total: usize,
+    /// Body idle guard in seconds: a read that sees no bytes for this long fails instead of
+    /// hanging the caller (the updater's Checking/Downloading state has no other way out).
+    idle_timeout: Option<u64>,
 }
 
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -564,6 +577,25 @@ impl BodyReader {
         }
     }
 
+    /// `fill` guarded by the response's body idle timeout: a server that stops sending bytes
+    /// mid-body fails the read instead of hanging the caller forever. `None` keeps the old
+    /// unbounded behaviour (the AI stream may legitimately pause between tokens).
+    async fn fill_guarded(&mut self) -> Result<bool, String> {
+        match self.idle_timeout {
+            Some(seconds) => {
+                match tokio::time::timeout(std::time::Duration::from_secs(seconds), self.fill())
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(format!(
+                        "the transfer stalled: no data for {seconds} seconds"
+                    )),
+                }
+            }
+            None => self.fill().await,
+        }
+    }
+
     fn push_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.total = self.total.saturating_add(bytes.len());
         if self.total > MAX_BODY_BYTES {
@@ -627,7 +659,7 @@ impl BodyReader {
                 self.pending.clear();
                 self.pending_pos = 0;
             }
-            if !self.fill().await? {
+            if !self.fill_guarded().await? {
                 break;
             }
         }

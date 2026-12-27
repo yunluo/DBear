@@ -1874,6 +1874,7 @@ dependencies = [
  "rust-i18n",
  "rustls",
  "serde_json",
+ "sha2 0.11.3",
  "sqlformat",
  "sqlparser",
  "sys-locale",

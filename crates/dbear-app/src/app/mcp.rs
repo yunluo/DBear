@@ -66,11 +66,13 @@ pub(crate) struct McpOpenedQuery {
 pub(crate) struct McpState {
     token: RwLock<String>,
     connections: RwLock<Vec<McpConnection>>,
-    ui_tx: mpsc::UnboundedSender<McpOpenQueryRequest>,
+    /// Bounded: a client holding the token must not be able to queue unbounded `propose_sql`
+    /// requests and flood the UI task with query tabs.
+    ui_tx: mpsc::Sender<McpOpenQueryRequest>,
 }
 
 impl McpState {
-    pub(crate) fn new(token: String, ui_tx: mpsc::UnboundedSender<McpOpenQueryRequest>) -> Self {
+    pub(crate) fn new(token: String, ui_tx: mpsc::Sender<McpOpenQueryRequest>) -> Self {
         Self {
             token: RwLock::new(token),
             connections: RwLock::new(Vec::new()),
@@ -91,6 +93,15 @@ impl McpState {
             .unwrap_or_default()
     }
 
+    /// Whether the stored token equals `token` (borrowed compare — `ensure_mcp_runtime` calls
+    /// this every frame and must not clone the secret or take the write lock needlessly).
+    pub(crate) fn has_token(&self, token: &str) -> bool {
+        self.token
+            .read()
+            .map(|guard| guard.as_str() == token)
+            .unwrap_or(false)
+    }
+
     pub(crate) fn set_connections(&self, connections: Vec<McpConnection>) {
         if let Ok(mut guard) = self.connections.write() {
             *guard = connections;
@@ -104,7 +115,7 @@ impl McpState {
             .unwrap_or_default()
     }
 
-    fn ui_tx(&self) -> mpsc::UnboundedSender<McpOpenQueryRequest> {
+    fn ui_tx(&self) -> mpsc::Sender<McpOpenQueryRequest> {
         self.ui_tx.clone()
     }
 }
@@ -602,8 +613,8 @@ async fn tool_propose_sql(state: &McpState, args: &Value) -> Value {
         sql: sql.to_string(),
         reply,
     };
-    if state.ui_tx().send(request).is_err() {
-        return tool_err("DBear's UI is not available to open a query tab");
+    if state.ui_tx().try_send(request).is_err() {
+        return tool_err("DBear's UI is not available to open a query tab (queue full)");
     }
     match tokio::time::timeout(Duration::from_secs(10), response).await {
         Ok(Ok(Ok(opened))) => tool_ok(json!({
@@ -942,6 +953,13 @@ async fn read_chunked_body(
             }
             buffer.extend_from_slice(&chunk[..read]);
         }
+        // The chunk data must be followed by its CRLF; a malformed stream must not have the
+        // next size line swallowed as data.
+        if &buffer[size..size + 2] != b"\r\n" {
+            return Err(ReadRequestError::BadRequest(
+                "chunk data is not followed by CRLF".to_string(),
+            ));
+        }
         out.extend_from_slice(&buffer[..size]);
         buffer.drain(..size + 2);
     }
@@ -1236,7 +1254,7 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_and_tools_list_follow_mcp_json_rpc() {
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = mpsc::channel(16);
         let state = Arc::new(McpState::new("token".to_string(), tx));
         let init = handle_rpc_message(
             &json!({
@@ -1290,7 +1308,7 @@ mod tests {
 
     #[tokio::test]
     async fn propose_sql_only_queues_to_the_ui_and_never_executes() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(16);
         let state = Arc::new(McpState::new("token".to_string(), tx.clone()));
         let responder = tokio::spawn(async move {
             let request = rx.recv().await.expect("request");
@@ -1334,7 +1352,7 @@ mod tests {
     #[test]
     fn http_server_serves_mcp_and_requires_the_token() {
         let runtime = Runtime::new();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(16);
         let state = Arc::new(McpState::new("secret-token".to_string(), tx));
         let handle = McpServerHandle::start(&runtime, 0, state).expect("server");
         let port = handle.port;
@@ -1436,7 +1454,7 @@ mod tests {
             .await
             .expect("create test table");
 
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = mpsc::channel(16);
         let state = Arc::new(McpState::new("token".to_string(), tx));
         state.set_connections(vec![McpConnection {
             id: "sqlite-1".to_string(),

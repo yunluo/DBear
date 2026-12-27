@@ -205,25 +205,30 @@ impl AppView {
         let Some(tab) = self.queries.get(index) else {
             return;
         };
+        let connection_index = tab.connection_index;
         let Some(view) = tab.view.as_ref() else {
             return;
         };
         if view.saving {
             return;
         }
-        let Some(connection) = tab.connection_index.and_then(|i| self.connection_arc(i)) else {
+        let Some(connection) = connection_index.and_then(|i| self.connection_arc(i)) else {
             return;
         };
         let database = tab.database.clone().unwrap_or_default();
         let definition = tab.sql.clone();
-        let dialect = tab
-            .connection_index
+        let dialect = connection_index
             .map(|index| self.driver_dialect(index))
             .unwrap_or_default();
         let (name, original) = (
             sql::view_identity_for(&definition, dialect).unwrap_or_else(|| view.name.clone()),
             view.original_name.clone(),
         );
+        let connection_name = self
+            .connections
+            .get(connection_index.unwrap_or(usize::MAX))
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
         let edit = ViewEdit {
             name: name.clone(),
             definition,
@@ -238,6 +243,8 @@ impl AppView {
         let runtime = self.runtime.clone();
         let list_connection = connection.clone();
         let list_database = database.clone();
+        let audit_sql = connection.view_sql(&database, original.as_deref(), &edit);
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move {
@@ -251,6 +258,19 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |app, cx| {
+                let elapsed = started.elapsed();
+                let outcome = match &result {
+                    Ok(()) => None,
+                    Err(error) => Some(error.to_string()),
+                };
+                app.audit_write_named(
+                    &connection_name,
+                    Some(list_database.as_str()),
+                    &audit_sql,
+                    u64::from(result.is_ok()),
+                    elapsed,
+                    outcome.as_deref(),
+                );
                 match result {
                     Ok(()) => {
                         let mut notify: Option<String> = None;
@@ -620,6 +640,13 @@ impl AppView {
             .get(connection_index)
             .map(|node| node.profile.id.clone())
             .unwrap_or_default();
+        let connection_name = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let audit_sql = format!("DROP VIEW {database}.{name}");
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.drop_view(&database, &name).await })
@@ -628,30 +655,45 @@ impl AppView {
                 Ok(inner) => inner,
                 Err(error) => Err(Error::other(error)),
             };
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(()) => {
-                    app.close_table_views(&close_connection, &close_database, &close_name, cx);
-                    app.forget_table_remark(&connection_id, &close_database, &close_name, cx);
-                    // Close the designer tab for the dropped view, if any.
-                    if let Some(index) = app.queries.iter().position(|tab| {
-                        tab.view.as_ref().is_some_and(|view| {
-                            view.original_name.as_deref() == Some(close_name.as_str())
-                        })
-                    }) {
-                        app.close_query(index, cx);
+            let elapsed = started.elapsed();
+            let outcome = match &result {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.audit_write_named(
+                    &connection_name,
+                    Some(close_database.as_str()),
+                    &audit_sql,
+                    0,
+                    elapsed,
+                    outcome.as_deref(),
+                );
+                match result {
+                    Ok(()) => {
+                        app.close_table_views(&close_connection, &close_database, &close_name, cx);
+                        app.forget_table_remark(&connection_id, &close_database, &close_name, cx);
+                        // Close the designer tab for the dropped view, if any.
+                        if let Some(index) = app.queries.iter().position(|tab| {
+                            tab.view.as_ref().is_some_and(|view| {
+                                view.original_name.as_deref() == Some(close_name.as_str())
+                            })
+                        }) {
+                            app.close_query(index, cx);
+                        }
+                        app.reconcile_after_objects_dropped(
+                            connection_index,
+                            database_index,
+                            std::slice::from_ref(&close_name),
+                            cx,
+                        );
+                        app.reload_tables(connection_index, database_index, cx);
+                        cx.notify();
                     }
-                    app.reconcile_after_objects_dropped(
-                        connection_index,
-                        database_index,
-                        std::slice::from_ref(&close_name),
-                        cx,
-                    );
-                    app.reload_tables(connection_index, database_index, cx);
-                    cx.notify();
-                }
-                Err(error) => {
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
+                    Err(error) => {
+                        app.error_dialog = Some(error.to_string());
+                        cx.notify();
+                    }
                 }
             });
         })
