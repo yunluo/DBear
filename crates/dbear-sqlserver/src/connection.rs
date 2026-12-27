@@ -7,10 +7,10 @@ use dbear_core::{
     DatabaseOptions, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef, IndexDef,
     MetadataHit, MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow,
     PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
-    RoutineKind, RowInsert, RowUpdate, ScriptSession, ServerMessage, ServerSecurableGrant,
-    TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UniqueKeyDef,
-    UserAccount, UserDetails, UserEdit, UserEditSection, UserMapping, ViewDetails, ViewEdit,
-    ViewInfo, like_pattern,
+    RoutineKind, RowChangeKind, RowChanges, RowInsert, RowUpdate, ScriptSession, ServerMessage,
+    ServerSecurableGrant, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef,
+    UniqueKeyDef, UserAccount, UserDetails, UserEdit, UserEditSection, UserMapping, ViewDetails,
+    ViewEdit, ViewInfo, like_pattern, row_conflict_error,
 };
 use futures_util::TryStreamExt;
 use tiberius::{QueryItem, Row, ToSql, TokenInfo};
@@ -50,6 +50,122 @@ impl SqlServerConnection {
             .get()
             .await
             .map_err(|error| Error::Connection(error.to_string()))
+    }
+
+    /// Run one save's deletes, inserts and updates in a single transaction on one pooled client,
+    /// in DBeaver's persister order (deletes, inserts, updates) so a primary key can move between
+    /// rows. Every `UPDATE`/`DELETE` must match the row its original key values identify: one
+    /// that matches none means another client changed it, which fails the whole batch and rolls
+    /// back everything applied so far (optimistic locking).
+    async fn run_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        if changes.deletes.is_empty() && changes.inserts.is_empty() && changes.updates.is_empty() {
+            return Ok(());
+        }
+        let columns = self.columns(database, table).await?;
+        let (schema, bare) = self.resolve_object(database, table).await?;
+        let qualified = qualified_name(database, &schema, &bare);
+        let mut client = self.acquire().await?;
+        use_database(&mut client, database).await?;
+        client.begin_transaction().await.map_err(map_query_error)?;
+
+        // A transferred row carries the source's identity value. SQL Server rejects an explicit
+        // value unless `IDENTITY_INSERT` is on, but turning it on also *requires* every insert to
+        // name the identity column, so only do it when this batch actually carries that column.
+        // The plain batch form is required because a `SET` sent through `sp_executesql` only
+        // lives inside that nested batch.
+        let identity_column = self.identity_column(database, &schema, &bare).await?;
+        let writes_identity = identity_column.as_ref().is_some_and(|identity| {
+            changes.inserts.iter().any(|insert| {
+                insert
+                    .values
+                    .iter()
+                    .any(|(column, _)| column.eq_ignore_ascii_case(identity))
+            })
+        });
+        if writes_identity {
+            run_plain_batch(&mut client, &format!("SET IDENTITY_INSERT {qualified} ON")).await?;
+        }
+        let outcome: Result<()> = async {
+            for row_keys in &changes.deletes {
+                if row_keys.is_empty() {
+                    continue;
+                }
+                let (clause, params) = key_match_clause(row_keys, 0, &columns);
+                let sql = format!("DELETE FROM {qualified} WHERE {clause}");
+                let deleted = run_statement(&mut client, &sql, &params).await?;
+                if deleted.rows_affected == 0 {
+                    return Err(row_conflict_error(RowChangeKind::Delete));
+                }
+            }
+            for insert in &changes.inserts {
+                if insert.values.is_empty() {
+                    let sql = format!("INSERT INTO {qualified} DEFAULT VALUES");
+                    run_statement(&mut client, &sql, &[]).await?;
+                    continue;
+                }
+                let names = insert
+                    .values
+                    .iter()
+                    .map(|(column, _)| quote_identifier(column))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Binary columns are edited as hex text; bind them as `0x…` literals instead of
+                // nvarchar text (SQL Server would otherwise convert the hex characters to bytes).
+                let mut params: Vec<Option<String>> = Vec::new();
+                let mut placeholders: Vec<String> = Vec::with_capacity(insert.values.len());
+                for (column, value) in &insert.values {
+                    if let Some(value) = value
+                        && is_binary_column(&columns, column)
+                        && let Some(literal) = binary_hex_literal(value)
+                    {
+                        placeholders.push(literal);
+                    } else {
+                        params.push(value.clone());
+                        placeholders.push(format!("@P{}", params.len()));
+                    }
+                }
+                let placeholders = placeholders.join(", ");
+                let sql = format!("INSERT INTO {qualified} ({names}) VALUES ({placeholders})");
+                run_statement(&mut client, &sql, &params).await?;
+            }
+            for update in &changes.updates {
+                if update.set.is_empty() {
+                    continue;
+                }
+                let (assignments, params) = assignment_clause(&update.set, &columns);
+                let (keys, key_params) = key_match_clause(&update.keys, params.len(), &columns);
+                let sql = format!("UPDATE {qualified} SET {assignments} WHERE {keys}");
+                let updated =
+                    run_statement(&mut client, &sql, &[params, key_params].concat()).await?;
+                if updated.rows_affected == 0 {
+                    return Err(row_conflict_error(RowChangeKind::Update));
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if writes_identity {
+            let _ =
+                run_plain_batch(&mut client, &format!("SET IDENTITY_INSERT {qualified} OFF")).await;
+        }
+        match outcome {
+            Ok(()) => match client.commit_transaction().await {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let _ = client.rollback_transaction().await;
+                    Err(map_query_error(error))
+                }
+            },
+            Err(error) => {
+                let _ = client.rollback_transaction().await;
+                Err(error)
+            }
+        }
     }
 
     /// Run one statement on its own pooled client, returning its result.
@@ -675,104 +791,27 @@ impl Connection for SqlServerConnection {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
-        if updates.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve_object(database, table).await?;
-        let qualified = qualified_name(database, &schema, &bare);
-        let mut client = self.acquire().await?;
-        use_database(&mut client, database).await?;
-        client.begin_transaction().await.map_err(map_query_error)?;
-
-        for update in updates {
-            if update.set.is_empty() {
-                continue;
-            }
-            let (assignments, params) = assignment_clause(&update.set, &columns);
-            let (keys, key_params) = key_match_clause(&update.keys, params.len(), &columns);
-            let sql = format!("UPDATE {qualified} SET {assignments} WHERE {keys}");
-            if let Err(error) =
-                run_statement(&mut client, &sql, &[params, key_params].concat()).await
-            {
-                let _ = client.rollback_transaction().await;
-                return Err(error);
-            }
-        }
-        if let Err(error) = client.commit_transaction().await {
-            let _ = client.rollback_transaction().await;
-            return Err(map_query_error(error));
-        }
-        Ok(())
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                updates: updates.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let columns_info = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve_object(database, table).await?;
-        let qualified = qualified_name(database, &schema, &bare);
-        let mut client = self.acquire().await?;
-        use_database(&mut client, database).await?;
-
-        // A transferred row carries the source's identity value. SQL Server rejects an explicit
-        // value unless `IDENTITY_INSERT` is on, but turning it on also *requires* every insert to
-        // name the identity column, so only do it when this batch actually carries that column.
-        // The plain batch form is required because a `SET` sent through `sp_executesql` only
-        // lives inside that nested batch.
-        let identity_column = self.identity_column(database, &schema, &bare).await?;
-        let writes_identity = identity_column.as_ref().is_some_and(|identity| {
-            rows.iter().any(|insert| {
-                insert
-                    .values
-                    .iter()
-                    .any(|(column, _)| column.eq_ignore_ascii_case(identity))
-            })
-        });
-        if writes_identity {
-            run_plain_batch(&mut client, &format!("SET IDENTITY_INSERT {qualified} ON")).await?;
-        }
-        let outcome: Result<()> = async {
-            for insert in rows {
-                if insert.values.is_empty() {
-                    let sql = format!("INSERT INTO {qualified} DEFAULT VALUES");
-                    run_statement(&mut client, &sql, &[]).await?;
-                    continue;
-                }
-                let columns = insert
-                    .values
-                    .iter()
-                    .map(|(column, _)| quote_identifier(column))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                // Binary columns are edited as hex text; bind them as `0x…` literals instead of
-                // nvarchar text (SQL Server would otherwise convert the hex characters to bytes).
-                let mut params: Vec<Option<String>> = Vec::new();
-                let mut placeholders: Vec<String> = Vec::with_capacity(insert.values.len());
-                for (column, value) in &insert.values {
-                    if let Some(value) = value
-                        && is_binary_column(&columns_info, column)
-                        && let Some(literal) = binary_hex_literal(value)
-                    {
-                        placeholders.push(literal);
-                    } else {
-                        params.push(value.clone());
-                        placeholders.push(format!("@P{}", params.len()));
-                    }
-                }
-                let placeholders = placeholders.join(", ");
-                let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
-                run_statement(&mut client, &sql, &params).await?;
-            }
-            Ok(())
-        }
-        .await;
-        if writes_identity {
-            let _ =
-                run_plain_batch(&mut client, &format!("SET IDENTITY_INSERT {qualified} OFF")).await;
-        }
-        outcome
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                inserts: rows.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn delete_rows(
@@ -781,32 +820,24 @@ impl Connection for SqlServerConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve_object(database, table).await?;
-        let qualified = qualified_name(database, &schema, &bare);
-        let mut client = self.acquire().await?;
-        use_database(&mut client, database).await?;
-        client.begin_transaction().await.map_err(map_query_error)?;
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                deletes: keys.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
+    }
 
-        for key in keys {
-            if key.is_empty() {
-                continue;
-            }
-            let (clause, params) = key_match_clause(key, 0, &columns);
-            let sql = format!("DELETE FROM {qualified} WHERE {clause}");
-            if let Err(error) = run_statement(&mut client, &sql, &params).await {
-                let _ = client.rollback_transaction().await;
-                return Err(error);
-            }
-        }
-        if let Err(error) = client.commit_transaction().await {
-            let _ = client.rollback_transaction().await;
-            return Err(map_query_error(error));
-        }
-        Ok(())
+    async fn apply_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        self.run_row_changes(database, table, changes).await
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {

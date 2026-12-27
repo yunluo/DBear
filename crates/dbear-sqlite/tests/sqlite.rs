@@ -2,8 +2,8 @@
 //! required, so it runs as a normal test rather than an `#[ignore]`d live test.
 
 use dbear_core::{
-    BackupObjectKind, ConnectionConfig, Driver, DriverId, ObjectKind, PageRequest, Result,
-    RowInsert, RowUpdate, ViewEdit,
+    BackupObjectKind, ConnectionConfig, Driver, DriverId, Error, ObjectKind, PageRequest, Result,
+    RowChanges, RowInsert, RowUpdate, ViewEdit,
 };
 use dbear_sqlite::SqliteDriver;
 
@@ -419,6 +419,136 @@ async fn designer_round_trips_a_table() {
     );
 
     connection.drop_table("main", "items").await.expect("drop");
+    connection.close().await.unwrap();
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The grid save path: one `apply_row_changes` call applies deletes, inserts and updates as one
+/// unit — a statement whose original keys match no row (another client changed or removed it)
+/// fails the whole batch, and nothing from the batch is visible afterwards (optimistic locking).
+#[tokio::test]
+async fn apply_row_changes_is_atomic_and_locks_optimistically() {
+    let path = std::env::temp_dir().join(format!(
+        "dbear-sqlite-apply-{}-{:?}.db",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    std::fs::File::create(&path).expect("create the test database file");
+    let path = path.to_string_lossy().into_owned();
+
+    let connection = SqliteDriver::new()
+        .connect(&config(&path))
+        .await
+        .expect("connect");
+    connection
+        .execute_query(
+            None,
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+        )
+        .await
+        .expect("create table");
+    connection
+        .execute_query(
+            None,
+            "INSERT INTO users (id, name) VALUES (1, 'ann'), (2, 'bob')",
+        )
+        .await
+        .expect("insert rows");
+
+    // A save whose every statement matches: the delete runs first, then the insert, then the
+    // update — DBeaver's persister order, so a primary key can move between rows.
+    let changes = RowChanges {
+        deletes: vec![vec![("id".to_string(), Some("2".to_string()))]],
+        inserts: vec![RowInsert {
+            values: vec![
+                ("id".to_string(), Some("2".to_string())),
+                ("name".to_string(), Some("robert".to_string())),
+            ],
+        }],
+        updates: vec![RowUpdate {
+            set: vec![("name".to_string(), Some("anna".to_string()))],
+            keys: vec![("id".to_string(), Some("1".to_string()))],
+        }],
+    };
+    connection
+        .apply_row_changes("main", "users", &changes)
+        .await
+        .expect("the whole save applies");
+    let page = connection
+        .fetch_page("main", "users", PageRequest::new(0, 10))
+        .await
+        .unwrap();
+    let mut names: Vec<String> = page
+        .rows
+        .iter()
+        .map(|row| row[1].as_display().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["anna", "robert"]);
+
+    // A save whose `UPDATE` keys match nothing: the conflicting statement fails the batch and
+    // the insert before it is rolled back — no trace of this save is in the table.
+    let changes = RowChanges {
+        inserts: vec![RowInsert {
+            values: vec![("id".to_string(), Some("9".to_string()))],
+        }],
+        updates: vec![RowUpdate {
+            set: vec![("name".to_string(), Some("ghost".to_string()))],
+            keys: vec![("id".to_string(), Some("77".to_string()))],
+        }],
+        ..RowChanges::default()
+    };
+    let error = connection
+        .apply_row_changes("main", "users", &changes)
+        .await
+        .expect_err("a 0-row update fails the save");
+    let Error::Query(message) = error else {
+        panic!("expected the conflict error, got {error:?}");
+    };
+    assert!(message.contains("0 affected rows"), "{message}");
+    let page = connection
+        .fetch_page("main", "users", PageRequest::new(0, 10))
+        .await
+        .unwrap();
+    assert_eq!(page.total_rows, Some(2), "the rolled-back insert is gone");
+
+    // The optimistic check covers deletes the same way.
+    let changes = RowChanges {
+        deletes: vec![vec![("id".to_string(), Some("77".to_string()))]],
+        inserts: Vec::new(),
+        updates: Vec::new(),
+    };
+    let error = connection
+        .apply_row_changes("main", "users", &changes)
+        .await
+        .expect_err("a 0-row delete fails the save");
+    assert!(matches!(error, Error::Query(_)), "{error:?}");
+
+    // A row another client deleted since the page loaded: the save reports the conflict instead
+    // of silently writing nothing.
+    let other = SqliteDriver::new()
+        .connect(&config(&path))
+        .await
+        .expect("connect a second session");
+    other
+        .execute_query(None, "DELETE FROM users WHERE id = 1")
+        .await
+        .expect("a concurrent delete");
+    let changes = RowChanges {
+        updates: vec![RowUpdate {
+            set: vec![("name".to_string(), Some("stale".to_string()))],
+            keys: vec![("id".to_string(), Some("1".to_string()))],
+        }],
+        ..RowChanges::default()
+    };
+    let error = connection
+        .apply_row_changes("main", "users", &changes)
+        .await
+        .expect_err("an update behind a concurrent delete fails");
+    assert!(matches!(error, Error::Query(_)), "{error:?}");
+    other.close().await.unwrap();
+
     connection.close().await.unwrap();
     let _ = std::fs::remove_file(&path);
 }

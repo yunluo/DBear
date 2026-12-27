@@ -9,10 +9,10 @@ use dbear_core::{
     FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, MetadataHit, MetadataHitKind,
     MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow, OutputSeverity, PageRequest,
     PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind,
-    RowInsert, RowUpdate, ScriptSession, ServerMessage, TableInfo, TableOptions, TablePage,
-    TableSchema, TableStatus, TriggerDef, UserAccount, UserDetails, UserEdit, ViewDetails,
-    ViewEdit, format_member_list, is_member_list_type, is_numeric_type, like_pattern,
-    parse_member_list,
+    RowChangeKind, RowChanges, RowInsert, RowUpdate, ScriptSession, ServerMessage, TableInfo,
+    TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UserAccount, UserDetails,
+    UserEdit, ViewDetails, ViewEdit, format_member_list, is_member_list_type, is_numeric_type,
+    like_pattern, parse_member_list, row_conflict_error,
 };
 use futures_util::TryStreamExt;
 use sqlx::mysql::{MySqlColumn, MySqlRow};
@@ -152,6 +152,262 @@ impl MysqlConnection {
                 .map_err(map_query_error)?;
         }
         Ok(connection)
+    }
+
+    /// Run one save's deletes, inserts and updates in a single transaction on one pooled
+    /// connection, in DBeaver's persister order (deletes, inserts, updates) so a primary key can
+    /// move between rows. Every `UPDATE`/`DELETE` must match the row its original key values
+    /// identify: one that matches none means another client changed it, which fails the whole
+    /// batch and rolls back everything applied so far (optimistic locking; the dropped
+    /// transaction rolls back on the way out).
+    ///
+    /// StarRocks is the one exception: its DML autocommits and it accepts no transaction, so the
+    /// statements run in order on one connection with the same per-statement verification but no
+    /// cross-statement atomicity.
+    async fn run_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        if changes.deletes.is_empty() && changes.inserts.is_empty() && changes.updates.is_empty() {
+            return Ok(());
+        }
+        let qualified = self.table_ref(database, table);
+        // StarRocks rejects prepared INSERT/UPDATE/DELETE (`1295 ... not supported in the
+        // prepared statement protocol yet`), and a MySQL-protocol proxy can refuse server-side
+        // prepares altogether. Run each row as a plain text statement for both: the values are
+        // already decoded cell strings, so quoting them is safe and keeps the same semantics.
+        let text = self.engine == Engine::StarRocks || self.text_protocol();
+        if self.engine == Engine::StarRocks {
+            let mut connection = self.database_connection(database).await?;
+            return self
+                .run_text_changes(&mut *connection, &qualified, changes)
+                .await;
+        }
+        let mut connection = self.database_connection(database).await?;
+        let mut transaction = connection.begin().await.map_err(map_query_error)?;
+        // A proxy that rejects server-side prepares still speaks MySQL transactions, so the text
+        // path keeps the whole batch atomic here too.
+        if text {
+            self.run_text_changes(&mut *transaction, &qualified, changes)
+                .await?;
+        } else {
+            self.run_prepared_changes(&mut *transaction, &qualified, changes)
+                .await?;
+        }
+        transaction.commit().await.map_err(map_query_error)?;
+        Ok(())
+    }
+
+    /// The text-protocol statement runner for [`Self::run_row_changes`] (StarRocks, and proxies
+    /// that reject server-side prepares).
+    async fn run_text_changes(
+        &self,
+        connection: &mut sqlx::MySqlConnection,
+        qualified: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        for row_keys in &changes.deletes {
+            if row_keys.is_empty() {
+                return Err(Error::Query("delete requires key columns".to_string()));
+            }
+            let where_clause = row_keys
+                .iter()
+                .map(|(column, value)| match value {
+                    Some(_) => format!("{} = {}", quote_identifier(column), edit_value_sql(value)),
+                    None => format!("{} IS NULL", quote_identifier(column)),
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            // StarRocks rejects `DELETE ... LIMIT`; the key columns already identify the row.
+            let sql = if self.engine == Engine::StarRocks {
+                format!("DELETE FROM {qualified} WHERE {where_clause}")
+            } else {
+                format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1")
+            };
+            let deleted = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *connection)
+                .await
+                .map_err(map_query_error)?;
+            if deleted.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Delete));
+            }
+        }
+        for row in &changes.inserts {
+            if row.values.is_empty() {
+                let sql = format!("INSERT INTO {qualified} () VALUES ()");
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(map_query_error)?;
+                continue;
+            }
+            let columns = row
+                .values
+                .iter()
+                .map(|(column, _)| quote_identifier(column))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let values = row
+                .values
+                .iter()
+                .map(|(_, value)| edit_value_sql(value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({values})");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *connection)
+                .await
+                .map_err(map_query_error)?;
+        }
+        for update in &changes.updates {
+            if update.set.is_empty() {
+                continue;
+            }
+            if update.keys.is_empty() {
+                return Err(Error::Query(
+                    "refusing to update rows without key columns".to_string(),
+                ));
+            }
+            let set_clause = update
+                .set
+                .iter()
+                .map(|(column, value)| {
+                    format!("{} = {}", quote_identifier(column), edit_value_sql(value))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let where_clause = update
+                .keys
+                .iter()
+                .map(|(column, value)| match value {
+                    Some(_) => format!("{} = {}", quote_identifier(column), edit_value_sql(value)),
+                    None => format!("{} IS NULL", quote_identifier(column)),
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
+            let updated = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *connection)
+                .await
+                .map_err(map_query_error)?;
+            if updated.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Update));
+            }
+        }
+        Ok(())
+    }
+
+    /// The prepared-statement runner for [`Self::run_row_changes`].
+    async fn run_prepared_changes(
+        &self,
+        connection: &mut sqlx::MySqlConnection,
+        qualified: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        for row_keys in &changes.deletes {
+            if row_keys.is_empty() {
+                return Err(Error::Query("delete requires key columns".to_string()));
+            }
+            let where_clause = row_keys
+                .iter()
+                .map(|(column, value)| match value {
+                    Some(_) => format!("{} = ?", quote_identifier(column)),
+                    None => format!("{} IS NULL", quote_identifier(column)),
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let sql = format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1");
+
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for (_, value) in row_keys {
+                if let Some(value) = value {
+                    query = query.bind(value.clone());
+                }
+            }
+            let deleted = query
+                .execute(&mut *connection)
+                .await
+                .map_err(map_query_error)?;
+            if deleted.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Delete));
+            }
+        }
+        for row in &changes.inserts {
+            if row.values.is_empty() {
+                // Every column takes its default (`AUTO_INCREMENT`, `DEFAULT`, ...).
+                let sql = format!("INSERT INTO {qualified} () VALUES ()");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(map_query_error)?;
+                continue;
+            }
+
+            let columns = row
+                .values
+                .iter()
+                .map(|(column, _)| quote_identifier(column))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let placeholders = vec!["?"; row.values.len()].join(", ");
+            let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
+
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for (_, value) in &row.values {
+                query = query.bind(value.clone());
+            }
+            query
+                .execute(&mut *connection)
+                .await
+                .map_err(map_query_error)?;
+        }
+        for update in &changes.updates {
+            if update.set.is_empty() {
+                continue;
+            }
+            if update.keys.is_empty() {
+                return Err(Error::Query(
+                    "refusing to update rows without key columns".to_string(),
+                ));
+            }
+
+            let set_clause = update
+                .set
+                .iter()
+                .map(|(column, _)| format!("{} = ?", quote_identifier(column)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let where_clause = update
+                .keys
+                .iter()
+                .map(|(column, value)| match value {
+                    Some(_) => format!("{} = ?", quote_identifier(column)),
+                    None => format!("{} IS NULL", quote_identifier(column)),
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
+
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for (_, value) in &update.set {
+                query = query.bind(value.clone());
+            }
+            for (_, value) in &update.keys {
+                if let Some(value) = value {
+                    query = query.bind(value.clone());
+                }
+            }
+            let updated = query
+                .execute(&mut *connection)
+                .await
+                .map_err(map_query_error)?;
+            if updated.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Update));
+            }
+        }
+        Ok(())
     }
 
     /// The table reference to use in a generated statement.
@@ -1119,180 +1375,27 @@ impl Connection for MysqlConnection {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
-        if updates.is_empty() {
-            return Ok(());
-        }
-
-        let qualified = self.table_ref(database, table);
-
-        // StarRocks rejects prepared INSERT/UPDATE/DELETE (`1295 ... not supported in the
-        // prepared statement protocol yet`), and a MySQL-protocol proxy can refuse server-side
-        // prepares altogether. Run each row as a plain text statement for both: the values are
-        // already decoded cell strings, so quoting them is safe and keeps the same semantics.
-        if self.engine == Engine::StarRocks || self.text_protocol() {
-            let mut connection = self.database_connection(database).await?;
-            for update in updates {
-                if update.set.is_empty() {
-                    continue;
-                }
-                if update.keys.is_empty() {
-                    return Err(Error::Query(
-                        "refusing to update rows without key columns".to_string(),
-                    ));
-                }
-                let set_clause = update
-                    .set
-                    .iter()
-                    .map(|(column, value)| {
-                        format!("{} = {}", quote_identifier(column), edit_value_sql(value))
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let where_clause = update
-                    .keys
-                    .iter()
-                    .map(|(column, value)| match value {
-                        Some(_) => {
-                            format!("{} = {}", quote_identifier(column), edit_value_sql(value))
-                        }
-                        None => format!("{} IS NULL", quote_identifier(column)),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
-                let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
-                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(map_query_error)?;
-            }
-            return Ok(());
-        }
-
-        let mut connection = self.database_connection(database).await?;
-        let mut transaction = connection.begin().await.map_err(map_query_error)?;
-
-        for update in updates {
-            if update.set.is_empty() {
-                continue;
-            }
-            if update.keys.is_empty() {
-                return Err(Error::Query(
-                    "refusing to update rows without key columns".to_string(),
-                ));
-            }
-
-            let set_clause = update
-                .set
-                .iter()
-                .map(|(column, _)| format!("{} = ?", quote_identifier(column)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let where_clause = update
-                .keys
-                .iter()
-                .map(|(column, value)| match value {
-                    Some(_) => format!("{} = ?", quote_identifier(column)),
-                    None => format!("{} IS NULL", quote_identifier(column)),
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
-
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (_, value) in &update.set {
-                query = query.bind(value.clone());
-            }
-            for (_, value) in &update.keys {
-                if let Some(value) = value {
-                    query = query.bind(value.clone());
-                }
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                updates: updates.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-
-        let qualified = self.table_ref(database, table);
-
-        // See `update_rows`: both StarRocks and a proxy that rejects prepares need the text
-        // protocol with quoted literals.
-        if self.engine == Engine::StarRocks || self.text_protocol() {
-            let mut connection = self.database_connection(database).await?;
-            for row in rows {
-                if row.values.is_empty() {
-                    let sql = format!("INSERT INTO {qualified} () VALUES ()");
-                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                        .execute(&mut *connection)
-                        .await
-                        .map_err(map_query_error)?;
-                    continue;
-                }
-                let columns = row
-                    .values
-                    .iter()
-                    .map(|(column, _)| quote_identifier(column))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let values = row
-                    .values
-                    .iter()
-                    .map(|(_, value)| edit_value_sql(value))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({values})");
-                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(map_query_error)?;
-            }
-            return Ok(());
-        }
-
-        let mut connection = self.database_connection(database).await?;
-        let mut transaction = connection.begin().await.map_err(map_query_error)?;
-
-        for row in rows {
-            if row.values.is_empty() {
-                // Every column takes its default (`AUTO_INCREMENT`, `DEFAULT`, ...).
-                let sql = format!("INSERT INTO {qualified} () VALUES ()");
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(map_query_error)?;
-                continue;
-            }
-
-            let columns = row
-                .values
-                .iter()
-                .map(|(column, _)| quote_identifier(column))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let placeholders = vec!["?"; row.values.len()].join(", ");
-            let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
-
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (_, value) in &row.values {
-                query = query.bind(value.clone());
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                inserts: rows.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn delete_rows(
@@ -1301,75 +1404,24 @@ impl Connection for MysqlConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
-        if keys.is_empty() {
-            return Ok(());
-        }
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                deletes: keys.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
+    }
 
-        let qualified = self.table_ref(database, table);
-
-        // See `update_rows`: use the text protocol for StarRocks and for a proxy that rejects
-        // prepares.
-        if self.engine == Engine::StarRocks || self.text_protocol() {
-            let mut connection = self.database_connection(database).await?;
-            for row_keys in keys {
-                if row_keys.is_empty() {
-                    return Err(Error::Query("delete requires key columns".to_string()));
-                }
-                let where_clause = row_keys
-                    .iter()
-                    .map(|(column, value)| match value {
-                        Some(_) => {
-                            format!("{} = {}", quote_identifier(column), edit_value_sql(value))
-                        }
-                        None => format!("{} IS NULL", quote_identifier(column)),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
-                // StarRocks rejects `DELETE ... LIMIT`; the key columns already identify the row.
-                let sql = if self.engine == Engine::StarRocks {
-                    format!("DELETE FROM {qualified} WHERE {where_clause}")
-                } else {
-                    format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1")
-                };
-                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(map_query_error)?;
-            }
-            return Ok(());
-        }
-
-        let mut connection = self.database_connection(database).await?;
-        let mut transaction = connection.begin().await.map_err(map_query_error)?;
-
-        for row_keys in keys {
-            if row_keys.is_empty() {
-                return Err(Error::Query("delete requires key columns".to_string()));
-            }
-            let where_clause = row_keys
-                .iter()
-                .map(|(column, value)| match value {
-                    Some(_) => format!("{} = ?", quote_identifier(column)),
-                    None => format!("{} IS NULL", quote_identifier(column)),
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            let sql = format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1");
-
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (_, value) in row_keys {
-                if let Some(value) = value {
-                    query = query.bind(value.clone());
-                }
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+    async fn apply_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        self.run_row_changes(database, table, changes).await
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {

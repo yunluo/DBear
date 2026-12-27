@@ -5,9 +5,10 @@ use dbear_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterCondition, FilterConjunction, FilterNode,
     FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, MetadataHit, MetadataHitKind,
-    MetadataSearch, ObjectDump, ObjectKind, PageRequest, QueryResult, Result, RowInsert, RowUpdate,
-    ScriptSession, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef,
-    UniqueKeyDef, ViewDetails, ViewEdit, ViewInfo, like_pattern,
+    MetadataSearch, ObjectDump, ObjectKind, PageRequest, QueryResult, Result, RowChangeKind,
+    RowChanges, RowInsert, RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage,
+    TableSchema, TableStatus, TriggerDef, UniqueKeyDef, ViewDetails, ViewEdit, ViewInfo,
+    like_pattern, row_conflict_error,
 };
 use futures_util::TryStreamExt;
 use sqlx::error::DatabaseError;
@@ -33,6 +34,99 @@ pub struct SqliteConnection {
 impl SqliteConnection {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
+    }
+
+    /// Run one save's deletes, inserts and updates in a single transaction on the shared pool
+    /// connection, in DBeaver's persister order (deletes, inserts, updates) so a primary key can
+    /// move between rows. Every `UPDATE`/`DELETE` must match the row its original key values
+    /// identify: one that matches none means another client changed it, which fails the whole
+    /// batch and rolls back everything applied so far (optimistic locking; the dropped
+    /// transaction rolls back on the way out).
+    async fn run_row_changes(&self, table: &str, changes: &RowChanges) -> Result<()> {
+        if changes.deletes.is_empty() && changes.inserts.is_empty() && changes.updates.is_empty() {
+            return Ok(());
+        }
+        let qualified = quote_identifier(table);
+        let mut transaction = self.pool.begin().await.map_err(map_query_error)?;
+        for key in &changes.deletes {
+            if key.is_empty() {
+                continue;
+            }
+            let sql = format!("DELETE FROM {qualified} WHERE {}", key_clause(key));
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for (_, value) in key {
+                query = query.bind(value.clone());
+            }
+            let deleted = query
+                .execute(&mut *transaction)
+                .await
+                .map_err(map_query_error)?;
+            if deleted.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Delete));
+            }
+        }
+        for insert in &changes.inserts {
+            if insert.values.is_empty() {
+                let sql = format!("INSERT INTO {qualified} DEFAULT VALUES");
+                sqlx::query(AssertSqlSafe(sql))
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(map_query_error)?;
+                continue;
+            }
+            let columns = insert
+                .values
+                .iter()
+                .map(|(column, _)| quote_identifier(column))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let placeholders = vec!["?"; insert.values.len()].join(", ");
+            let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for (_, value) in &insert.values {
+                query = query.bind(value.clone());
+            }
+            query
+                .execute(&mut *transaction)
+                .await
+                .map_err(map_query_error)?;
+        }
+        for update in &changes.updates {
+            if update.set.is_empty() {
+                continue;
+            }
+            if update.keys.is_empty() {
+                return Err(Error::Query(
+                    "refusing to update rows without key columns".to_string(),
+                ));
+            }
+            let sets = update
+                .set
+                .iter()
+                .map(|(column, _)| format!("{} = ?", quote_identifier(column)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "UPDATE {qualified} SET {sets} WHERE {}",
+                key_clause(&update.keys)
+            );
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for (_, value) in &update.set {
+                query = query.bind(value.clone());
+            }
+            for (_, value) in &update.keys {
+                query = query.bind(value.clone());
+            }
+            let updated = query
+                .execute(&mut *transaction)
+                .await
+                .map_err(map_query_error)?;
+            if updated.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Update));
+            }
+        }
+        transaction.commit().await.map_err(map_query_error)?;
+        Ok(())
     }
 
     async fn scalar_u64(&self, sql: String, binds: &[String]) -> Result<u64> {
@@ -460,77 +554,25 @@ impl Connection for SqliteConnection {
     }
 
     async fn update_rows(&self, _database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
-        if updates.is_empty() {
-            return Ok(());
-        }
-        let qualified = quote_identifier(table);
-        let mut transaction = self.pool.begin().await.map_err(map_query_error)?;
-        for update in updates {
-            if update.keys.is_empty() {
-                return Err(Error::Query(
-                    "refusing to update rows without key columns".to_string(),
-                ));
-            }
-            let sets = update
-                .set
-                .iter()
-                .map(|(column, _)| format!("{} = ?", quote_identifier(column)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let sql = format!(
-                "UPDATE {qualified} SET {sets} WHERE {}",
-                key_clause(&update.keys)
-            );
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for (_, value) in &update.set {
-                query = query.bind(value.clone());
-            }
-            for (_, value) in &update.keys {
-                query = query.bind(value.clone());
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+        self.run_row_changes(
+            table,
+            &RowChanges {
+                updates: updates.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn insert_rows(&self, _database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let qualified = quote_identifier(table);
-        let mut transaction = self.pool.begin().await.map_err(map_query_error)?;
-        for insert in rows {
-            if insert.values.is_empty() {
-                let sql = format!("INSERT INTO {qualified} DEFAULT VALUES");
-                sqlx::query(AssertSqlSafe(sql))
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(map_query_error)?;
-                continue;
-            }
-            let columns = insert
-                .values
-                .iter()
-                .map(|(column, _)| quote_identifier(column))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let placeholders = vec!["?"; insert.values.len()].join(", ");
-            let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for (_, value) in &insert.values {
-                query = query.bind(value.clone());
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+        self.run_row_changes(
+            table,
+            &RowChanges {
+                inserts: rows.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn delete_rows(
@@ -539,27 +581,23 @@ impl Connection for SqliteConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let qualified = quote_identifier(table);
-        let mut transaction = self.pool.begin().await.map_err(map_query_error)?;
-        for key in keys {
-            if key.is_empty() {
-                continue;
-            }
-            let sql = format!("DELETE FROM {qualified} WHERE {}", key_clause(key));
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for (_, value) in key {
-                query = query.bind(value.clone());
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+        self.run_row_changes(
+            table,
+            &RowChanges {
+                deletes: keys.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
+    }
+
+    async fn apply_row_changes(
+        &self,
+        _database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        self.run_row_changes(table, changes).await
     }
 
     async fn execute_query(&self, _database: Option<&str>, sql: &str) -> Result<QueryResult> {

@@ -9,10 +9,10 @@ use dbear_core::{
     MetadataHitKind, MetadataSearch, ObjectDump, ObjectKind, ObjectPrivilegeRow,
     OptimizationForeignKeyStats, OptimizationIndexColumn, OptimizationIndexStats,
     OptimizationSnapshot, OptimizationTableStats, OutputSeverity, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, ScriptSession, ServerMessage, SessionInfo, TableInfo, TablePage, TableSchema,
-    TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
-    like_pattern,
+    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowChangeKind,
+    RowChanges, RowInsert, RowUpdate, ScriptSession, ServerMessage, SessionInfo, TableInfo,
+    TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection,
+    ViewDetails, ViewEdit, like_pattern, row_conflict_error,
 };
 use futures_util::TryStreamExt;
 use sqlx::postgres::{PgNotice, PgPool, PgPoolOptions, PgSeverity};
@@ -107,6 +107,139 @@ impl PostgresConnection {
     /// The catalog shape every module uses to pick a query the server understands.
     pub(crate) fn catalog_features(&self) -> CatalogFeatures {
         self.features
+    }
+
+    /// Run one save's deletes, inserts and updates in a single transaction on one pooled
+    /// connection, in DBeaver's persister order (deletes, inserts, updates) so a primary key can
+    /// move between rows. Every `UPDATE`/`DELETE` must match the row its original key values
+    /// identify: one that matches none means another client changed it, which fails the whole
+    /// batch and rolls back everything applied so far (optimistic locking; the dropped
+    /// transaction rolls back on the way out).
+    async fn run_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        if changes.deletes.is_empty() && changes.inserts.is_empty() && changes.updates.is_empty() {
+            return Ok(());
+        }
+        let columns = self.columns(database, table).await?;
+        let (schema, bare) = self.resolve_object(database, table).await?;
+        let qualified = qualify(&schema, &bare);
+        let pool = self.pool(Some(database)).await?;
+        let mut transaction = pool.begin().await.map_err(map_query_error)?;
+
+        for row_keys in &changes.deletes {
+            if row_keys.is_empty() {
+                return Err(Error::Query("delete requires key columns".to_string()));
+            }
+            let mut binds: Vec<Option<String>> = Vec::new();
+            let where_clause = key_clause(row_keys, &columns, &mut binds);
+            let sql = format!("DELETE FROM {qualified} WHERE {where_clause}");
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for bind in &binds {
+                query = query.bind(bind.clone());
+            }
+            let deleted = query
+                .execute(&mut *transaction)
+                .await
+                .map_err(map_query_error)?;
+            if deleted.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Delete));
+            }
+        }
+
+        let always_identity = self
+            .always_identity_columns(database, &schema, &bare)
+            .await?;
+        for row in &changes.inserts {
+            if row.values.is_empty() {
+                let sql = format!("INSERT INTO {qualified} DEFAULT VALUES");
+                sqlx::query(AssertSqlSafe(sql))
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(map_query_error)?;
+                continue;
+            }
+            let names = row
+                .values
+                .iter()
+                .map(|(column, _)| quote_identifier(column))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // `GENERATED ALWAYS AS IDENTITY` rejects an explicit value unless the insert says
+            // `OVERRIDING SYSTEM VALUE`. The sync keeps the source ids (foreign keys depend on
+            // them), exactly like Navicat's identity-preserving transfer.
+            let overriding = row.values.iter().any(|(column, _)| {
+                always_identity
+                    .iter()
+                    .any(|identity| identity.eq_ignore_ascii_case(column))
+            });
+            let mut binds: Vec<Option<String>> = Vec::new();
+            let placeholders = row
+                .values
+                .iter()
+                .map(|(column, value)| {
+                    binds.push(value.clone());
+                    cast(&binds.len(), column, &columns)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = if overriding {
+                format!(
+                    "INSERT INTO {qualified} ({names}) OVERRIDING SYSTEM VALUE VALUES ({placeholders})"
+                )
+            } else {
+                format!("INSERT INTO {qualified} ({names}) VALUES ({placeholders})")
+            };
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for bind in &binds {
+                query = query.bind(bind.clone());
+            }
+            query
+                .execute(&mut *transaction)
+                .await
+                .map_err(map_query_error)?;
+        }
+
+        for update in &changes.updates {
+            if update.set.is_empty() {
+                continue;
+            }
+            let mut binds: Vec<Option<String>> = Vec::new();
+            let assignments = update
+                .set
+                .iter()
+                .map(|(column, value)| {
+                    let name = quote_identifier(column);
+                    match value {
+                        Some(value) => {
+                            binds.push(Some(value.clone()));
+                            format!("{name} = {}", cast(&binds.len(), column, &columns))
+                        }
+                        None => format!("{name} = NULL"),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let where_clause = key_clause(&update.keys, &columns, &mut binds);
+            let sql = format!("UPDATE {qualified} SET {assignments} WHERE {where_clause}");
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for bind in &binds {
+                query = query.bind(bind.clone());
+            }
+            let updated = query
+                .execute(&mut *transaction)
+                .await
+                .map_err(map_query_error)?;
+            if updated.rows_affected() == 0 {
+                return Err(row_conflict_error(RowChangeKind::Update));
+            }
+        }
+
+        transaction.commit().await.map_err(map_query_error)?;
+        Ok(())
     }
 
     /// The pool for `database` (or the default database when `None`/empty), created on demand.
@@ -780,116 +913,27 @@ impl Connection for PostgresConnection {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
-        if updates.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve_object(database, table).await?;
-        let qualified = qualify(&schema, &bare);
-        let pool = self.pool(Some(database)).await?;
-        let mut transaction = pool.begin().await.map_err(map_query_error)?;
-
-        for update in updates {
-            if update.set.is_empty() {
-                continue;
-            }
-            let mut binds: Vec<Option<String>> = Vec::new();
-            let assignments = update
-                .set
-                .iter()
-                .map(|(column, value)| {
-                    let name = quote_identifier(column);
-                    match value {
-                        Some(value) => {
-                            binds.push(Some(value.clone()));
-                            format!("{name} = {}", cast(&binds.len(), column, &columns))
-                        }
-                        None => format!("{name} = NULL"),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let where_clause = key_clause(&update.keys, &columns, &mut binds);
-            let sql = format!("UPDATE {qualified} SET {assignments} WHERE {where_clause}");
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for bind in &binds {
-                query = query.bind(bind.clone());
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                updates: updates.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve_object(database, table).await?;
-        let qualified = qualify(&schema, &bare);
-        let pool = self.pool(Some(database)).await?;
-        let always_identity = self
-            .always_identity_columns(database, &schema, &bare)
-            .await?;
-        let mut transaction = pool.begin().await.map_err(map_query_error)?;
-
-        for row in rows {
-            if row.values.is_empty() {
-                let sql = format!("INSERT INTO {qualified} DEFAULT VALUES");
-                sqlx::query(AssertSqlSafe(sql))
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(map_query_error)?;
-                continue;
-            }
-            let names = row
-                .values
-                .iter()
-                .map(|(column, _)| quote_identifier(column))
-                .collect::<Vec<_>>()
-                .join(", ");
-            // `GENERATED ALWAYS AS IDENTITY` rejects an explicit value unless the insert says
-            // `OVERRIDING SYSTEM VALUE`. The sync keeps the source ids (foreign keys depend on
-            // them), exactly like Navicat's identity-preserving transfer.
-            let overriding = row.values.iter().any(|(column, _)| {
-                always_identity
-                    .iter()
-                    .any(|identity| identity.eq_ignore_ascii_case(column))
-            });
-            let mut binds: Vec<Option<String>> = Vec::new();
-            let placeholders = row
-                .values
-                .iter()
-                .map(|(column, value)| {
-                    binds.push(value.clone());
-                    cast(&binds.len(), column, &columns)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let sql = if overriding {
-                format!(
-                    "INSERT INTO {qualified} ({names}) OVERRIDING SYSTEM VALUE VALUES ({placeholders})"
-                )
-            } else {
-                format!("INSERT INTO {qualified} ({names}) VALUES ({placeholders})")
-            };
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for bind in &binds {
-                query = query.bind(bind.clone());
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                inserts: rows.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn delete_rows(
@@ -898,34 +942,24 @@ impl Connection for PostgresConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve_object(database, table).await?;
-        let qualified = qualify(&schema, &bare);
-        let pool = self.pool(Some(database)).await?;
-        let mut transaction = pool.begin().await.map_err(map_query_error)?;
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                deletes: keys.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
+    }
 
-        for row_keys in keys {
-            if row_keys.is_empty() {
-                return Err(Error::Query("delete requires key columns".to_string()));
-            }
-            let mut binds: Vec<Option<String>> = Vec::new();
-            let where_clause = key_clause(row_keys, &columns, &mut binds);
-            let sql = format!("DELETE FROM {qualified} WHERE {where_clause}");
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            for bind in &binds {
-                query = query.bind(bind.clone());
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
-
-        transaction.commit().await.map_err(map_query_error)?;
-        Ok(())
+    async fn apply_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        self.run_row_changes(database, table, changes).await
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {

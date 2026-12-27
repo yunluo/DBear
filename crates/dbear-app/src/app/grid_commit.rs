@@ -1,21 +1,6 @@
 use super::*;
 use crate::session::display_table_path;
-use dbear_core::{RowChange, RowChangeKind, render_change_sql};
-
-/// Which write phase failed during a save. Phases before it already committed, so their staged
-/// state is cleared to keep a retry from writing them again.
-#[derive(Clone, Copy)]
-enum WriteStage {
-    Insert,
-    Update,
-    Delete,
-}
-
-enum FlushError {
-    Insert(Error),
-    Update(Error),
-    Delete(Error),
-}
+use dbear_core::{RowChange, RowChangeKind, RowChanges, render_change_sql};
 
 impl GridView {
     pub(super) fn date_picker_today(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -114,10 +99,14 @@ impl GridView {
             );
             return;
         }
-        let inserts = self.collect_inserts();
-        let updates = self.collect_updates();
-        let deletes = self.collect_deletes();
-        self.flush_changes(inserts, updates, deletes, true, true, cx);
+        // Statement order follows DBeaver's persister: deletes, then inserts, then updates, so a
+        // primary key can move between rows within one save.
+        let changes = RowChanges {
+            deletes: self.collect_deletes(),
+            inserts: self.collect_inserts(),
+            updates: self.collect_updates(),
+        };
+        self.flush_changes(changes, true, true, cx);
     }
 
     /// Build the pending insert rows as engine-agnostic [`RowInsert`]s.
@@ -278,14 +267,12 @@ impl GridView {
             .collect()
     }
 
-    /// Write the pending inserts, updates and staged deletes in one transaction-ish pass, then
-    /// reload the page. `notify_saved` is set by the explicit Save path (button / Ctrl+S), the
-    /// only write path, so every write that reaches the database confirms itself.
+    /// Write the pending deletes, inserts and updates as one unit, then reload the page.
+    /// `notify_saved` is set by the explicit Save path (button / Ctrl+S), the only write path, so
+    /// every write that reaches the database confirms itself.
     fn flush_changes(
         &mut self,
-        inserts: Vec<RowInsert>,
-        updates: Vec<RowUpdate>,
-        deletes: Vec<Vec<(String, Option<String>)>>,
+        changes: RowChanges,
         notify_saved: bool,
         show_busy: bool,
         cx: &mut Context<'_, Self>,
@@ -293,7 +280,7 @@ impl GridView {
         if self.saving {
             return;
         }
-        if inserts.is_empty() && updates.is_empty() && deletes.is_empty() {
+        if changes.inserts.is_empty() && changes.updates.is_empty() && changes.deletes.is_empty() {
             self.busy = None;
             if notify_saved {
                 self.show_toast(ToastKind::Info, t!("grid.no_changes").to_string(), cx);
@@ -312,36 +299,15 @@ impl GridView {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let outcome = runtime
+            let result = runtime
                 .spawn(async move {
-                    if !inserts.is_empty() {
-                        connection
-                            .insert_rows(&database, &table, &inserts)
-                            .await
-                            .map_err(FlushError::Insert)?;
-                    }
-                    if !updates.is_empty() {
-                        connection
-                            .update_rows(&database, &table, &updates)
-                            .await
-                            .map_err(FlushError::Update)?;
-                    }
-                    if !deletes.is_empty() {
-                        connection
-                            .delete_rows(&database, &table, &deletes)
-                            .await
-                            .map_err(FlushError::Delete)?;
-                    }
-                    Ok::<(), FlushError>(())
+                    connection
+                        .apply_row_changes(&database, &table, &changes)
+                        .await
                 })
-                .await;
-            let result = match outcome {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(FlushError::Insert(error))) => Err((WriteStage::Insert, error)),
-                Ok(Err(FlushError::Update(error))) => Err((WriteStage::Update, error)),
-                Ok(Err(FlushError::Delete(error))) => Err((WriteStage::Delete, error)),
-                Err(error) => Err((WriteStage::Insert, Error::other(error))),
-            };
+                .await
+                .map_err(Error::other)
+                .and_then(|inner| inner);
 
             let _ = this.update(cx, |grid, cx| {
                 grid.saving = false;
@@ -353,26 +319,13 @@ impl GridView {
                         }
                         grid.reload_after_write(cx);
                     }
-                    Err((stage, error)) => {
-                        // Clear the phases that already committed before the failure; otherwise
-                        // the next Save would insert/update them a second time.
-                        match stage {
-                            WriteStage::Insert => {}
-                            WriteStage::Update => {
-                                grid.inserts.clear();
-                            }
-                            WriteStage::Delete => {
-                                grid.inserts.clear();
-                                grid.state.edits.clear();
-                            }
-                        }
-                        if !matches!(stage, WriteStage::Insert) {
-                            grid.state.undo.clear();
-                            grid.state.redo.clear();
-                        }
+                    Err(error) => {
+                        // The save is one transaction: on any failure the engine rolled
+                        // everything back, so nothing committed and every staged edit, insert
+                        // and delete stays exactly as the user left it for the next Save.
                         grid.open_row_after_save = None;
-                        let message = match error {
-                            Error::Query(text) => text,
+                        let message = match &error {
+                            Error::Query(text) => text.clone(),
                             other => other.to_string(),
                         };
                         grid.state.error = Some(message.clone());

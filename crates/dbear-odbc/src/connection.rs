@@ -8,8 +8,8 @@ use dbear_core::{
     BackupObjectKind, CellValue, ColumnInfo, Connection, ConnectionConfig, DatabaseInfo,
     DatabaseOptions, DriverDialect, DriverId, Error, FilterCondition, FilterConjunction,
     FilterNode, FilterOperator, ObjectDump, ObjectKind, PageRequest, QueryResult, Result,
-    RowInsert, RowUpdate, SortColumn, TableInfo, TablePage, TableSchema, TableStatus, ViewDetails,
-    ViewEdit, ViewInfo,
+    RowChangeKind, RowChanges, RowInsert, RowUpdate, SortColumn, TableInfo, TablePage, TableSchema,
+    TableStatus, ViewDetails, ViewEdit, ViewInfo, row_conflict_error,
 };
 
 use crate::api::{self, Hdbc, type_name};
@@ -207,24 +207,39 @@ impl OdbcConnection {
         }
     }
 
-    /// Run a batch of writes inside one ODBC transaction, rolling back on failure. Drivers that
-    /// refuse manual commit fall back to autocommit per statement (their previous behaviour).
-    fn execute_transaction(&self, statements: &[(String, Vec<Option<String>>)]) -> Result<()> {
+    /// Run a batch of writes inside one ODBC transaction, rolling back on failure. Every
+    /// `UPDATE`/`DELETE` must report at least one affected row (`SQLRowCount`): a statement that
+    /// reports none means another client already changed or removed the row, which fails the
+    /// whole batch (optimistic locking). A driver that cannot report a count (DBeaver's
+    /// `ExecuteBatchImpl` likewise assumes one row) is not verified. Drivers that refuse manual
+    /// commit fall back to autocommit per statement (their previous behaviour); the
+    /// per-statement verification still applies there, but the batch is then not atomic.
+    fn execute_transaction(
+        &self,
+        statements: &[(RowChangeKind, String, Vec<Option<String>>)],
+    ) -> Result<()> {
         if statements.is_empty() {
             return Ok(());
         }
         self.with_handle(|api, dbc| {
             if api.set_autocommit(dbc, false).is_err() {
-                for (sql, params) in statements {
+                for (kind, sql, params) in statements {
                     let statement = api.prepare(dbc, sql).map_err(Error::Query)?;
                     let executed = api.execute_bound(statement, params);
+                    let affected = match executed {
+                        Ok(()) => Ok(api.rows_affected(statement)),
+                        Err(error) => Err(error),
+                    };
                     api.free_statement(statement);
-                    executed.map_err(Error::Query)?;
+                    let affected = affected.map_err(Error::Query)?;
+                    if *kind != RowChangeKind::Insert && affected == Some(0) {
+                        return Err(row_conflict_error(*kind));
+                    }
                 }
                 return Ok(());
             }
             let mut result: Result<()> = Ok(());
-            for (sql, params) in statements {
+            for (kind, sql, params) in statements {
                 let statement = match api.prepare(dbc, sql) {
                     Ok(statement) => statement,
                     Err(error) => {
@@ -233,10 +248,22 @@ impl OdbcConnection {
                     }
                 };
                 let executed = api.execute_bound(statement, params);
+                let affected = match executed {
+                    Ok(()) => Ok(api.rows_affected(statement)),
+                    Err(error) => Err(error),
+                };
                 api.free_statement(statement);
-                if let Err(error) = executed {
-                    result = Err(Error::Query(error));
-                    break;
+                match affected {
+                    Ok(affected) => {
+                        if *kind != RowChangeKind::Insert && affected == Some(0) {
+                            result = Err(row_conflict_error(*kind));
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        result = Err(Error::Query(error));
+                        break;
+                    }
                 }
             }
             match result {
@@ -252,6 +279,101 @@ impl OdbcConnection {
                 }
             }
         })
+    }
+
+    /// Assemble one save's statements, in DBeaver's persister order (deletes, inserts, updates)
+    /// so a primary key can move between rows.
+    fn change_statements(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<Vec<(RowChangeKind, String, Vec<Option<String>>)>> {
+        let table = self.qualify(database, table);
+        let mut statements = Vec::new();
+        for key in &changes.deletes {
+            let mut conditions = Vec::new();
+            let mut params: Vec<Option<String>> = Vec::new();
+            for (column, value) in key {
+                match value {
+                    Some(_) => {
+                        conditions.push(format!("{} = ?", self.quote(column)));
+                        params.push(value.clone());
+                    }
+                    None => conditions.push(format!("{} IS NULL", self.quote(column))),
+                }
+            }
+            if conditions.is_empty() {
+                continue;
+            }
+            let sql = format!("DELETE FROM {table} WHERE {}", conditions.join(" AND "));
+            statements.push((RowChangeKind::Delete, sql, params));
+        }
+        for insert in &changes.inserts {
+            if insert.values.is_empty() {
+                continue;
+            }
+            let columns: Vec<String> = insert
+                .values
+                .iter()
+                .map(|(column, _)| self.quote(column))
+                .collect();
+            let placeholders = vec!["?"; insert.values.len()].join(", ");
+            let params: Vec<Option<String>> = insert
+                .values
+                .iter()
+                .map(|(_, value)| value.clone())
+                .collect();
+            let sql = format!(
+                "INSERT INTO {table} ({}) VALUES ({placeholders})",
+                columns.join(", ")
+            );
+            statements.push((RowChangeKind::Insert, sql, params));
+        }
+        for update in &changes.updates {
+            let mut assignments = Vec::new();
+            let mut params: Vec<Option<String>> = Vec::new();
+            for (column, value) in &update.set {
+                assignments.push(format!("{} = ?", self.quote(column)));
+                params.push(value.clone());
+            }
+            if assignments.is_empty() {
+                continue;
+            }
+            let mut conditions = Vec::new();
+            for (column, value) in &update.keys {
+                match value {
+                    Some(_) => {
+                        conditions.push(format!("{} = ?", self.quote(column)));
+                        params.push(value.clone());
+                    }
+                    None => conditions.push(format!("{} IS NULL", self.quote(column))),
+                }
+            }
+            if conditions.is_empty() {
+                return Err(Error::Query(
+                    "no key columns to identify the row".to_string(),
+                ));
+            }
+            let sql = format!(
+                "UPDATE {table} SET {} WHERE {}",
+                assignments.join(", "),
+                conditions.join(" AND ")
+            );
+            statements.push((RowChangeKind::Update, sql, params));
+        }
+        Ok(statements)
+    }
+
+    /// Run one save's deletes, inserts and updates through [`Self::execute_transaction`].
+    async fn run_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        let statements = self.change_statements(database, table, changes)?;
+        self.execute_transaction(&statements)
     }
 
     /// Run a statement that returns no result set.
@@ -1129,68 +1251,27 @@ impl Connection for OdbcConnection {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
-        let table = self.qualify(database, table);
-        let mut statements: Vec<(String, Vec<Option<String>>)> = Vec::new();
-        for update in updates {
-            let mut assignments = Vec::new();
-            let mut params: Vec<Option<String>> = Vec::new();
-            for (column, value) in &update.set {
-                assignments.push(format!("{} = ?", self.quote(column)));
-                params.push(value.clone());
-            }
-            if assignments.is_empty() {
-                continue;
-            }
-            let mut conditions = Vec::new();
-            for (column, value) in &update.keys {
-                match value {
-                    Some(_) => {
-                        conditions.push(format!("{} = ?", self.quote(column)));
-                        params.push(value.clone());
-                    }
-                    None => conditions.push(format!("{} IS NULL", self.quote(column))),
-                }
-            }
-            if conditions.is_empty() {
-                return Err(Error::Query(
-                    "no key columns to identify the row".to_string(),
-                ));
-            }
-            let sql = format!(
-                "UPDATE {table} SET {} WHERE {}",
-                assignments.join(", "),
-                conditions.join(" AND ")
-            );
-            statements.push((sql, params));
-        }
-        self.execute_transaction(&statements)
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                updates: updates.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
-        let table = self.qualify(database, table);
-        let mut statements: Vec<(String, Vec<Option<String>>)> = Vec::new();
-        for insert in rows {
-            if insert.values.is_empty() {
-                continue;
-            }
-            let columns: Vec<String> = insert
-                .values
-                .iter()
-                .map(|(column, _)| self.quote(column))
-                .collect();
-            let placeholders = vec!["?"; insert.values.len()].join(", ");
-            let params: Vec<Option<String>> = insert
-                .values
-                .iter()
-                .map(|(_, value)| value.clone())
-                .collect();
-            let sql = format!(
-                "INSERT INTO {table} ({}) VALUES ({placeholders})",
-                columns.join(", ")
-            );
-            statements.push((sql, params));
-        }
-        self.execute_transaction(&statements)
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                inserts: rows.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
     }
 
     async fn delete_rows(
@@ -1199,27 +1280,24 @@ impl Connection for OdbcConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
-        let table = self.qualify(database, table);
-        let mut statements: Vec<(String, Vec<Option<String>>)> = Vec::new();
-        for key in keys {
-            let mut conditions = Vec::new();
-            let mut params: Vec<Option<String>> = Vec::new();
-            for (column, value) in key {
-                match value {
-                    Some(_) => {
-                        conditions.push(format!("{} = ?", self.quote(column)));
-                        params.push(value.clone());
-                    }
-                    None => conditions.push(format!("{} IS NULL", self.quote(column))),
-                }
-            }
-            if conditions.is_empty() {
-                continue;
-            }
-            let sql = format!("DELETE FROM {table} WHERE {}", conditions.join(" AND "));
-            statements.push((sql, params));
-        }
-        self.execute_transaction(&statements)
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                deletes: keys.to_vec(),
+                ..RowChanges::default()
+            },
+        )
+        .await
+    }
+
+    async fn apply_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        self.run_row_changes(database, table, changes).await
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {

@@ -40,11 +40,12 @@ pub use model::{
     IndexDef, LockInfo, MetadataHit, MetadataHitKind, MetadataSearch, ObjectCreate, ObjectDump,
     ObjectKind, ObjectNamespace, OptimizationForeignKeyStats, OptimizationIndexColumn,
     OptimizationIndexStats, OptimizationSnapshot, OptimizationTableStats, OracleCatalog,
-    PageRequest, QueryResult, RowInsert, RowUpdate, RuleDef, SECRET_ODBC_CONNECTION_STRING,
-    SECRET_REDIS_SENTINEL_PASSWORD, SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection,
-    SavedQuery, SessionInfo, SortColumn, TableInfo, TableOptions, TablePage, TableSchema,
-    TableStatus, TriggerDef, UniqueKeyDef, filter_is_effective, like_pattern,
-    profile_secret_fields, reference_order, set_profile_secret_field, strip_odbc_password,
+    PageRequest, QueryResult, RowChanges, RowInsert, RowUpdate, RuleDef,
+    SECRET_ODBC_CONNECTION_STRING, SECRET_REDIS_SENTINEL_PASSWORD, SECRET_WALLET_PASSWORD,
+    SavedBackup, SavedBackupSelection, SavedQuery, SessionInfo, SortColumn, TableInfo,
+    TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UniqueKeyDef,
+    filter_is_effective, like_pattern, profile_secret_fields, reference_order,
+    set_profile_secret_field, strip_odbc_password,
 };
 pub use model::{query_row_limit, set_query_row_limit};
 pub use options::{
@@ -59,7 +60,9 @@ pub use properties::{
 };
 pub use registry::{BuiltinDriverSource, DriverRegistry, DriverSource};
 pub use routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
-pub use row_sql::{CellChange, RowChange, RowChangeKind, render_change_sql, render_literal};
+pub use row_sql::{
+    CellChange, RowChange, RowChangeKind, render_change_sql, render_literal, row_conflict_error,
+};
 pub use temporal::{
     OracleTemporalKind, TemporalValue, oracle_bind_expression, oracle_normalize_bind,
     oracle_temporal_kind, oracle_temporal_literal, parse_temporal,

@@ -869,6 +869,16 @@ pub struct RowInsert {
     pub values: Vec<(String, Option<String>)>,
 }
 
+/// One grid save's writes: the rows staged for deletion, the new rows and the edits to existing
+/// rows. Statement order follows DBeaver's `DBDResultSetDataUpdater#prepareStatements` — deletes,
+/// then inserts, then updates — so a primary key can move between rows within one save.
+#[derive(Debug, Clone, Default)]
+pub struct RowChanges {
+    pub deletes: Vec<Vec<(String, Option<String>)>>,
+    pub inserts: Vec<RowInsert>,
+    pub updates: Vec<RowUpdate>,
+}
+
 /// One column of a table as shown by the table designer. Engine-agnostic: the driver translates
 /// this to (and from) its own catalog and DDL syntax.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -31,6 +31,10 @@ fn write_packet(stream: &mut TcpStream, sequence: u8, payload: &[u8]) {
 }
 
 const OK: &[u8] = &[0, 0, 0, 2, 0, 0, 0];
+/// The OK for a single-row write: `affected_rows = 1`, which the save path verifies.
+const OK_ONE_ROW: &[u8] = &[0, 1, 0, 2, 0, 0, 0];
+/// The OK after `BEGIN`: status `SERVER_STATUS_IN_TRANS` (0x0001), which is what `sqlx` checks.
+const OK_IN_TRANS: &[u8] = &[0, 0, 0, 1, 0, 0, 0];
 const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
 
 fn serve(listener: TcpListener, reject_sql_mode: bool, oceanbase: bool) -> Vec<String> {
@@ -414,14 +418,20 @@ fn respond(stream: &mut TcpStream, sql: &str, deprecate_eof: bool) {
             &[vec![Some("utf8mb4"), Some("utf8mb4_0900_ai_ci")]],
             deprecate_eof,
         );
+    } else if sql.starts_with("BEGIN") {
+        // `sqlx` rejects the transaction unless the OK carries `SERVER_STATUS_IN_TRANS`.
+        write_packet(stream, 1, OK_IN_TRANS);
+    } else if sql.starts_with("UPDATE ") || sql.starts_with("INSERT ") || sql.starts_with("DELETE ")
+    {
+        // A text-protocol write: one row affected (the save path verifies the count).
+        write_packet(stream, 1, OK_ONE_ROW);
     } else if sql.starts_with("SET ")
         || sql.starts_with("SELECT ")
-        || sql.starts_with("UPDATE ")
-        || sql.starts_with("INSERT ")
-        || sql.starts_with("DELETE ")
+        || sql.starts_with("COMMIT")
+        || sql.starts_with("ROLLBACK")
     {
-        // Session setup, the best-effort exact row count (an empty result is fine), or one of the
-        // text-protocol writes.
+        // Session setup, the best-effort exact row count (an empty result is fine), or the
+        // transaction wrap-up around one.
         write_packet(stream, 1, OK);
     } else {
         panic!("unexpected command: {sql}");

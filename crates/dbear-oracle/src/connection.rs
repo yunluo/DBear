@@ -6,9 +6,10 @@ use dbear_core::{
     BackupObjectKind, CatalogKind, CatalogList, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterNode, MetadataHit, MetadataHitKind, MetadataSearch,
     ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result,
-    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession,
-    ServerMessage, TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails,
-    UserEdit, UserEditSection, ViewDetails, ViewEdit, like_pattern,
+    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowChangeKind, RowChanges, RowInsert,
+    RowUpdate, ScriptSession, ServerMessage, TableInfo, TablePage, TableSchema, TableStatus,
+    UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit, like_pattern,
+    row_conflict_error,
 };
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
 
@@ -58,6 +59,130 @@ impl OracleConnection {
     /// The pool, for the sibling modules that issue catalog queries.
     pub(crate) fn pool(&self) -> Arc<oracledb::Pool> {
         Arc::clone(&self.pool)
+    }
+
+    /// Run one save's deletes, inserts and updates on one pooled connection — Oracle starts a
+    /// transaction implicitly, so the statements are one transaction whose commit runs only
+    /// after every statement applied — in DBeaver's persister order (deletes, inserts, updates)
+    /// so a primary key can move between rows. Every `UPDATE`/`DELETE` must match the row its
+    /// original key values identify: one that matches none means another client changed it,
+    /// which fails the whole batch; [`Self::with_conn`] then rolls the connection back before it
+    /// returns to the pool (optimistic locking).
+    async fn run_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        if changes.deletes.is_empty() && changes.inserts.is_empty() && changes.updates.is_empty() {
+            return Ok(());
+        }
+        let columns = self.columns(database, table).await?;
+        let (schema, bare) = self.resolve(table);
+        let qualified = qualify(&schema, &bare);
+        let changes = changes.clone();
+        self.with_conn(move |connection| {
+            for row_keys in &changes.deletes {
+                if row_keys.is_empty() {
+                    return Err(Error::Query("delete requires key columns".to_string()));
+                }
+                let mut binds: Vec<OracleBind> = Vec::new();
+                let where_clause = key_clause(row_keys, &columns, &mut binds);
+                if where_clause.is_empty() {
+                    return Err(Error::Query("delete requires key columns".to_string()));
+                }
+                let sql = format!("DELETE FROM {qualified} WHERE {where_clause}");
+                let refs = value_refs(&binds);
+                let deleted = connection.execute(&sql, &refs).map_err(map_query_error)?;
+                if deleted.rows_affected() == 0 {
+                    return Err(row_conflict_error(RowChangeKind::Delete));
+                }
+            }
+            for row in &changes.inserts {
+                if row.values.is_empty() {
+                    // Oracle has no `DEFAULT VALUES`; `VALUES (DEFAULT, …)` covers every column
+                    // the table exposes (virtual columns are computed, so they are skipped).
+                    let writable: Vec<String> = columns
+                        .iter()
+                        .filter(|column| !column.generated)
+                        .map(|column| quote_identifier(&column.name))
+                        .collect();
+                    if writable.is_empty() {
+                        return Err(Error::Query(
+                            "insert requires at least one writable column".to_string(),
+                        ));
+                    }
+                    let placeholders = vec!["DEFAULT"; writable.len()].join(", ");
+                    let sql = format!(
+                        "INSERT INTO {qualified} ({}) VALUES ({placeholders})",
+                        writable.join(", ")
+                    );
+                    connection.execute(&sql, &[]).map_err(map_query_error)?;
+                    continue;
+                }
+                let names = row
+                    .values
+                    .iter()
+                    .map(|(column, _)| quote_identifier(column))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut binds: Vec<OracleBind> = Vec::new();
+                let placeholders = row
+                    .values
+                    .iter()
+                    .map(|(column, value)| {
+                        let data_type = column_type(&columns, column);
+                        match value {
+                            Some(value) => {
+                                push_bind(&mut binds, value, data_type);
+                                bind_expression(binds.len(), data_type)
+                            }
+                            // An explicit NULL is emitted literally, so no value is bound for it.
+                            None => "NULL".to_string(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sql = format!("INSERT INTO {qualified} ({names}) VALUES ({placeholders})");
+                let refs = value_refs(&binds);
+                connection.execute(&sql, &refs).map_err(map_query_error)?;
+            }
+            for update in &changes.updates {
+                if update.set.is_empty() {
+                    continue;
+                }
+                let mut binds: Vec<OracleBind> = Vec::new();
+                let assignments = update
+                    .set
+                    .iter()
+                    .map(|(column, value)| {
+                        let name = quote_identifier(column);
+                        match value {
+                            Some(value) => {
+                                let data_type = column_type(&columns, column);
+                                push_bind(&mut binds, value, data_type);
+                                format!("{name} = {}", bind_expression(binds.len(), data_type))
+                            }
+                            None => format!("{name} = NULL"),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let where_clause = key_clause(&update.keys, &columns, &mut binds);
+                if where_clause.is_empty() {
+                    return Err(Error::Query("update requires key columns".to_string()));
+                }
+                let sql = format!("UPDATE {qualified} SET {assignments} WHERE {where_clause}");
+                let refs = value_refs(&binds);
+                let updated = connection.execute(&sql, &refs).map_err(map_query_error)?;
+                if updated.rows_affected() == 0 {
+                    return Err(row_conflict_error(RowChangeKind::Update));
+                }
+            }
+            connection.commit().map_err(map_query_error)?;
+            Ok(())
+        })
+        .await
     }
 
     /// Run `f` on a blocking task with a pooled connection, applying the session settings first.
@@ -867,110 +992,26 @@ impl Connection for OracleConnection {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
-        if updates.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve(table);
-        let qualified = qualify(&schema, &bare);
-        let updates = updates.to_vec();
-        self.with_conn(move |connection| {
-            for update in &updates {
-                if update.set.is_empty() {
-                    continue;
-                }
-                let mut binds: Vec<OracleBind> = Vec::new();
-                let assignments = update
-                    .set
-                    .iter()
-                    .map(|(column, value)| {
-                        let name = quote_identifier(column);
-                        match value {
-                            Some(value) => {
-                                let data_type = column_type(&columns, column);
-                                push_bind(&mut binds, value, data_type);
-                                format!("{name} = {}", bind_expression(binds.len(), data_type))
-                            }
-                            None => format!("{name} = NULL"),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let where_clause = key_clause(&update.keys, &columns, &mut binds);
-                if where_clause.is_empty() {
-                    return Err(Error::Query("update requires key columns".to_string()));
-                }
-                let sql = format!("UPDATE {qualified} SET {assignments} WHERE {where_clause}");
-                let refs = value_refs(&binds);
-                connection.execute(&sql, &refs).map_err(map_query_error)?;
-            }
-            connection.commit().map_err(map_query_error)?;
-            Ok(())
-        })
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                updates: updates.to_vec(),
+                ..RowChanges::default()
+            },
+        )
         .await
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve(table);
-        let qualified = qualify(&schema, &bare);
-        let rows = rows.to_vec();
-        self.with_conn(move |connection| {
-            for row in &rows {
-                if row.values.is_empty() {
-                    // Oracle has no `DEFAULT VALUES`; `VALUES (DEFAULT, …)` covers every column
-                    // the table exposes (virtual columns are computed, so they are skipped).
-                    let writable: Vec<String> = columns
-                        .iter()
-                        .filter(|column| !column.generated)
-                        .map(|column| quote_identifier(&column.name))
-                        .collect();
-                    if writable.is_empty() {
-                        return Err(Error::Query(
-                            "insert requires at least one writable column".to_string(),
-                        ));
-                    }
-                    let placeholders = vec!["DEFAULT"; writable.len()].join(", ");
-                    let sql = format!(
-                        "INSERT INTO {qualified} ({}) VALUES ({placeholders})",
-                        writable.join(", ")
-                    );
-                    connection.execute(&sql, &[]).map_err(map_query_error)?;
-                    continue;
-                }
-                let names = row
-                    .values
-                    .iter()
-                    .map(|(column, _)| quote_identifier(column))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let mut binds: Vec<OracleBind> = Vec::new();
-                let placeholders = row
-                    .values
-                    .iter()
-                    .map(|(column, value)| {
-                        let data_type = column_type(&columns, column);
-                        match value {
-                            Some(value) => {
-                                push_bind(&mut binds, value, data_type);
-                                bind_expression(binds.len(), data_type)
-                            }
-                            // An explicit NULL is emitted literally, so no value is bound for it.
-                            None => "NULL".to_string(),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let sql = format!("INSERT INTO {qualified} ({names}) VALUES ({placeholders})");
-                let refs = value_refs(&binds);
-                connection.execute(&sql, &refs).map_err(map_query_error)?;
-            }
-            connection.commit().map_err(map_query_error)?;
-            Ok(())
-        })
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                inserts: rows.to_vec(),
+                ..RowChanges::default()
+            },
+        )
         .await
     }
 
@@ -980,31 +1021,24 @@ impl Connection for OracleConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let columns = self.columns(database, table).await?;
-        let (schema, bare) = self.resolve(table);
-        let qualified = qualify(&schema, &bare);
-        let keys = keys.to_vec();
-        self.with_conn(move |connection| {
-            for row_keys in &keys {
-                if row_keys.is_empty() {
-                    return Err(Error::Query("delete requires key columns".to_string()));
-                }
-                let mut binds: Vec<OracleBind> = Vec::new();
-                let where_clause = key_clause(row_keys, &columns, &mut binds);
-                if where_clause.is_empty() {
-                    return Err(Error::Query("delete requires key columns".to_string()));
-                }
-                let sql = format!("DELETE FROM {qualified} WHERE {where_clause}");
-                let refs = value_refs(&binds);
-                connection.execute(&sql, &refs).map_err(map_query_error)?;
-            }
-            connection.commit().map_err(map_query_error)?;
-            Ok(())
-        })
+        self.run_row_changes(
+            database,
+            table,
+            &RowChanges {
+                deletes: keys.to_vec(),
+                ..RowChanges::default()
+            },
+        )
         .await
+    }
+
+    async fn apply_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        self.run_row_changes(database, table, changes).await
     }
 
     async fn execute_query(&self, _database: Option<&str>, sql: &str) -> Result<QueryResult> {

@@ -10,7 +10,8 @@ use crate::model::{
     BackupObjectKind, CatalogKind, CatalogList, CollectionDefinition, ColumnInfo, ConnectionConfig,
     ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, FilterNode, LockInfo, MetadataHit,
     MetadataSearch, ObjectCreate, ObjectDump, ObjectNamespace, OptimizationSnapshot, PageRequest,
-    QueryResult, RowInsert, RowUpdate, SessionInfo, TableInfo, TablePage, TableSchema, TableStatus,
+    QueryResult, RowChanges, RowInsert, RowUpdate, SessionInfo, TableInfo, TablePage, TableSchema,
+    TableStatus,
 };
 use crate::output::{OutputSeverity, ServerMessage};
 use crate::properties::{PrivilegeAction, TableProperties, TablePropertyChanges};
@@ -396,6 +397,34 @@ pub trait Connection: Send + Sync {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()>;
+
+    /// Apply one grid save as a single unit, in DBeaver's persister order (deletes, inserts,
+    /// updates): every statement runs on **one connection**, and engines with transactions wrap
+    /// the whole batch in one — commit only after every statement applied, roll back everything
+    /// otherwise. Each `UPDATE`/`DELETE` identifies its row by the key columns' original values,
+    /// so a statement that matched no row means the row was changed or removed by another client;
+    /// the save then fails with [`row_conflict_error`](crate::row_sql::row_conflict_error) and
+    /// nothing is applied (optimistic locking).
+    ///
+    /// Engines without transactions run the statements in order. The default forwards to the
+    /// per-phase [`Connection::delete_rows`]/[`Connection::insert_rows`]/[`Connection::update_rows`].
+    async fn apply_row_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &RowChanges,
+    ) -> Result<()> {
+        if !changes.deletes.is_empty() {
+            self.delete_rows(database, table, &changes.deletes).await?;
+        }
+        if !changes.inserts.is_empty() {
+            self.insert_rows(database, table, &changes.inserts).await?;
+        }
+        if !changes.updates.is_empty() {
+            self.update_rows(database, table, &changes.updates).await?;
+        }
+        Ok(())
+    }
 
     /// Insert new rows into `table`. Each row carries the columns to set; columns not listed take
     /// their default (or stay unset, e.g. for `AUTO_INCREMENT`). A `None` value is an explicit

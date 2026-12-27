@@ -14,6 +14,22 @@ pub enum RowChangeKind {
     Delete,
 }
 
+/// The optimistic-locking failure an engine reports when an `UPDATE`/`DELETE` matched no rows:
+/// the row was changed or removed by another client between load and save, so the whole save
+/// rolls back. DBeaver only warns about such statements ("The database reported 0 affected rows
+/// for one or more data changes"); DBear treats them as conflicts and aborts the save.
+pub fn row_conflict_error(kind: RowChangeKind) -> crate::error::Error {
+    let statement = match kind {
+        RowChangeKind::Insert => "INSERT",
+        RowChangeKind::Update => "UPDATE",
+        RowChangeKind::Delete => "DELETE",
+    };
+    crate::error::Error::Query(format!(
+        "The database reported 0 affected rows for one {statement} — the row was changed or \
+         deleted by another client. The whole save was rolled back; refresh the data to verify."
+    ))
+}
+
 /// One changed column of an updated row. `None` is SQL `NULL`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellChange {
