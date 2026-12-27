@@ -1028,10 +1028,6 @@ impl Render for GridView {
         let mut scrolling_cells: Vec<AnyElement> = Vec::new();
         for (index, column) in self.state.columns.iter().enumerate().take(visible_count) {
             let width = widths.get(index).copied().unwrap_or(GRID_COLUMN_WIDTH);
-            let align = column_aligns
-                .get(index)
-                .copied()
-                .unwrap_or(GridColumnAlign::Left);
             let sort_descending = self
                 .state
                 .sort_rules
@@ -1207,7 +1203,6 @@ impl Render for GridView {
                         show_comments,
                         self.column_has_filter(&column.name),
                         header_position,
-                        align,
                         theme,
                     )
                 })
@@ -3956,7 +3951,10 @@ fn grid_data_type_color(data_type: &str, theme: Theme) -> u32 {
 /// One grid header cell's text: the field name, with the field's comment under it when the 数据
 /// option is on (the data type itself stays in the header's type icon and the tooltip). Every line
 /// is clipped to the column, and hovering always offers the full details — name, type and comment —
-/// so a narrow column never hides the field's annotation.
+/// so a narrow column never hides the field's annotation. The name always starts at the left,
+/// right after the type icon: DBeaver's `GridColumnRenderer` draws the header label from the left
+/// edge regardless of the column's value alignment, so right-justified numbers keep a left-aligned
+/// header and a narrow column's name never floats away from its icon.
 fn header_cell_text(
     id: gpui::ElementId,
     column: &dbear_core::ColumnInfo,
@@ -3964,7 +3962,6 @@ fn header_cell_text(
     show_comments: bool,
     filtered: bool,
     position: Option<usize>,
-    align: GridColumnAlign,
     theme: Theme,
 ) -> AnyElement {
     // DBeaver's 显示列位置 appends the column's ordinal position ("name (3)") to the header
@@ -4015,58 +4012,29 @@ fn header_cell_text(
         container = container.tooltip(ui::text_tooltip(tooltip));
     }
     let text = if comment_shown {
-        let mut lines = div()
+        div()
             .flex()
             .flex_col()
             .justify_center()
-            .when(matches!(align, GridColumnAlign::Right), |lines| {
-                lines.items_end()
-            })
-            .when(matches!(align, GridColumnAlign::Center), |lines| {
-                lines.items_center()
-            })
             .w_full()
             .min_w(px(0.0))
-            .child(div().truncate().font_weight(weight).child(name));
-        if comment_shown {
-            lines = lines.child(
+            .child(div().truncate().font_weight(weight).child(name))
+            .child(
                 div()
                     .truncate()
                     .text_size(px(10.0))
                     .text_color(rgb(theme.text_muted))
                     .child(column.comment.clone()),
-            );
-        }
-        lines.into_any_element()
+            )
+            .into_any_element()
     } else {
-        // A right-aligned header hugs the right edge; an over-long name clips at its left so the
-        // visible tail keeps matching the clipped numeric values below it.
-        let name_line = || div().font_weight(weight).child(name.clone());
-        match align {
-            GridColumnAlign::Right => div()
-                .w_full()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .justify_end()
-                .child(name_line())
-                .into_any_element(),
-            GridColumnAlign::Center => div()
-                .w_full()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .justify_center()
-                .child(name_line())
-                .into_any_element(),
-            GridColumnAlign::Left => div()
-                .w_full()
-                .min_w(px(0.0))
-                .truncate()
-                .font_weight(weight)
-                .child(name)
-                .into_any_element(),
-        }
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .truncate()
+            .font_weight(weight)
+            .child(name)
+            .into_any_element()
     };
     container.child(text).into_any_element()
 }

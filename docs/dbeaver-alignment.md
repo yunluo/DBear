@@ -63,7 +63,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 状态文本「N 行已获取 - 耗时」 | `{n} 行已获取 - {耗时}` | ✅ | 同上 |
 | 选中统计「行数/列数/单元格数」 | `行数: X, 列数: Y, 单元格数: Z` | ✅ | 同上 |
 | 表格视界最大化(数据页排版) | 属性/数据子页签并入网格工具栏(-22px)、横向滚动条仅横向溢出时占位(不溢出时 -14px)、行高 24→22px/列头 22→20px、新开/恢复的表默认落在数据页、查询结果区默认按窗口半屏高度(240~560px)并按窗口自适应且结果页签栏带最大化/还原按钮;属性页与数据页共用同一尺寸的 属性/数据 开关,侧栏标题栏新增收起按钮,列宽计算预留类型图标/排序/漏斗空间使字段名完整显示,页签标题占满剩余宽度、关闭叉固定页签最右侧内边距 (`a0d4cf4`, 修复 `4d504c9`, `84574aa`, `10f50bf`) | ✅ | 表格优先原则;菜单栏/标题栏、窗口状态栏/网格底栏保持各自独立;查询结果区最大化时隐藏编辑器,把整块编辑区让给结果网格 |
-| 单元格值对齐(数值/时间右对齐) | `GridColumnAlign` 按类型推导,列头随动(`e8e1954`) | ✅ | |
+| 单元格值对齐(数值/时间右对齐) | `GridColumnAlign` 按类型推导数据值对齐(数值/日期时间右对齐、布尔居中、其余左对齐);列头名称恒左对齐、紧跟类型图标(DBeaver `GridColumnRenderer` 从左侧 `bounds.x` 画列名),不随数字列右对齐,避免窄列列名与类型图标间拉开空隙(`e8e1954` 曾让列头随动,已修正) | ✅ | 对齐 DBeaver 26.0.2 `GridColumnRenderer.paint` 列名固定左起;排序徽标/漏斗仍按用户要求贴列右缘 |
 | 布尔列勾选框渲染 | 图标模式居中渲染 DBeaver 原生 `checked`/`unchecked`/`checked_null` 图标(true 勾选,false 未勾选,NULL 用 checked_null 图标——26.0.2 中与未勾选同形);文本模式按 `BooleanStyleSet` 输出已选中/未选中/空值各自的自定义文本、对齐、字体与颜色;SQL Server `bit`、SQLite 声明 `BOOLEAN` 同样支持;单击按当前暂存值循环 true → false → NULL → true(NULL 首击为 true),来源值不变也能连续切换 (`1811061`) | ✅ | DBeaver `GridCellRenderer`/`BooleanStyleSet`/`toggleBooleanValue`;SQLite BOOLEAN 绑定 1/0,PostgreSQL 等原生布尔绑定 true/false |
 | NULL 显示 | 留白(与 DBeaver 默认一致) | ✅ | |
 | 行号列 + 点击整行选中 | 行号列,宽度随位数自适应;常态用表头底色、选中行(含选中单元格的行)用选中列头底色,行分隔线延伸过行号列;当前行保留标记与主题色行号;点击整行选中 (`1811061`) | ✅ | DBeaver `GridRowRenderer`/`selectedRows` |
