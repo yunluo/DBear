@@ -10,6 +10,62 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.37] - 2026-12-28
+
+### Added
+
+- Production-connection guards and the daily audit log (DBeaver's prod
+  connection type `confirmExecute` / `confirmDataChange` and Query Manager
+  `qm.storeLogs`). A connection whose 环境 label is 生产/prod/production now
+  opens a save-preview dialog (新增/修改/删除 counts, only the red 写入数据库
+  button writes) before a grid save, and confirms data-changing runs on the query
+  editor, group query, run-SQL-file and DDL paths (read-only detection follows
+  DBeaver's `isSelectQuery`: `WITH ... DELETE` counts, SET/SHOW read-only).
+  Options → 安全 gains the audit-log toggle (off by default) and retention days
+  (90); enabled, every executed statement appends to
+  `logs/dbear_sql_YYYY-MM-DD.log` in Eclipse-log shape — including all object
+  management writes (designer, import, restore, drops, privileges, accounts,
+  Redis keys) — with old files purged by date.
+- Grid save is now one transaction with optimistic locking. `保存` applies every
+  staged delete, insert and update in DBeaver's persister order (DELETE →
+  INSERT → UPDATE) on one connection inside one transaction on every SQL engine
+  (SQL Server inserts are now inside the transaction too; Oracle rolls back on
+  error; ODBC keeps its documented autocommit fallback). Every UPDATE/DELETE
+  must affect the row its original key values identify — `rows_affected == 0`
+  fails the save with a conflict error and rolls back the whole batch, and the
+  staged edits stay in place for the retry.
+- Keyset (seek) paging for sorted deep pages: when a user sort exists with a
+  primary-key tie-breaker and the last row's key values are non-NULL, the next
+  segment asks for `(sort columns, primary key) > (last values)` (tuple form on
+  MySQL/PostgreSQL/SQLite, chained OR form on SQL Server/Oracle) with LIMIT and
+  no OFFSET; descending or mixed-direction sorts, NULL keys, no primary key and
+  virtual-column sorts fall back to the offset page.
+- Command palette / quick open (Ctrl+Shift+D, DBeaver's `GotoObjectDialog` key,
+  also 搜索 → 快速打开). Plain text matches the loaded tables/views/routines of
+  every connection with DBeaver's LIKE mask (`*`, `?`, case-insensitive,
+  trailing wildcard implied), ordered by qualified name; a `>` prefix switches to
+  command mode listing every rebindable command with its keystroke. Enter opens
+  the object or dispatches the command, ↑↓ selects, Esc cancels.
+- Connection Navigator aligned with DBeaver: state overlays on the connection
+  mark (green check / red cross), muted `host:port` hint (remark moves to the
+  tooltip), object-size statistics bar proportional to the largest sibling,
+  semibold default catalog/schema rows, environment colour painted as row
+  background + 3px outline/strip, and the filter box gains 仅显示已连接 +
+  object-scope cycler (连接/目录/对象) with a 200ms debounce, multi-word OR
+  matching and persisted state. F4 opens the selected object.
+
+### Fixed
+
+- Database rows toggle their branch on click (an expanded one folds, a closed
+  one loads and expands; the chevron is independent and no longer double-fires).
+- Dark-mode toolbar/menu icons (history, monitor, AI, maximize, panel-right,
+  update) use DBeaver blue instead of invisible black.
+- Review pass over the release: keyset paging restricted to ascending sorts,
+  command-palette ordering/case fixes, per-frame clones removed from the chart
+  view and monitor, MCP snapshot/token per-frame work removed, navigator search
+  and container-scope fixes, update-checker SHA-256 checksums + body idle
+  timeout, shared 1px tab borders, audit coverage of every direct write path.
+
 ## [0.1.36] - 2026-12-27
 
 ### Changed

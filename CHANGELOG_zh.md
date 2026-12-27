@@ -6,6 +6,43 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.37] - 2026-12-28
+
+### 新增
+
+- 生产环境守护与审计日志（对齐 DBeaver 生产连接类型的 `confirmExecute` /
+  `confirmDataChange` 与 Query Manager `qm.storeLogs`）。环境标签为 生产/prod/production
+  的连接：网格保存前弹出保存预览（新增/修改/删除 统计，只有红色 写入数据库 按钮才落库）；
+  查询编辑器、组查询、运行 SQL 文件、表属性 DDL 四条执行路径在语句含改数语句时先确认（只读判定
+  对齐 DBeaver `isSelectQuery`：`WITH ... DELETE` 算改数，SET/SHOW 算只读）。选项 → 安全 新增
+  审计日志开关（默认关）与保留天数（90）；开启后每条已执行语句追加到
+  `logs/dbear_sql_YYYY-MM-DD.log`（Eclipse 日志格式），覆盖全部对象管理直写路径（设计器、
+  导入、恢复、删除、权限、账号、Redis 键），旧文件按日期清理。
+- 网格保存真正单事务 + 乐观并发。`保存` 按 DBeaver 持久化顺序（DELETE → INSERT →
+  UPDATE）在单连接单事务里应用所有暂存的删除/插入/更新（SQL Server 插入也进入事务，Oracle
+  出错回滚，ODBC 保留注释说明的自动提交回退）。每条 UPDATE/DELETE 必须命中原始键值标识的行
+  —— `rows_affected == 0` 视为冲突、整批回滚并报错，暂存编辑保留以便重试。
+- 深页 keyset（seek）分页：存在用户排序且主键补位、末行键值非 NULL 时，续段请求
+  `(排序列, 主键) > (末行值)`（MySQL/PostgreSQL/SQLite 元组形式，SQL Server/Oracle OR 链形式），
+  带 LIMIT 不带 OFFSET；降序或混合排序、NULL 键、无主键、虚拟列排序回退 OFFSET 页。
+- 命令面板 / 快速打开（Ctrl+Shift+D，对齐 DBeaver `GotoObjectDialog` 键位，搜索 → 快速打开
+  也有入口）。纯文本按 DBeaver 的 LIKE 掩码（`*`、`?`、大小写不敏感、隐式尾通配）匹配所有
+  连接已加载的表/视图/例程，按限定名字母序；`>` 前缀切命令模式列出全部可重绑命令及键位。
+  Enter 打开对象或执行命令，↑↓ 选择，Esc 取消。
+- 连接树对齐 DBeaver：连接图标状态覆盖角标（绿勾/红叉）、右侧 `host:port` 灰色提示（备注移入
+  tooltip）、按最大同级的比例统计条显示对象大小、默认库/模式行加粗、环境色用行底色 + 3px 描边/
+  左侧条、过滤框新增 仅显示已连接 与对象范围循环（连接/目录/对象），200ms 防抖、多词 OR 匹配、
+  状态持久化；F4 打开选中对象。
+
+### 修复
+
+- 库行点击开合（已展开的折叠，未展开的加载并展开；chevron 独立且不再二次触发）。
+- 暗色模式下工具栏/菜单图标（历史、监控、AI、最大化、右侧面板、更新）改用 DBeaver 蓝，不再
+  黑到看不见。
+- 发布前全面审查：keyset 仅升序采用，命令面板排序/大小写修正，图表视图/监控每帧克隆移除，
+  MCP 快照/令牌每帧工作移除，导航搜索与容器范围修正，更新器 SHA-256 校验 + 响应体空闲超时，
+  页签共用 1px 边框，审计覆盖全部直写路径。
+
 ## [0.1.36] - 2026-12-27
 
 ### 变更
