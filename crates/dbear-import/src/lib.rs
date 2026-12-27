@@ -554,11 +554,19 @@ fn sql_inserts_to_sheet(inserts: &[SqlInsert]) -> SheetData {
 struct SqlCursor<'a> {
     text: &'a str,
     pos: usize,
+    /// Whether plain single/double-quoted strings use MySQL-style backslash escapes. Standard
+    /// SQL (PostgreSQL with standard_conforming_strings, SQLite, SQL Server, Oracle) treats the
+    /// backslash as an ordinary character; PostgreSQL `E'...'` strings always escape.
+    backslash_escapes: bool,
 }
 
 impl<'a> SqlCursor<'a> {
-    fn new(text: &'a str) -> Self {
-        Self { text, pos: 0 }
+    fn new(text: &'a str, backslash_escapes: bool) -> Self {
+        Self {
+            text,
+            pos: 0,
+            backslash_escapes,
+        }
     }
 
     fn rest(&self) -> &'a str {
@@ -744,7 +752,7 @@ impl<'a> SqlCursor<'a> {
         let mut values = Vec::new();
         loop {
             let expression = self.read_expression()?;
-            values.push(sql_literal(&expression));
+            values.push(sql_literal(&expression, self.backslash_escapes));
             self.skip_ws();
             match self.peek() {
                 Some(',') => {
@@ -798,14 +806,32 @@ impl<'a> SqlCursor<'a> {
         )
     }
 
+    /// Whether the single quote at `quote_pos` is the start of a PostgreSQL `E'...'` escape
+    /// string (the prefix must be a standalone word, not the tail of an identifier).
+    fn is_e_string_prefix(&self, quote_pos: usize) -> bool {
+        let bytes = self.text.as_bytes();
+        if quote_pos == 0 {
+            return false;
+        }
+        if !matches!(bytes[quote_pos - 1], b'e' | b'E') {
+            return false;
+        }
+        quote_pos == 1
+            || !(bytes[quote_pos - 2].is_ascii_alphanumeric() || bytes[quote_pos - 2] == b'_')
+    }
+
     /// Consume a quoted region starting at its opening quote (which is already known to be next)
-    /// through its closing quote, handling doubled quotes and backslash escapes.
+    /// through its closing quote, handling doubled quotes and dialect-appropriate backslash
+    /// escapes. Backticks and bracket identifiers never use backslash escapes.
     fn skip_quoted(&mut self, close: char) -> Option<()> {
+        let quote_pos = self.pos;
         let open = self.bump()?;
         let _ = open;
+        let backslash = matches!(close, '\'' | '"')
+            && (self.backslash_escapes || (close == '\'' && self.is_e_string_prefix(quote_pos)));
         loop {
             let character = self.bump()?;
-            if character == '\\' && close != ']' {
+            if character == '\\' && backslash {
                 self.bump();
                 continue;
             }
@@ -860,9 +886,29 @@ impl<'a> SqlCursor<'a> {
     }
 }
 
-/// Parse every `INSERT`/`REPLACE` statement in a SQL script.
+/// Whether a SQL script's plain quoted strings almost certainly use MySQL backslash escapes:
+/// backtick-quoted identifiers or MySQL conditional comments (`/*!...*/`) mark a MySQL dump.
+fn sql_uses_backslash_escapes(text: &str) -> bool {
+    text.contains('`') || text.contains("/*!")
+}
+
+/// Parse every `INSERT`/`REPLACE` statement in a SQL script. Scripts with MySQL markers use
+/// backslash escapes directly; otherwise the script is parsed as standard SQL and, only if that
+/// fails while backslashes are present, retried with MySQL escapes (covers marker-less MySQL
+/// dumps without changing standard literals like `'C:\temp'`).
 fn parse_sql_inserts(text: &str) -> Result<Vec<SqlInsert>> {
-    let mut cursor = SqlCursor::new(text);
+    let backslash = sql_uses_backslash_escapes(text);
+    match parse_sql_inserts_with(text, backslash) {
+        Ok(inserts) => Ok(inserts),
+        Err(error) if !backslash && text.contains('\\') => {
+            parse_sql_inserts_with(text, true).or(Err(error))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn parse_sql_inserts_with(text: &str, backslash_escapes: bool) -> Result<Vec<SqlInsert>> {
+    let mut cursor = SqlCursor::new(text, backslash_escapes);
     let mut inserts = Vec::new();
     loop {
         cursor.skip_ws();
@@ -950,8 +996,9 @@ fn parse_sql_inserts(text: &str) -> Result<Vec<SqlInsert>> {
 }
 
 /// Turn one SQL literal token into a cell: `NULL`/`DEFAULT` are empty, quoted strings unquote
-/// (doubled quotes and common backslash escapes), and everything else keeps its SQL spelling.
-fn sql_literal(token: &str) -> Option<String> {
+/// (doubled quotes, plus MySQL backslash escapes when `backslash_plain` or an `E'...'` prefix
+/// enables them), and everything else keeps its SQL spelling.
+fn sql_literal(token: &str, backslash_plain: bool) -> Option<String> {
     let trimmed = token.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("NULL")
@@ -969,35 +1016,35 @@ fn sql_literal(token: &str) -> Option<String> {
     };
     if rest.starts_with('\'') && rest.ends_with('\'') && rest.len() >= 2 {
         let inner = &rest[1..rest.len() - 1];
-        let backslash = matches!(prefix, Some('E' | 'e'));
+        let control_escapes = matches!(prefix, Some('E' | 'e'));
+        let slash_escapes = control_escapes || backslash_plain;
         let mut out = String::with_capacity(inner.len());
         let mut chars = inner.chars().peekable();
         while let Some(character) = chars.next() {
             if character == '\'' && chars.peek() == Some(&'\'') {
                 chars.next();
                 out.push('\'');
-            } else if character == '\\' {
-                // Doubled quote and backslash escapes appear in MySQL-style dumps even without
-                // the PostgreSQL `E` prefix; the control-letter escapes stay E-string only so a
-                // plain `'C:\temp'` path is not rewritten.
+            } else if character == '\\' && slash_escapes {
+                // MySQL-style dumps escape quotes and backslashes; the control-letter escapes
+                // stay E-string only so a plain `'C:\temp'` path is not rewritten.
                 match chars.peek().copied() {
                     Some(next @ ('\'' | '\\')) => {
                         chars.next();
                         out.push(next);
                     }
-                    Some('n') if backslash => {
+                    Some('n') if control_escapes => {
                         chars.next();
                         out.push('\n');
                     }
-                    Some('r') if backslash => {
+                    Some('r') if control_escapes => {
                         chars.next();
                         out.push('\r');
                     }
-                    Some('t') if backslash => {
+                    Some('t') if control_escapes => {
                         chars.next();
                         out.push('\t');
                     }
-                    Some('0') if backslash => {
+                    Some('0') if control_escapes => {
                         chars.next();
                         out.push('\0');
                     }
@@ -2099,14 +2146,46 @@ mod tests {
 
     #[test]
     fn sql_literals_unquote_and_keep_other_tokens() {
-        assert_eq!(sql_literal("NULL"), None);
-        assert_eq!(sql_literal("DEFAULT"), None);
-        assert_eq!(sql_literal("'it''s'"), Some("it's".to_string()));
-        assert_eq!(sql_literal("E'a\\nb'"), Some("a\nb".to_string()));
-        assert_eq!(sql_literal("N'wide'"), Some("wide".to_string()));
-        assert_eq!(sql_literal("42"), Some("42".to_string()));
-        assert_eq!(sql_literal("TRUE"), Some("TRUE".to_string()));
-        assert_eq!(sql_literal("'a\\'b'"), Some("a'b".to_string()));
+        assert_eq!(sql_literal("NULL", false), None);
+        assert_eq!(sql_literal("DEFAULT", false), None);
+        assert_eq!(sql_literal("'it''s'", false), Some("it's".to_string()));
+        assert_eq!(sql_literal("E'a\\nb'", false), Some("a\nb".to_string()));
+        assert_eq!(sql_literal("N'wide'", false), Some("wide".to_string()));
+        assert_eq!(sql_literal("42", false), Some("42".to_string()));
+        assert_eq!(sql_literal("TRUE", false), Some("TRUE".to_string()));
+        assert_eq!(sql_literal("'a\\'b'", true), Some("a'b".to_string()));
+        // Standard SQL leaves backslashes alone; MySQL mode unescapes quotes and backslashes.
+        assert_eq!(
+            sql_literal("'C:\\temp'", false),
+            Some("C:\\temp".to_string())
+        );
+        assert_eq!(sql_literal("'a\\\\b'", false), Some("a\\\\b".to_string()));
+        assert_eq!(sql_literal("'a\\\\b'", true), Some("a\\b".to_string()));
+    }
+
+    #[test]
+    fn sql_backslash_escapes_follow_the_source_dialect() {
+        // Standard SQL keeps a Windows path's backslash literal.
+        let standard = "INSERT INTO t (path, note) VALUES ('C:\\temp', 'O''Brien');";
+        let sheet = sql_inserts_to_sheet(&parse_sql_inserts(standard).unwrap());
+        assert_eq!(sheet.rows[0][0], Some("C:\\temp".to_string()));
+        assert_eq!(sheet.rows[0][1], Some("O'Brien".to_string()));
+
+        // Backtick identifiers mark a MySQL dump, where backslashes escape.
+        let mysql = "INSERT INTO `t` (`note`) VALUES ('a\\'b'), ('x\\\\y');";
+        let sheet = sql_inserts_to_sheet(&parse_sql_inserts(mysql).unwrap());
+        assert_eq!(sheet.rows[0][0], Some("a'b".to_string()));
+        assert_eq!(sheet.rows[1][0], Some("x\\y".to_string()));
+
+        // A marker-less MySQL script parses on the fallback retry after standard parsing fails.
+        let implicit_mysql = "INSERT INTO t (note) VALUES ('a\\'b');";
+        let sheet = sql_inserts_to_sheet(&parse_sql_inserts(implicit_mysql).unwrap());
+        assert_eq!(sheet.rows[0][0], Some("a'b".to_string()));
+
+        // PostgreSQL E-strings escape even in a standard script.
+        let e_string = "INSERT INTO t (note) VALUES (E'a\\nb');";
+        let sheet = sql_inserts_to_sheet(&parse_sql_inserts(e_string).unwrap());
+        assert_eq!(sheet.rows[0][0], Some("a\nb".to_string()));
     }
 
     #[test]

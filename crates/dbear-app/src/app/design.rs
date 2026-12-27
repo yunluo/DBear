@@ -464,6 +464,22 @@ enum InputTag {
     IndexPrefix(String),
 }
 
+/// Identity of an inline grid/body editor's typing run: consecutive keystrokes in the same editor
+/// join one undo snapshot instead of cloning the whole schema per character.
+#[derive(Clone, PartialEq, Eq)]
+enum EditorUndoKey {
+    EnumDraft,
+    Partition,
+    UniqueKey(usize, UniqueKeyColumn),
+    Check(usize, CheckColumn),
+    Exclude(usize, ExcludeColumn),
+    Rule(usize),
+    TriggerField(usize, TriggerColumn),
+    TriggerBody(usize),
+    Index(usize, IndexColumn),
+    ForeignKey(usize, FkColumn),
+}
+
 /// A live in-place editor over one cell of the field grid.
 pub(super) struct FieldEdit {
     pub(super) row: usize,
@@ -956,6 +972,9 @@ pub(super) struct TableDesignView {
     /// The detail-panel input whose typing run already owns the top undo snapshot, so typing in
     /// one field is one undo step instead of one per keystroke.
     detail_undo_tag: Option<InputTag>,
+    /// The inline grid/body editor whose typing run already owns the top undo snapshot; cleared
+    /// when the editor ends, the selection moves, or any other action takes a snapshot.
+    editor_undo_key: Option<EditorUndoKey>,
     /// The field row an insert just added: its first cell edit joins that insert's undo step, so
     /// 添加字段 + typing the name undoes in one go.
     undo_join_row: Option<usize>,
@@ -1335,6 +1354,7 @@ impl TableDesignView {
             dirty: false,
             undo_stack: Vec::new(),
             detail_undo_tag: None,
+            editor_undo_key: None,
             undo_join_row: None,
             column_types,
             edit: None,
@@ -1413,6 +1433,7 @@ impl TableDesignView {
                         view.dirty = false;
                         view.undo_stack.clear();
                         view.detail_undo_tag = None;
+                        view.editor_undo_key = None;
                         view.undo_join_row = None;
                         view.partition_editor = None;
                         view.rule_editor_row = None;
@@ -1592,6 +1613,7 @@ impl TableDesignView {
     /// Open the enum/set member values list editor popup. The first value takes the keyboard, so a
     /// value can be edited straight away instead of the keystrokes reaching the designer's grid.
     pub(super) fn open_enum_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         let raw = self
             .selected_field
             .and_then(|index| self.schema.columns.get(index))
@@ -1616,6 +1638,7 @@ impl TableDesignView {
 
     /// Close the enum editor popup and hand the keyboard back to the designer.
     pub(super) fn close_enum_editor(&mut self, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.enum_dialog_open = false;
         self.focus_pending = true;
         cx.notify();
@@ -1684,7 +1707,7 @@ impl TableDesignView {
     }
 
     fn apply_enum_draft(&mut self, cx: &mut Context<'_, Self>) {
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::EnumDraft);
         let formatted = format_member_list(&self.enum_draft_values);
         if let Some(index) = self.selected_field
             && let Some(column) = self.schema.columns.get_mut(index)
@@ -1798,7 +1821,7 @@ impl TableDesignView {
 
     pub(super) fn set_partition_clause(&mut self, text: &str, cx: &mut Context<'_, Self>) {
         if self.schema.partitioning != text {
-            self.remember_undo();
+            self.remember_editor_undo(EditorUndoKey::Partition);
             self.schema.partitioning = text.to_string();
             self.dirty = true;
             cx.notify();
@@ -1907,6 +1930,8 @@ impl TableDesignView {
         }
         // A new action ends a run of typing in one detail-panel field.
         self.detail_undo_tag = None;
+        // …and any inline editor's typing run.
+        self.editor_undo_key = None;
         // …and any insert whose first cell edit was still waiting to join it.
         self.undo_join_row = None;
         if self
@@ -1929,6 +1954,17 @@ impl TableDesignView {
             self.remember_undo();
             self.detail_undo_tag = Some(tag.clone());
         }
+    }
+
+    /// An inline grid/body editor's first change starts one undo step; later keystrokes in the
+    /// same editor join it, so editing a definition or SQL body does not snapshot the whole schema
+    /// per character.
+    fn remember_editor_undo(&mut self, key: EditorUndoKey) {
+        if self.loading || self.saving || self.editor_undo_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.remember_undo();
+        self.editor_undo_key = Some(key);
     }
 
     /// Esc in one detail-panel field: undo the typing run in that field. With no run of its own the
@@ -1967,6 +2003,7 @@ impl TableDesignView {
         self.edit = None;
         self.clear_editors(cx);
         self.detail_undo_tag = None;
+        self.editor_undo_key = None;
         self.undo_join_row = None;
         // The partition editor only reads the clause when it is created; drop it so the restored
         // clause is what its next render shows.
@@ -2667,6 +2704,7 @@ impl TableDesignView {
         self.fk_combo = None;
         self.fk_fields_open = false;
         self.fk_ref_open = false;
+        self.editor_undo_key = None;
     }
 
     /// Take focus on the next render: called when the designer opens or becomes the active tab, so
@@ -4097,6 +4135,7 @@ impl TableDesignView {
     }
 
     pub(super) fn select_unique_key(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.selected_unique_key = Some(row);
         self.unique_key_rows.rows.clear();
         self.unique_key_rows.rows.insert(row);
@@ -4130,7 +4169,7 @@ impl TableDesignView {
         text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::UniqueKey(row, column));
         if let Some(key) = self.schema.unique_keys.get_mut(row) {
             match column {
                 UniqueKeyColumn::Name => key.name = text.to_string(),
@@ -4187,6 +4226,7 @@ impl TableDesignView {
     }
 
     fn finish_unique_key_edit(&mut self, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         if self.unique_key_edit.take().is_some() {
             cx.notify();
         }
@@ -4283,6 +4323,7 @@ impl TableDesignView {
     }
 
     pub(super) fn select_check(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.selected_check = Some(row);
         self.check_rows.rows.clear();
         self.check_rows.rows.insert(row);
@@ -4315,7 +4356,7 @@ impl TableDesignView {
         text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::Check(row, column));
         if let Some(check) = self.schema.checks.get_mut(row) {
             match column {
                 CheckColumn::Name => check.name = text.to_string(),
@@ -4371,6 +4412,7 @@ impl TableDesignView {
     }
 
     fn finish_check_edit(&mut self, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         if self.check_edit.take().is_some() {
             cx.notify();
         }
@@ -4426,6 +4468,7 @@ impl TableDesignView {
     }
 
     pub(super) fn select_exclude(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.selected_exclude = Some(row);
         self.exclude_rows.rows.clear();
         self.exclude_rows.rows.insert(row);
@@ -4457,7 +4500,7 @@ impl TableDesignView {
         text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::Exclude(row, column));
         if let Some(exclude) = self.schema.excludes.get_mut(row) {
             match column {
                 ExcludeColumn::Name => exclude.name = text.to_string(),
@@ -4515,6 +4558,7 @@ impl TableDesignView {
     }
 
     fn finish_exclude_edit(&mut self, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         if self.exclude_edit.take().is_some() {
             cx.notify();
         }
@@ -4569,6 +4613,7 @@ impl TableDesignView {
     }
 
     pub(super) fn select_rule(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.selected_rule = Some(row);
         self.rule_rows.rows.clear();
         self.rule_rows.rows.insert(row);
@@ -4582,6 +4627,7 @@ impl TableDesignView {
         modifiers: &Modifiers,
         cx: &mut Context<'_, Self>,
     ) {
+        self.editor_undo_key = None;
         apply_row_selection(&mut self.rule_rows, &mut self.selected_rule, row, modifiers);
         cx.notify();
     }
@@ -4600,7 +4646,7 @@ impl TableDesignView {
         {
             return;
         }
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::Rule(row));
         if let Some(rule) = self.schema.rules.get_mut(row) {
             rule.definition = text.to_string();
             self.dirty = true;
@@ -4672,6 +4718,7 @@ impl TableDesignView {
     }
 
     pub(super) fn select_trigger(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.selected_trigger = Some(row);
         self.trigger_rows.rows.clear();
         self.trigger_rows.rows.insert(row);
@@ -4687,6 +4734,7 @@ impl TableDesignView {
         modifiers: &Modifiers,
         cx: &mut Context<'_, Self>,
     ) {
+        self.editor_undo_key = None;
         self.trigger_edit = None;
         self.trigger_edit_blur = None;
         apply_row_selection(
@@ -4706,7 +4754,7 @@ impl TableDesignView {
         text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::TriggerField(row, column));
         if let Some(trigger) = self.schema.triggers.get_mut(row) {
             match column {
                 TriggerColumn::Name => trigger.name = text.to_string(),
@@ -4764,6 +4812,7 @@ impl TableDesignView {
     }
 
     fn finish_trigger_edit(&mut self, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         if self.trigger_edit.take().is_some() {
             cx.notify();
         }
@@ -4787,7 +4836,7 @@ impl TableDesignView {
         {
             return;
         }
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::TriggerBody(row));
         if let Some(trigger) = self.schema.triggers.get_mut(row) {
             trigger.statement = text.to_string();
             self.dirty = true;
@@ -5080,6 +5129,7 @@ impl TableDesignView {
     }
 
     pub(super) fn select_index(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.selected_index = Some(row);
         self.index_rows.rows.clear();
         self.index_rows.rows.insert(row);
@@ -5115,7 +5165,7 @@ impl TableDesignView {
         text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::Index(row, column));
         if let Some(index) = self.schema.indexes.get_mut(row) {
             match column {
                 IndexColumn::Name => index.name = text.to_string(),
@@ -5177,6 +5227,7 @@ impl TableDesignView {
     }
 
     fn finish_index_edit(&mut self, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         if self.index_edit.take().is_some() {
             cx.notify();
         }
@@ -5523,6 +5574,7 @@ impl TableDesignView {
     }
 
     pub(super) fn select_fk(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         self.selected_fk = Some(row);
         self.fk_rows.rows.clear();
         self.fk_rows.rows.insert(row);
@@ -5553,7 +5605,7 @@ impl TableDesignView {
         text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.remember_undo();
+        self.remember_editor_undo(EditorUndoKey::ForeignKey(row, column));
         if let Some(foreign_key) = self.schema.foreign_keys.get_mut(row) {
             match column {
                 FkColumn::Name => foreign_key.name = text.to_string(),
@@ -5626,6 +5678,7 @@ impl TableDesignView {
     }
 
     fn finish_fk_edit(&mut self, cx: &mut Context<'_, Self>) {
+        self.editor_undo_key = None;
         if self.fk_edit.take().is_some() {
             cx.notify();
         }

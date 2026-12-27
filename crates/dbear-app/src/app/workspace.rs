@@ -227,8 +227,8 @@ impl AppView {
                 tab.anchor = tab.caret;
             }
         }
+        self.pending_active_table = resolve_active_table(session.active, &session.tables);
         self.pending_session_tables = session.tables;
-        self.pending_session_active = session.active;
         self.pending_session_databases = session.databases;
         self.pending_session_current = session.current_database;
         if let Some(SessionActive::Query(index)) = session.active
@@ -346,12 +346,7 @@ impl AppView {
         else {
             return;
         };
-        let active_table = match self.pending_session_active {
-            Some(SessionActive::Table(position)) => {
-                self.pending_session_tables.get(position).cloned()
-            }
-            _ => None,
-        };
+        let active_table = self.pending_active_table.clone();
         let (mine, rest): (Vec<SessionTable>, Vec<SessionTable>) = self
             .pending_session_tables
             .drain(..)
@@ -385,10 +380,58 @@ impl AppView {
         // Return to the tab that was active: that table, or the query the user was in.
         if let Some(active) = active_table.filter(|table| table.connection_id == profile_id) {
             self.select_table(index, active.database, active.table, active.is_view, cx);
-            self.pending_session_active = None;
+            self.pending_active_table = None;
         } else if let Some(query) = previous_query {
             self.activate_query(query, cx);
         }
         cx.notify();
+    }
+}
+
+/// Resolve a session's active-tab marker to the table it points at while the session's table list
+/// is still intact. Later, each connecting profile drains its own tables out of the pending list,
+/// so a stored position would address the wrong table once another connection connects first.
+fn resolve_active_table(
+    active: Option<SessionActive>,
+    tables: &[SessionTable],
+) -> Option<SessionTable> {
+    match active {
+        Some(SessionActive::Table(position)) => tables.get(position).cloned(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(connection: &str, name: &str) -> SessionTable {
+        SessionTable {
+            connection_id: connection.to_string(),
+            database: "db".to_string(),
+            table: name.to_string(),
+            is_view: false,
+            page_index: 0,
+        }
+    }
+
+    #[test]
+    fn active_table_is_resolved_by_identity_before_pending_lists_are_drained() {
+        let tables = vec![table("a", "one"), table("b", "two"), table("b", "three")];
+        let active =
+            resolve_active_table(Some(SessionActive::Table(2)), &tables).expect("active table");
+        assert_eq!(active.connection_id, "b");
+        assert_eq!(active.table, "three");
+        // Draining connection a's tables (as its connect handler does) leaves b's active table
+        // untouched: it was resolved by value, not re-read by the old list position.
+        let remaining: Vec<SessionTable> = tables
+            .into_iter()
+            .filter(|table| table.connection_id != "a")
+            .collect();
+        assert!(remaining.iter().any(|table| table == &active));
+        assert_eq!(
+            resolve_active_table(Some(SessionActive::Query(0)), &remaining),
+            None
+        );
     }
 }

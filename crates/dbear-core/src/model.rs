@@ -602,6 +602,11 @@ pub struct FilterCondition {
     pub operator: FilterOperator,
     pub value: String,
     pub value2: String,
+    /// The `IN` / `NOT IN` list entries as structured values. Older conditions (and the filter
+    /// builder's comma-separated text) keep them in `value`; when this list is non-empty it takes
+    /// precedence, preserving entries that contain commas, are empty strings, or spell `NULL`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
     pub conjunction: FilterConjunction,
     pub enabled: bool,
 }
@@ -613,19 +618,40 @@ impl FilterCondition {
             operator: FilterOperator::Equal,
             value: String::new(),
             value2: String::new(),
+            values: Vec::new(),
             conjunction: FilterConjunction::And,
             enabled: true,
         }
     }
 
-    /// The comma-separated `value` split into an `IN` list, trimming blanks.
+    /// The `IN` / `NOT IN` list: the structured [`Self::values`] when present, otherwise the
+    /// legacy comma-separated `value` split on commas and trimmed (blanks dropped).
     pub fn list_values(&self) -> Vec<String> {
+        if !self.values.is_empty() {
+            return self.values.clone();
+        }
         self.value
             .split(',')
             .map(str::trim)
             .filter(|part| !part.is_empty())
             .map(str::to_string)
             .collect()
+    }
+
+    /// Whether the condition carries the value(s) its operator needs. An `IN` / `NOT IN`
+    /// condition may supply its entries through [`Self::values`] without filling `value`.
+    pub fn has_values(&self) -> bool {
+        match self.operator {
+            FilterOperator::IsNull
+            | FilterOperator::IsNotNull
+            | FilterOperator::IsEmpty
+            | FilterOperator::IsNotEmpty => true,
+            FilterOperator::InList | FilterOperator::NotInList => !self.list_values().is_empty(),
+            operator if operator.needs_second_value() => {
+                !self.value.is_empty() && !self.value2.is_empty()
+            }
+            _ => !self.value.is_empty(),
+        }
     }
 }
 
@@ -714,14 +740,7 @@ impl FilterNode {
     pub fn effective(&self) -> bool {
         match self {
             FilterNode::Condition(condition) => {
-                condition.enabled
-                    && !condition.column.is_empty()
-                    && (!condition.operator.needs_value() || !condition.value.is_empty())
-                    && (!condition.operator.needs_second_value() || !condition.value2.is_empty())
-                    && (!matches!(
-                        condition.operator,
-                        FilterOperator::InList | FilterOperator::NotInList
-                    ) || !condition.list_values().is_empty())
+                condition.enabled && !condition.column.is_empty() && condition.has_values()
             }
             FilterNode::Group(group) => {
                 group.enabled && group.children.iter().any(FilterNode::effective)
@@ -1521,9 +1540,50 @@ mod filter_effective_tests {
             operator,
             value: value.to_string(),
             value2: String::new(),
+            values: Vec::new(),
             conjunction: FilterConjunction::And,
             enabled: true,
         })
+    }
+
+    #[test]
+    fn structured_in_values_preserve_commas_empty_strings_and_null_text() {
+        let mut condition = FilterCondition::new("name");
+        condition.operator = FilterOperator::InList;
+        condition.values = vec![
+            String::new(),
+            "a,b".to_string(),
+            "NULL".to_string(),
+            " trailing ".to_string(),
+        ];
+        assert_eq!(
+            condition.list_values(),
+            vec![
+                String::new(),
+                "a,b".to_string(),
+                "NULL".to_string(),
+                " trailing ".to_string()
+            ]
+        );
+        assert!(condition.has_values());
+        assert!(FilterNode::Condition(condition.clone()).effective());
+
+        // A condition without a structured list still splits its legacy comma-joined text.
+        let mut legacy = FilterCondition::new("name");
+        legacy.operator = FilterOperator::InList;
+        legacy.value = "1, 2, ".to_string();
+        assert_eq!(legacy.list_values(), vec!["1".to_string(), "2".to_string()]);
+        assert!(legacy.has_values());
+
+        let mut empty = FilterCondition::new("name");
+        empty.operator = FilterOperator::InList;
+        assert!(!empty.has_values());
+        assert!(!FilterNode::Condition(empty).effective());
+        // The literal text `NULL` is a structured entry, not a missing value.
+        let mut literal_null = FilterCondition::new("name");
+        literal_null.operator = FilterOperator::InList;
+        literal_null.values = vec!["NULL".to_string()];
+        assert!(FilterNode::Condition(literal_null).effective());
     }
 
     #[test]

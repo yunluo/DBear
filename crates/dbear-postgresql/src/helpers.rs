@@ -467,10 +467,7 @@ fn condition_piece(
         return None;
     }
     let operator = condition.operator;
-    if operator.needs_value() && condition.value.is_empty() {
-        return None;
-    }
-    if operator.needs_second_value() && condition.value2.is_empty() {
+    if !condition.has_values() {
         return None;
     }
 
@@ -907,6 +904,7 @@ mod tests {
             operator: FilterOperator::InList,
             value: "1, 2 ,3".to_string(),
             value2: String::new(),
+            values: Vec::new(),
             conjunction: FilterConjunction::And,
             enabled: true,
         };

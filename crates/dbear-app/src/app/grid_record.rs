@@ -1893,7 +1893,15 @@ impl GridView {
             layout
                 .iter()
                 .map(|entry| {
-                    let columns = if complex_enabled {
+                    // Only complex-typed fields can have record-row expanders; checking the type
+                    // first avoids walking every selected record for ordinary columns each frame.
+                    let columns = if complex_enabled
+                        && self
+                            .state
+                            .columns
+                            .get(entry.field)
+                            .is_some_and(|column| column_complex_type(column).is_some())
+                    {
                         self.record_row_expandable_columns(entry.field, &entry.path)
                     } else {
                         Vec::new()
@@ -1917,12 +1925,15 @@ impl GridView {
         // per selected record (DBeaver's record-mode column headers). Only the panned-in window
         // is built: with a whole page selected (Ctrl+A) the record columns far outnumber the
         // viewport, and off-window headers would be rebuilt every frame for nothing.
-        let header_first = ((scroll / col_width).floor() as usize).saturating_sub(2);
+        let header_first = ((scroll / col_width).floor() as usize)
+            .saturating_sub(2)
+            .min(records.len());
         let header_window = ((self.record_table_width() - self.record_name_width()).max(0.0)
             / col_width)
             .ceil() as usize
             + 4;
         let header_last = (header_first + header_window).min(records.len());
+        let visible_record_cols = header_last - header_first;
         let mut header_cells: Vec<AnyElement> = Vec::with_capacity(header_last - header_first);
         for (record, &display_row) in records
             .iter()
@@ -2277,9 +2288,17 @@ impl GridView {
                         }
                         name_cell = name_cell.tooltip(ui::text_tooltip(tip));
 
+                        // Only the panned-in record columns are built, exactly like the header:
+                        // a whole-page selection can hold thousands of record columns, and
+                        // off-window cells would be rebuilt every frame for nothing.
                         let mut value_cells: Vec<AnyElement> =
-                            Vec::with_capacity(record_columns.len());
-                        for (record, &display_row) in record_columns.iter().enumerate() {
+                            Vec::with_capacity(visible_record_cols);
+                        for (record, &display_row) in record_columns
+                            .iter()
+                            .enumerate()
+                            .skip(header_first)
+                            .take(visible_record_cols)
+                        {
                             let origin = filtered_row_origin(
                                 quick_filter.as_ref().map(|rows| rows.as_slice()),
                                 &inserts,
@@ -2719,7 +2738,11 @@ impl GridView {
                             .h(px(GRID_ROW_HEIGHT))
                             .bg(rgb(theme.editor_bg))
                             .child(name_cell)
-                            .child(scrolling_column_group(value_cells, scroll, GRID_ROW_HEIGHT))
+                            .child(scrolling_column_group(
+                                value_cells,
+                                scroll - header_first as f32 * col_width,
+                                GRID_ROW_HEIGHT,
+                            ))
                     })
                     .collect::<Vec<_>>()
             },

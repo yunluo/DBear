@@ -71,6 +71,25 @@ impl AppView {
                     cx.notify();
                 }),
             )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if this.db_sql_selecting {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.db_sql_selecting = false;
+                    } else {
+                        this.db_sql_cursor = this.db_sql_index_for_position(event.position);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                    if this.db_sql_selecting {
+                        this.db_sql_selecting = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event, _window, cx| this.db_sql_key(event, cx)))
             .child(styled)
     }

@@ -2558,9 +2558,9 @@ struct GridView {
     value_filter_open: bool,
     value_filter_column: String,
     value_filter_column_index: Option<usize>,
-    value_list_all: Vec<String>,
+    value_list_all: Vec<grid_value_filter::ValueFilterItem>,
     /// The checked draft of the popup (`确定` installs it as the column's `IN` list).
-    value_filter_checked: std::collections::BTreeSet<String>,
+    value_filter_checked: std::collections::BTreeSet<grid_value_filter::ValueFilterItem>,
     value_filter_search: String,
     value_filter_search_input: Entity<TextInput>,
     /// Focus the popup's search field on the next frame, once it is on screen.
@@ -3119,9 +3119,10 @@ pub struct AppView {
     registry: Arc<DriverRegistry>,
     config: Arc<ConfigStore>,
     /// The last session's tables not yet reopened (their connection is not connected yet), and
-    /// its active tab; see `workspace.rs`.
+    /// its active table (resolved by identity at restore time, so draining one connection's
+    /// pending tables never shifts another connection's active table); see `workspace.rs`.
     pending_session_tables: Vec<dbear_config::SessionTable>,
-    pending_session_active: Option<dbear_config::SessionActive>,
+    pending_active_table: Option<dbear_config::SessionTable>,
     /// The last session's open databases and current database, until their connection connects.
     pending_session_databases: Vec<dbear_config::SessionDatabase>,
     pending_session_current: Option<dbear_config::SessionDatabase>,
@@ -4554,7 +4555,7 @@ impl AppView {
             registry,
             config,
             pending_session_tables: Vec::new(),
-            pending_session_active: None,
+            pending_active_table: None,
             pending_session_databases: Vec::new(),
             pending_session_current: None,
             session_restored: false,

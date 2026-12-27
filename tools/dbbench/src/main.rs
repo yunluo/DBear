@@ -415,6 +415,7 @@ fn equality(column: &str, value: &str) -> FilterNode {
         operator: FilterOperator::Equal,
         value: value.to_string(),
         value2: String::new(),
+        values: Vec::new(),
         conjunction: FilterConjunction::And,
         enabled: true,
     })

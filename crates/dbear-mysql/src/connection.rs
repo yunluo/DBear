@@ -3857,10 +3857,7 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
         return None;
     }
     let operator = condition.operator;
-    if operator.needs_value() && condition.value.is_empty() {
-        return None;
-    }
-    if operator.needs_second_value() && condition.value2.is_empty() {
+    if !condition.has_values() {
         return None;
     }
 
@@ -5226,6 +5223,7 @@ mod tests {
             operator,
             value: value.to_string(),
             value2: String::new(),
+            values: Vec::new(),
             conjunction: FilterConjunction::And,
             enabled: true,
         }
@@ -5328,6 +5326,7 @@ mod tests {
             operator: FilterOperator::Between,
             value: "1".to_string(),
             value2: "2".to_string(),
+            values: Vec::new(),
             conjunction: FilterConjunction::And,
             enabled: true,
         };

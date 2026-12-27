@@ -169,6 +169,7 @@ pub(super) fn build_reference_filters(
                     operator: FilterOperator::Equal,
                     value,
                     value2: String::new(),
+                    values: Vec::new(),
                     conjunction: FilterConjunction::And,
                     enabled: true,
                 })
@@ -1044,6 +1045,7 @@ mod tests {
                 operator: FilterOperator::Equal,
                 value: "1".to_string(),
                 value2: String::new(),
+                values: Vec::new(),
                 conjunction: FilterConjunction::And,
                 enabled: true,
             })]

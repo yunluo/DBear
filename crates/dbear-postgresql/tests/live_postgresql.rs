@@ -128,6 +128,7 @@ async fn round_trips_a_live_postgresql() {
                     operator: FilterOperator::GreaterOrEqual,
                     value: "26".to_string(),
                     value2: String::new(),
+                    values: Vec::new(),
                     conjunction: Default::default(),
                     enabled: true,
                 })]),

@@ -1783,10 +1783,7 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
         return None;
     }
     let operator = condition.operator;
-    if operator.needs_value() && condition.value.is_empty() {
-        return None;
-    }
-    if operator.needs_second_value() && condition.value2.is_empty() {
+    if !condition.has_values() {
         return None;
     }
 
@@ -2457,6 +2454,7 @@ mod tests {
             operator,
             value: value.to_string(),
             value2: String::new(),
+            values: Vec::new(),
             conjunction: FilterConjunction::And,
             enabled: true,
         }
@@ -2509,6 +2507,18 @@ mod tests {
         let (clause, binds) = filter_clause(&filter);
         assert_eq!(clause, " WHERE \"id\" > ?");
         assert_eq!(binds, vec!["7".to_string()]);
+    }
+
+    #[test]
+    fn in_list_uses_structured_values() {
+        let mut list = condition("name", FilterOperator::InList, "");
+        list.values = vec![String::new(), "a,b".to_string(), "NULL".to_string()];
+        let (clause, binds) = filter_clause(&[FilterNode::Condition(list)]);
+        assert_eq!(clause, " WHERE \"name\" IN (?, ?, ?)");
+        assert_eq!(
+            binds,
+            vec!["".to_string(), "a,b".to_string(), "NULL".to_string()]
+        );
     }
 
     #[test]

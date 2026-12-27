@@ -2674,6 +2674,7 @@ mod tests {
                 operator: dbear_core::FilterOperator::GreaterThan,
                 value: "100".to_string(),
                 value2: String::new(),
+                values: Vec::new(),
                 conjunction: dbear_core::FilterConjunction::And,
                 enabled: true,
             })],

@@ -516,7 +516,7 @@ impl GroupingPanel {
 /// The rows and columns a grouping query returned, plus its precomputed widths.
 pub(super) struct GroupingResult {
     pub columns: Vec<ColumnInfo>,
-    pub rows: Vec<Vec<CellValue>>,
+    pub rows: Arc<Vec<Vec<CellValue>>>,
     pub widths: Vec<f32>,
     /// The synthetic percent-of-total `COUNT(*)` column, when the toggle is on.
     pub percent_col: Option<usize>,
@@ -1276,7 +1276,7 @@ impl GridView {
                         );
                         grid.grouping.result = Some(GroupingResult {
                             columns: query_result.columns,
-                            rows: query_result.rows,
+                            rows: Arc::new(query_result.rows),
                             widths,
                             percent_col,
                             percent_total: total,
@@ -1733,94 +1733,107 @@ impl GridView {
             );
         }
 
-        let aligns: Vec<GridColumnAlign> = columns
-            .iter()
-            .map(|column| grid_column_alignment_with(&column.data_type, true, true, true))
-            .collect();
-        let mut rows = div()
-            .id("grid-grouping-rows")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .w(px(total_width))
-            .overflow_y_scroll();
-        for (row_index, row) in result.rows.iter().enumerate() {
-            let background = if row_index % 2 == 0 {
-                theme.editor_bg
-            } else {
-                theme.row_alt_bg
-            };
-            let mut row_div = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_none()
-                .h(px(22.0))
-                .w(px(total_width))
-                .bg(rgb(background))
-                .border_b_1()
-                .border_color(rgb(theme.grid_line))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .flex_none()
-                        .w(px(GROUPING_GUTTER_WIDTH))
-                        .h_full()
-                        .pr(px(5.0))
-                        .bg(rgb(theme.header_bg))
-                        .border_r_1()
-                        .border_color(rgb(theme.border))
-                        .text_size(px(11.0))
-                        .text_color(rgb(theme.text_muted))
-                        .child((row_index + 1).to_string()),
-                );
-            for (col_index, _column) in columns.iter().enumerate() {
-                let width = widths.get(col_index).copied().unwrap_or(120.0);
-                let cell = row.get(col_index);
-                let text = if result.percent_col == Some(col_index) {
-                    match (cell.and_then(cell_number), result.percent_total) {
-                        (Some(value), Some(total)) => format_percent(value, total),
-                        (Some(value), None) if total_is_unknown(result) => format!("{value}"),
-                        _ => cell
-                            .filter(|cell| !matches!(cell, CellValue::Null))
-                            .map(CellValue::as_display)
-                            .unwrap_or_default(),
-                    }
-                } else {
-                    cell.filter(|cell| !matches!(cell, CellValue::Null))
-                        .map(CellValue::as_display)
-                        .unwrap_or_default()
-                };
-                let align = aligns
-                    .get(col_index)
-                    .copied()
-                    .unwrap_or(GridColumnAlign::Left);
-                let mut cell_div = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .flex_none()
-                    .w(px(width))
-                    .h_full()
-                    .px(px(6.0))
-                    .border_r_1()
-                    .border_color(rgb(theme.grid_line))
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.text));
-                cell_div = match align {
-                    GridColumnAlign::Right => cell_div.justify_end(),
-                    GridColumnAlign::Center => cell_div.justify_center(),
-                    GridColumnAlign::Left => cell_div,
-                };
-                row_div =
-                    row_div.child(cell_div.child(div().min_w(px(0.0)).truncate().child(text)));
-            }
-            rows = rows.child(row_div);
-        }
+        let aligns: Arc<Vec<GridColumnAlign>> = Arc::new(
+            columns
+                .iter()
+                .map(|column| grid_column_alignment_with(&column.data_type, true, true, true))
+                .collect(),
+        );
+        let row_count = result.rows.len();
+        let percent_col = result.percent_col;
+        let percent_total = result.percent_total;
+        let percent_unknown = total_is_unknown(result);
+        let column_count = columns.len();
+        let list_widths: Arc<Vec<f32>> = Arc::new(widths.clone());
+        let list_rows = Arc::clone(&result.rows);
+        let list = uniform_list(
+            SharedString::from(format!("grid-grouping-rows-{grid_id}")),
+            row_count,
+            move |range, _window, _cx| {
+                range
+                    .map(|row_index| {
+                        let row = &list_rows[row_index];
+                        let background = if row_index % 2 == 0 {
+                            theme.editor_bg
+                        } else {
+                            theme.row_alt_bg
+                        };
+                        let mut row_div = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .flex_none()
+                            .h(px(22.0))
+                            .w(px(total_width))
+                            .bg(rgb(background))
+                            .border_b_1()
+                            .border_color(rgb(theme.grid_line))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_end()
+                                    .flex_none()
+                                    .w(px(GROUPING_GUTTER_WIDTH))
+                                    .h_full()
+                                    .pr(px(5.0))
+                                    .bg(rgb(theme.header_bg))
+                                    .border_r_1()
+                                    .border_color(rgb(theme.border))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child((row_index + 1).to_string()),
+                            );
+                        for col_index in 0..column_count {
+                            let width = list_widths.get(col_index).copied().unwrap_or(120.0);
+                            let cell = row.get(col_index);
+                            let text = if percent_col == Some(col_index) {
+                                match (cell.and_then(cell_number), percent_total) {
+                                    (Some(value), Some(total)) => format_percent(value, total),
+                                    (Some(value), None) if percent_unknown => format!("{value}"),
+                                    _ => cell
+                                        .filter(|cell| !matches!(cell, CellValue::Null))
+                                        .map(CellValue::as_display)
+                                        .unwrap_or_default(),
+                                }
+                            } else {
+                                cell.filter(|cell| !matches!(cell, CellValue::Null))
+                                    .map(CellValue::as_display)
+                                    .unwrap_or_default()
+                            };
+                            let align = aligns
+                                .get(col_index)
+                                .copied()
+                                .unwrap_or(GridColumnAlign::Left);
+                            let mut cell_div = div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .flex_none()
+                                .w(px(width))
+                                .h_full()
+                                .px(px(6.0))
+                                .border_r_1()
+                                .border_color(rgb(theme.grid_line))
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.text));
+                            cell_div = match align {
+                                GridColumnAlign::Right => cell_div.justify_end(),
+                                GridColumnAlign::Center => cell_div.justify_center(),
+                                GridColumnAlign::Left => cell_div,
+                            };
+                            row_div = row_div
+                                .child(cell_div.child(div().min_w(px(0.0)).truncate().child(text)));
+                        }
+                        row_div
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full();
 
         div()
             .id("grid-grouping-body")
@@ -1838,7 +1851,7 @@ impl GridView {
                     .min_w(px(total_width))
                     .w(px(total_width))
                     .child(header_row)
-                    .child(rows),
+                    .child(list),
             )
             .into_any_element()
     }

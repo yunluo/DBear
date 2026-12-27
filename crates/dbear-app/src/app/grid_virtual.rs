@@ -446,7 +446,7 @@ impl GridView {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct VirtualColumnFilter {
     pub(super) column: String,
-    pub(super) values: std::collections::BTreeSet<String>,
+    pub(super) values: std::collections::BTreeSet<super::grid_value_filter::ValueFilterItem>,
 }
 
 impl GridView {
@@ -601,14 +601,17 @@ impl GridView {
             return Vec::new();
         };
         let mut rows = Vec::new();
-        let _ = self.with_virtual_expr(vindex, |expr| {
-            for data in 0..self.state.rows.len() {
-                let value = self.evaluate_virtual_on_grid_row(expr, GridRow::Data(data));
-                if filter.values.contains(&value.as_display()) {
-                    rows.push(data);
+        let _ =
+            self.with_virtual_expr(vindex, |expr| {
+                for data in 0..self.state.rows.len() {
+                    let value = self.evaluate_virtual_on_grid_row(expr, GridRow::Data(data));
+                    if filter.values.contains(
+                        &super::grid_value_filter::ValueFilterItem::from_cell(&value),
+                    ) {
+                        rows.push(data);
+                    }
                 }
-            }
-        });
+            });
         rows
     }
 
@@ -656,7 +659,7 @@ impl GridView {
     pub(super) fn apply_virtual_filter(
         &mut self,
         column: &str,
-        values: std::collections::BTreeSet<String>,
+        values: std::collections::BTreeSet<super::grid_value_filter::ValueFilterItem>,
         cx: &mut Context<'_, Self>,
     ) {
         self.virtual_filter = if values.is_empty() {

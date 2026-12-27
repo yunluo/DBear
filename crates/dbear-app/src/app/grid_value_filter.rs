@@ -8,6 +8,38 @@
 
 use super::*;
 
+/// One row of the 值清单 popup: a real cell value or SQL `NULL`. Keeping `NULL` apart from the
+/// text value `"NULL"` stops a literal string from being rewritten into an `IS NULL` test.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum ValueFilterItem {
+    Null,
+    Value(String),
+}
+
+impl ValueFilterItem {
+    pub(super) fn display(&self) -> &str {
+        match self {
+            ValueFilterItem::Null => "NULL",
+            ValueFilterItem::Value(value) => value.as_str(),
+        }
+    }
+
+    pub(super) fn from_cell(cell: &CellValue) -> Self {
+        match cell {
+            CellValue::Null => ValueFilterItem::Null,
+            _ => ValueFilterItem::Value(cell.as_display()),
+        }
+    }
+
+    /// A stable element-id fragment that cannot collide between `NULL` and the text `"NULL"`.
+    fn id_key(&self) -> String {
+        match self {
+            ValueFilterItem::Null => "null".to_string(),
+            ValueFilterItem::Value(value) => format!("v:{value}"),
+        }
+    }
+}
+
 /// The popup's search field. Built with the grid, like the 字段筛选 search box.
 pub(super) fn make_value_filter_search_input(
     theme: Theme,
@@ -43,11 +75,16 @@ pub(super) fn make_value_filter_search_input(
 }
 
 impl GridView {
-    /// Whether the column carries a list condition (`IN`/`NOT IN`) or an `IS NULL` condition,
-    /// which seeds the popup's checked state. The null condition is shown as the grid's `NULL`
-    /// value row.
-    pub(super) fn column_in_list_values(&self, column: &str) -> Option<Vec<String>> {
-        fn walk(nodes: &[FilterNode], column: &str, out: &mut Vec<String>, has_null: &mut bool) {
+    /// Whether the column carries an `IN` list or an `IS NULL` condition, which seeds the popup's
+    /// checked state. `NOT IN` entries are exclusions, not selections, so they are left out:
+    /// checking them and applying would turn the condition into the opposite `IN` list.
+    pub(super) fn column_in_list_values(&self, column: &str) -> Option<Vec<ValueFilterItem>> {
+        fn walk(
+            nodes: &[FilterNode],
+            column: &str,
+            out: &mut Vec<ValueFilterItem>,
+            has_null: &mut bool,
+        ) {
             for node in nodes {
                 match node {
                     FilterNode::Condition(condition)
@@ -55,14 +92,17 @@ impl GridView {
                             && condition.column == column
                             && matches!(
                                 condition.operator,
-                                FilterOperator::InList
-                                    | FilterOperator::NotInList
-                                    | FilterOperator::IsNull
+                                FilterOperator::InList | FilterOperator::IsNull
                             ) =>
                     {
                         match condition.operator {
                             FilterOperator::IsNull => *has_null = true,
-                            _ => out.extend(condition.list_values()),
+                            _ => out.extend(
+                                condition
+                                    .list_values()
+                                    .into_iter()
+                                    .map(ValueFilterItem::Value),
+                            ),
                         }
                     }
                     FilterNode::Group(group) => walk(&group.children, column, out, has_null),
@@ -74,7 +114,7 @@ impl GridView {
         let mut has_null = false;
         walk(&self.state.filters, column, &mut values, &mut has_null);
         if has_null {
-            values.push("NULL".to_string());
+            values.push(ValueFilterItem::Null);
         }
         if values.is_empty() {
             None
@@ -94,26 +134,26 @@ impl GridView {
         let visible = self.state.visible_columns.min(self.state.columns.len());
         // Distinct values in first-seen order, with a set for O(1) membership so scanning a large
         // page does not degrade into an O(rows × distinct) comparison loop.
-        let mut seen_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_set: std::collections::HashSet<ValueFilterItem> =
+            std::collections::HashSet::new();
         let (name, existing_values, mut seen) = if let Some(vindex) = index.checked_sub(visible) {
             // A virtual (expression) column: filter client-side over its evaluated values.
             let Some(vcolumn) = self.virtual_structure.columns.get(vindex) else {
                 return;
             };
             let name = vcolumn.name.clone();
-            let mut seen: Vec<String> = Vec::new();
+            let mut seen: Vec<ValueFilterItem> = Vec::new();
             for row in 0..self.display_row_count() {
                 if matches!(self.row_at(row), Some(GridRow::ComplexChild { .. })) {
                     continue;
                 }
                 let value = self.evaluate_virtual_cell_at_row(row, vindex);
-                let text = value.as_display();
-                if !seen_set.contains(text.as_str()) {
-                    seen_set.insert(text.clone());
-                    seen.push(text);
+                let item = ValueFilterItem::from_cell(&value);
+                if seen_set.insert(item.clone()) {
+                    seen.push(item);
                 }
             }
-            let existing_values: Vec<String> = self
+            let existing_values: Vec<ValueFilterItem> = self
                 .virtual_filter
                 .as_ref()
                 .filter(|filter| filter.column == name)
@@ -127,14 +167,13 @@ impl GridView {
             let name = column.name.clone();
             let source = self.state.source_col(index);
             // Distinct display values of the column across the rows the grid holds, in first-seen
-            // order. NULL renders as the same placeholder the cells use, so it filters like a value.
-            let mut seen: Vec<String> = Vec::new();
+            // order. SQL NULL is its own entry, distinct from a text value that reads `NULL`.
+            let mut seen: Vec<ValueFilterItem> = Vec::new();
             for row in self.state.rows.iter() {
                 if let Some(cell) = row.get(source) {
-                    let text = cell.as_display();
-                    if !seen_set.contains(text.as_str()) {
-                        seen_set.insert(text.clone());
-                        seen.push(text);
+                    let item = ValueFilterItem::from_cell(cell);
+                    if seen_set.insert(item.clone()) {
+                        seen.push(item);
                     }
                 }
             }
@@ -144,8 +183,7 @@ impl GridView {
         // Values an existing filter keeps but the current page no longer shows: listing them is
         // how the user can un-check them.
         for value in &existing_values {
-            if !seen_set.contains(value.as_str()) {
-                seen_set.insert(value.clone());
+            if seen_set.insert(value.clone()) {
                 seen.push(value.clone());
             }
         }
@@ -174,16 +212,20 @@ impl GridView {
     }
 
     /// The values the list shows with the search text applied.
-    pub(super) fn value_filter_visible(&self) -> Vec<&String> {
+    pub(super) fn value_filter_visible(&self) -> Vec<&ValueFilterItem> {
         let needle = self.value_filter_search.trim().to_lowercase();
         self.value_list_all
             .iter()
-            .filter(|value| needle.is_empty() || value.to_lowercase().contains(&needle))
+            .filter(|item| needle.is_empty() || item.display().to_lowercase().contains(&needle))
             .collect()
     }
 
     /// Toggle one value's checkbox (its row was clicked).
-    pub(super) fn value_filter_toggle(&mut self, value: String, cx: &mut Context<'_, Self>) {
+    pub(super) fn value_filter_toggle(
+        &mut self,
+        value: ValueFilterItem,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.value_filter_checked.remove(&value) {
             self.value_filter_checked.insert(value);
         }
@@ -258,38 +300,13 @@ impl GridView {
     fn apply_column_list_values(
         &mut self,
         column: &str,
-        values: Vec<String>,
+        values: Vec<ValueFilterItem>,
         cx: &mut Context<'_, Self>,
     ) {
         let current = self.state.effective_filter_nodes();
         let mut nodes = remove_column_list_conditions(&current, column);
-        let (has_null, non_null) = partition_null_marker(values);
-        if has_null && non_null.is_empty() {
-            let mut condition = FilterCondition::new(column.to_string());
-            condition.operator = FilterOperator::IsNull;
-            condition.enabled = true;
-            nodes.push(FilterNode::Condition(condition));
-        } else if has_null {
-            let mut is_null = FilterCondition::new(column.to_string());
-            is_null.operator = FilterOperator::IsNull;
-            is_null.enabled = true;
-            let mut in_list = FilterCondition::new(column.to_string());
-            in_list.operator = FilterOperator::InList;
-            in_list.value = non_null.join(", ");
-            in_list.conjunction = FilterConjunction::Or;
-            in_list.enabled = true;
-            let mut group = FilterGroup::new(FilterConjunction::And);
-            group.children = vec![
-                FilterNode::Condition(is_null),
-                FilterNode::Condition(in_list),
-            ];
-            nodes.push(FilterNode::Group(group));
-        } else if !non_null.is_empty() {
-            let mut condition = FilterCondition::new(column.to_string());
-            condition.operator = FilterOperator::InList;
-            condition.value = non_null.join(", ");
-            condition.enabled = true;
-            nodes.push(FilterNode::Condition(condition));
+        if let Some(condition) = column_list_condition(column, values) {
+            nodes.push(condition);
         }
         if nodes == current {
             return;
@@ -357,12 +374,15 @@ impl GridView {
         for value in self.value_filter_visible() {
             rows += 1;
             let checked = checked_draft.contains(value);
-            let row_value = value.clone();
+            let row_value = value.display().to_string();
             let toggle_value = value.clone();
             let toggle_weak = weak.clone();
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("value-filter-row-{row_value}")))
+                    .id(SharedString::from(format!(
+                        "value-filter-row-{}",
+                        value.id_key()
+                    )))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -583,20 +603,56 @@ pub(super) fn remove_column_list_conditions(nodes: &[FilterNode], column: &str) 
     })
 }
 
-/// Split the grid's `NULL` display value out of a checked value set. The grid renders SQL `NULL`
-/// as the text `NULL`, so the value list uses that same marker; it must become an `IS NULL`
-/// condition rather than a bound string.
-fn partition_null_marker(values: Vec<String>) -> (bool, Vec<String>) {
+/// Build the filter node for a checked value set: NULL becomes `IS NULL`, the other entries an
+/// `IN` list (stored as structured values, so commas, empty strings and the text `NULL` survive).
+/// `None` when nothing is checked (the caller then only drops the column's old list conditions).
+fn column_list_condition(column: &str, values: Vec<ValueFilterItem>) -> Option<FilterNode> {
+    let (has_null, non_null) = partition_null_marker(values);
+    if has_null && non_null.is_empty() {
+        let mut condition = FilterCondition::new(column.to_string());
+        condition.operator = FilterOperator::IsNull;
+        condition.enabled = true;
+        Some(FilterNode::Condition(condition))
+    } else if has_null {
+        let mut is_null = FilterCondition::new(column.to_string());
+        is_null.operator = FilterOperator::IsNull;
+        is_null.enabled = true;
+        let mut in_list = FilterCondition::new(column.to_string());
+        in_list.operator = FilterOperator::InList;
+        in_list.value = non_null.join(", ");
+        in_list.values = non_null;
+        in_list.conjunction = FilterConjunction::Or;
+        in_list.enabled = true;
+        let mut group = FilterGroup::new(FilterConjunction::And);
+        group.children = vec![
+            FilterNode::Condition(is_null),
+            FilterNode::Condition(in_list),
+        ];
+        Some(FilterNode::Group(group))
+    } else if !non_null.is_empty() {
+        let mut condition = FilterCondition::new(column.to_string());
+        condition.operator = FilterOperator::InList;
+        condition.value = non_null.join(", ");
+        condition.values = non_null;
+        condition.enabled = true;
+        Some(FilterNode::Condition(condition))
+    } else {
+        None
+    }
+}
+
+/// Split the popup's `NULL` entry out of a checked value set, keeping a text value that reads
+/// `NULL` as a list entry.
+fn partition_null_marker(values: Vec<ValueFilterItem>) -> (bool, Vec<String>) {
     let mut has_null = false;
     let mut values = values
         .into_iter()
-        .filter_map(|value| {
-            if value == "NULL" {
+        .filter_map(|item| match item {
+            ValueFilterItem::Null => {
                 has_null = true;
                 None
-            } else {
-                Some(value)
             }
+            ValueFilterItem::Value(value) => Some(value),
         })
         .collect::<Vec<_>>();
     values.sort();
@@ -693,18 +749,58 @@ mod tests {
     #[test]
     fn checked_null_values_become_is_null_not_a_bound_literal() {
         let (has_null, values) = partition_null_marker(vec![
-            "2025-01-02".to_string(),
-            "NULL".to_string(),
-            "2025-01-02".to_string(),
+            ValueFilterItem::Value("2025-01-02".to_string()),
+            ValueFilterItem::Null,
+            ValueFilterItem::Value("2025-01-02".to_string()),
         ]);
         assert!(has_null);
         assert_eq!(values, vec!["2025-01-02".to_string()]);
-        let (has_null, values) = partition_null_marker(vec!["NULL".to_string()]);
+        let (has_null, values) = partition_null_marker(vec![ValueFilterItem::Null]);
         assert!(has_null);
         assert!(values.is_empty());
-        let (has_null, values) = partition_null_marker(vec!["2025-01-02".to_string()]);
+        let (has_null, values) =
+            partition_null_marker(vec![ValueFilterItem::Value("2025-01-02".to_string())]);
         assert!(!has_null);
         assert_eq!(values, vec!["2025-01-02".to_string()]);
+    }
+
+    #[test]
+    fn checked_values_keep_commas_empty_strings_and_literal_null() {
+        let items = vec![
+            ValueFilterItem::Null,
+            ValueFilterItem::Value(String::new()),
+            ValueFilterItem::Value("a,b".to_string()),
+            ValueFilterItem::Value("NULL".to_string()),
+        ];
+        let (has_null, values) = partition_null_marker(items.clone());
+        assert!(has_null);
+        assert_eq!(
+            values,
+            vec![String::new(), "NULL".to_string(), "a,b".to_string()]
+        );
+
+        let node = column_list_condition("name", items).expect("condition");
+        let FilterNode::Group(group) = node else {
+            panic!("checked NULL plus values must become an IS NULL OR IN group");
+        };
+        assert_eq!(group.children.len(), 2);
+        let FilterNode::Condition(in_list) = &group.children[1] else {
+            panic!("second child is the IN list");
+        };
+        assert_eq!(in_list.operator, FilterOperator::InList);
+        assert_eq!(in_list.list_values(), values);
+        assert_eq!(in_list.values, values);
+        assert!(in_list.has_values());
+
+        let literal_only =
+            column_list_condition("name", vec![ValueFilterItem::Value("NULL".to_string())])
+                .expect("literal NULL condition");
+        let FilterNode::Condition(condition) = literal_only else {
+            panic!("a literal NULL text is a plain IN condition");
+        };
+        assert_eq!(condition.operator, FilterOperator::InList);
+        assert_eq!(condition.values, vec!["NULL".to_string()]);
+        assert_eq!(condition.value, "NULL");
     }
 
     #[test]

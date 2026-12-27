@@ -515,10 +515,7 @@ fn condition_piece(condition: &FilterCondition, values: &mut Vec<String>) -> Opt
         return None;
     }
     let operator = condition.operator;
-    if operator.needs_value() && condition.value.is_empty() {
-        return None;
-    }
-    if operator.needs_second_value() && condition.value2.is_empty() {
+    if !condition.has_values() {
         return None;
     }
 

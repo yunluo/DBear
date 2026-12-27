@@ -672,16 +672,16 @@ impl AppView {
             self.remembered_db_expansion.remove(&id);
             self.connection_colors.remove(&id);
             self.pending_open_databases.remove(&id);
-            let pending_before =
-                self.pending_session_tables.len() + self.pending_session_databases.len();
             self.pending_session_tables
                 .retain(|table| table.connection_id != id);
             self.pending_session_databases
                 .retain(|database| database.connection_id != id);
-            if self.pending_session_tables.len() + self.pending_session_databases.len()
-                < pending_before
+            if self
+                .pending_active_table
+                .as_ref()
+                .is_some_and(|table| table.connection_id == id)
             {
-                self.pending_session_active = None;
+                self.pending_active_table = None;
             }
         }
         self.forget_info_connection(index, true);
