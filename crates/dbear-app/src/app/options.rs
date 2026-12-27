@@ -23,9 +23,7 @@ use gpui_kit::component::switch::Switch;
 use rfd::AsyncFileDialog;
 
 use super::toolbar::{REPO_URL, open_in_browser};
-
-/// This build's version, from the workspace `Cargo.toml`, shown on 关于.
-const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+use super::update::APP_VERSION;
 
 /// The sentinel combo value for "use the built-in default font".
 const DEFAULT_FONT_VALUE: &str = "__default_font__";
@@ -788,6 +786,9 @@ impl AppView {
         self.options_ai_error = None;
         self.options_mcp_copied = None;
         self.ensure_ai_options_controls(cx);
+        self.options_update_repo_url = self.update_repo_url.clone();
+        self.options_update_auto_check = self.update_auto_check;
+        self.ensure_update_options_controls(cx);
         self.options_data_dir = self.config.root().display().to_string();
         self.options_data_dir_error = None;
         self.options_data_dir_moving = false;
@@ -1694,6 +1695,9 @@ impl AppView {
         self.options_mcp_token = self.mcp_token.clone();
         self.persist_secrets(cx);
         self.sync_mcp_server(cx);
+        self.update_repo_url =
+            dbear_config::normalize_update_repo_url(&self.options_update_repo_url);
+        self.update_auto_check = self.options_update_auto_check;
         // The 编辑器 settings reach the editors that are already open, not only the next one: the
         // font is rendered from the wrapper's options every frame, and 显示行号 / 自动换行 are
         // pushed into each editor's state here.
@@ -1905,6 +1909,7 @@ impl AppView {
                 OptionsSection::Shortcuts => t!("options.shortcuts").to_string(),
                 OptionsSection::Grid => t!("options.grid").to_string(),
                 OptionsSection::Ai => t!("options.ai").to_string(),
+                OptionsSection::Update => t!("options.update").to_string(),
                 OptionsSection::About => t!("options.about").to_string(),
             };
             div()
@@ -2164,6 +2169,18 @@ impl AppView {
             )
             .child(
                 self.options_nav_item(
+                    "options-update",
+                    "icons/update.svg",
+                    t!("options.update").to_string(),
+                    self.options_section == OptionsSection::Update,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.options_section = OptionsSection::Update;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.options_nav_item(
                     "options-about",
                     "icons/info.svg",
                     t!("options.about").to_string(),
@@ -2177,9 +2194,9 @@ impl AppView {
     }
 
     /// The 关于 page: app identity, feature highlights, supported engines, build information and
-    /// project links. The app has no built-in online update — this is a locally built fork, so the
-    /// page is informational only.
-    fn options_about_body(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// project links. The online update check lives on the 更新 page; a shortcut here starts it
+    /// and jumps there.
+    fn options_about_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         fn open_directory(path: &std::path::Path) {
             #[cfg(target_os = "windows")]
             {
@@ -2456,6 +2473,21 @@ impl AppView {
             );
 
         let links_card = settings_card(theme)
+            .child(setting_row(
+                "about-check-update",
+                theme,
+                t!("about.check_update").to_string(),
+                None,
+                ui::button(
+                    "about-check-update-button",
+                    t!("options.update.check_now").to_string(),
+                    ButtonKind::Normal,
+                    theme,
+                    cx.listener(|this, _event, _window, cx| this.open_update_page_and_check(cx)),
+                )
+                .into_any_element(),
+                true,
+            ))
             .child(Self::about_link_row(
                 theme,
                 "about-repo",
@@ -2615,6 +2647,7 @@ impl AppView {
             OptionsSection::Shortcuts => self.options_shortcuts_body(cx).into_any_element(),
             OptionsSection::Grid => self.options_grid_body(cx).into_any_element(),
             OptionsSection::Ai => self.options_ai_body(cx).into_any_element(),
+            OptionsSection::Update => self.options_update_body(cx).into_any_element(),
             OptionsSection::About => self.options_about_body(cx).into_any_element(),
         }
     }
@@ -4776,6 +4809,8 @@ impl AppView {
                 .parse::<u16>()
                 .is_ok_and(|port| port != self.mcp_port)
             || self.options_mcp_token.trim() != self.mcp_token.trim()
+            || self.options_update_repo_url != self.update_repo_url
+            || self.options_update_auto_check != self.update_auto_check
             || self.options_data_dir_changed()
             || self
                 .options_max_statements
@@ -4877,6 +4912,9 @@ impl AppView {
                     this.options_sql_output_clear_before_execute = false;
                     this.options_sql_safety_enabled = true;
                     this.options_sql_safety_rules.clear();
+                    this.options_update_repo_url =
+                        dbear_config::DEFAULT_UPDATE_REPO_URL.to_string();
+                    this.options_update_auto_check = true;
                     this.restore_default_data_dir(cx);
                     this.set_options_max_statements(
                         dbear_config::DEFAULT_MAX_STATEMENTS.to_string(),
@@ -4891,6 +4929,7 @@ impl AppView {
                     this.sync_theme_combo(cx);
                     this.sync_editor_combos(cx);
                     this.sync_grid_double_click_combo(cx);
+                    this.ensure_update_options_controls(cx);
                     cx.notify();
                 }),
             ))
@@ -5013,6 +5052,7 @@ fn options_section_label(section: OptionsSection) -> String {
         OptionsSection::Shortcuts => t!("options.shortcuts"),
         OptionsSection::Grid => t!("options.grid"),
         OptionsSection::Ai => t!("options.ai"),
+        OptionsSection::Update => t!("options.update"),
         OptionsSection::About => t!("options.about"),
     }
     .to_string()

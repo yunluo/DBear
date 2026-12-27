@@ -229,7 +229,8 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 
 | DBeaver 功能 | DBear | 状态 | 备注 |
 | --- | --- | --- | --- |
-| Preferences 分页 | Options 窗口:常规/数据/编辑器/安全/快捷键/表格/关于 | ✅ | |
+| Preferences 分页 | Options 窗口:常规/数据/编辑器/安全/快捷键/表格/AI 助手/更新/关于 | ✅ | |
+| 在线更新检查 | 帮助 → 检查更新…(对齐 `CheckForUpdateAction`)打开「版本更新」对话框(对齐 `VersionUpdateDialog`:当前版本/最新版本/更新说明、详细信息…/升级…、失败提示与重试);Options → 更新 页:当前版本、自动检查更新(DBeaver `ui.auto.update.check`,默认开;启动约 2 秒后后台检查,发现新版本弹窗并可「忽略版本」不再提示)、GitHub 代理地址下拉(默认 `https://github.com/yunluo/DBear`,可切换 `https://gh.gitcafe.ink/yunluo/DBear`)、立即检查(页内显示结果/更新说明及详细信息…/升级… 按钮);关于页提供检查更新入口;设置版本 35(`update_repo_url`/`update_auto_check`/`update_ignored_version`) | ✅ | 对齐 DBeaver 26.0.2 `DBeaverVersionChecker`/`WorkbenchInitializerUpdateCheck`/`VersionUpdateDialog`/`UpdatePreferencesConfigurator`;GitHub REST `releases/latest`(镜像走 `api.<host>`,链接改写为镜像域名),API 限流或失败时回退 `/releases/latest` 重定向仅取版本号;「升级…」打开浏览器下载 Windows 安装包,不自动覆盖运行中的 exe |
 | 主题(暗色/亮色)+ 自定义 | 主题选择器(#82)+ 自定义主题 | ✅ | 浅色为灰白壳层+白卡片、暗色为炭灰底+亮起卡片(DBeaver 式层次);主色=强调色、选区柔和混色、查找亮黄/琥珀框、SQL 语法色按主题取 DBeaver 默认(关键字暗红/函数蓝灰/字符串绿/数字蓝/注释灰,带 function 槽);`theme/kit.rs` 将整套配色映射到 gpui-kit 全局主题(按钮/输入框/下拉/菜单/提示气泡随蓝色/绿色/暖色主题同步),圆角 4/9/12px,浮层双层阴影,滚动条滑块圆角,标签顶角圆角;主题缩略图展示顶栏/侧栏选中/网格选区 |
 | 界面字体 | 导航字体、界面字号 | ✅ | |
 | 编辑器字体 | 字体族/字号(网格、编辑器独立) | ✅ | |
@@ -244,7 +245,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 项 | 状态 | 备注 |
 | --- | --- | --- |
 | 编辑器页签条 | ✅ 只显示打开的表/查询/设计器页签(无固定主页签,`9fbcdf5`);页签自然宽度(≤260px 封顶,短标题 120px 下限)互不挤压,放不下时 ◀▶ 翻页 + 滚轮横滚 + 拖拽边缘自动滚,激活页签自动滚入视野 (`7712603`) | 对齐 DBeaver 页签行为(自然宽 + 横向滚动,不收缩挤压) |
-| 顶部菜单栏 | ✅ DBeaver 26.0.2 八项菜单:文件(F) / 编辑(E) / 导航(N) / 查找(A) / SQL 编辑器 / 数据库(D) / 窗口(W) / 帮助(H),Alt+F/E/N/A/S/D/W/H 助记键;菜单内容按 `ApplicationActionBarAdvisor` 与 `org.jkiss.dbeaver.{core,ui.editors.sql,ui.editors.data,ui.app.standalone,ui.search}/plugin.xml` 翻译:文件(最近的编辑▸/新建▸/保存·另存为·保存全部·关闭·刷新/导入·导出/属性/退出)、编辑(撤销·重做/剪切·复制·高级复制·粘贴·高级粘贴·删除·全选/查找并替换/格式▸/数据行操作与保存变更·放弃变更·生成脚本)、导航(打开数据库对象…/数据▸: 导航链接、聚焦过滤器、首行/上一行/下一行/末行、获取下一页、行数)、查找(搜索… Ctrl+H / 数据库元数据)、SQL 编辑器(打开/近期/新建/控制台、执行语句·执行脚本·取消查询·解释执行计划、保存、布局▸、上下文▸ 连接/模式/数据库/刷新)、数据库(新建数据库连接、连接·断开/重新连接·断开连接·全部断开·断开其它连接、提交·回滚·事务模式▸·事务日志、只读)、窗口(数据库导航/信息面板勾选、导航▸、首选项)、帮助(关于、帮助内容);图标、右侧快捷键提示、勾选/禁用态按当前页签与连接动态生成,悬停切换菜单、Esc/外部点击关闭 | DBeaver 特有的驱动管理器/仪表板/工具/比较迁移/任务/书签/UUID/打印/工作空间等条目在 DBear 无对应功能,未显示;`帮助内容` 打开项目仓库 |
+| 顶部菜单栏 | ✅ DBeaver 26.0.2 八项菜单:文件(F) / 编辑(E) / 导航(N) / 查找(A) / SQL 编辑器 / 数据库(D) / 窗口(W) / 帮助(H),Alt+F/E/N/A/S/D/W/H 助记键;菜单内容按 `ApplicationActionBarAdvisor` 与 `org.jkiss.dbeaver.{core,ui.editors.sql,ui.editors.data,ui.app.standalone,ui.search}/plugin.xml` 翻译:文件(最近的编辑▸/新建▸/保存·另存为·保存全部·关闭·刷新/导入·导出/属性/退出)、编辑(撤销·重做/剪切·复制·高级复制·粘贴·高级粘贴·删除·全选/查找并替换/格式▸/数据行操作与保存变更·放弃变更·生成脚本)、导航(打开数据库对象…/数据▸: 导航链接、聚焦过滤器、首行/上一行/下一行/末行、获取下一页、行数)、查找(搜索… Ctrl+H / 数据库元数据)、SQL 编辑器(打开/近期/新建/控制台、执行语句·执行脚本·取消查询·解释执行计划、保存、布局▸、上下文▸ 连接/模式/数据库/刷新)、数据库(新建数据库连接、连接·断开/重新连接·断开连接·全部断开·断开其它连接、提交·回滚·事务模式▸·事务日志、只读)、窗口(数据库导航/信息面板勾选、导航▸、首选项)、帮助(检查更新…、关于、帮助内容);图标、右侧快捷键提示、勾选/禁用态按当前页签与连接动态生成,悬停切换菜单、Esc/外部点击关闭 | DBeaver 特有的驱动管理器/仪表板/工具/比较迁移/任务/书签/UUID/打印/工作空间等条目在 DBear 无对应功能,未显示;`帮助内容` 打开项目仓库 |
 | 主窗口状态栏 | ✅ 面板开关/对象面包屑(连接 ▸ 库 ▸ 表)/各页签计数 | |
 | 主工具栏 | ✅ 按 DBeaver `fillCoolBar` 四组重排(`fddbef7` 起,后按 26.0.2 对齐):**dbeaver-general** 新建连接▾ / 连接·断开/重新连接·断开连接 / SQL▾;**dbeaver-transactions** 提交▾·回滚▾·自动提交▾;**dbeaver-transaction-monitor** 事务监视框(不适用/自动/无/修改语句数,按事务状态着色,悬停显示语句总数·修改语句数·运行时间,点击打开历史页)·事务日志按钮·只读切换(切换连接只读并重连);**dbeaver-connection-selector** 活动连接▾·活动模式/数据库▾(查询页签下可切换连接/库/模式);后接管理页图标 + 搜索;提交/回滚/自动提交/事务监视采用 DBeaver 原生 `commit.svg`/`rollback.svg`/`txn_auto.svg`/`txn_log.svg`/`readonly.svg`/`unlocked.svg` 图标 | 显示为 DBeaver 的 `N/A`/`自动`/`无`/计数;事务模式与工具条行为按 DBear 连接级默认/页签级事务实现;当前连接/模式选择器仅在 SQL 查询页签可切换,其他页签显示只读值 |
 | 信息面板开关/宽度 | ✅ 右侧属性面板可开合 | |

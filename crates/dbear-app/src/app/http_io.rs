@@ -118,6 +118,9 @@ pub(crate) fn parse_url(input: &str) -> Result<ParsedUrl, String> {
 pub(crate) struct HttpResponse {
     pub(crate) status: u16,
     pub(crate) content_type: String,
+    /// The `Location` header of a redirect response (the update check reads GitHub's
+    /// `/releases/latest` redirect without following it).
+    pub(crate) location: Option<String>,
     body: BodyReader,
 }
 
@@ -276,6 +279,7 @@ pub(crate) async fn request(
         .get("content-type")
         .cloned()
         .unwrap_or_default();
+    let location = head.headers.get("location").cloned();
     let chunked = head
         .headers
         .get("transfer-encoding")
@@ -296,6 +300,7 @@ pub(crate) async fn request(
     Ok(HttpResponse {
         status,
         content_type,
+        location,
         body: BodyReader {
             reader,
             mode,

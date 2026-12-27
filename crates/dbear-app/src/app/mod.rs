@@ -2930,6 +2930,8 @@ enum DialogKind {
     KeyTtl,
     /// The 全局搜索 (metadata search) modal.
     MetadataSearch,
+    /// The online update dialog (DBeaver's `VersionUpdateDialog`).
+    Update,
 }
 
 /// A transient notification queued by a path that has no `Window`, flushed through `Root` on the
@@ -3103,6 +3105,8 @@ enum OptionsSection {
     Grid,
     /// The AI assistant / local MCP page.
     Ai,
+    /// The 更新 page: online update check, GitHub repository / mirror and 自动检查更新.
+    Update,
     About,
 }
 
@@ -3539,6 +3543,23 @@ pub struct AppView {
     options_ai_model_input: Option<Entity<TextInput>>,
     options_mcp_port_input: Option<Entity<TextInput>>,
     options_mcp_token_input: Option<Entity<TextInput>>,
+    // ----- Online update check ----------------------------------------------------------------
+    /// The GitHub repository page the update check queries (official or mirror; 选项 → 更新).
+    update_repo_url: String,
+    /// Whether the startup check runs automatically (选项 → 更新).
+    update_auto_check: bool,
+    /// A release tag the automatic check stays quiet about ("忽略此版本").
+    update_ignored_version: String,
+    /// The latest check's phase, shared by the dialog and the Options → 更新 page.
+    update_phase: update::UpdatePhase,
+    /// The update dialog's state while open (`None`: closed).
+    update_dialog: Option<update::UpdateDialogState>,
+    /// Bumped per check so a superseded request's result is dropped.
+    update_check_generation: u64,
+    /// Staged 选项 → 更新 fields, applied on OK.
+    options_update_repo_url: String,
+    options_update_auto_check: bool,
+    options_update_repo_combo: Option<Entity<ComboBox>>,
     db_dialog: Option<DbDialog>,
     db_charset_combo: Option<Entity<ComboBox>>,
     db_collation_combo: Option<Entity<ComboBox>>,
@@ -4317,6 +4338,8 @@ mod transfer;
 mod tree;
 mod tx;
 mod ui;
+mod update;
+mod update_options;
 mod user;
 mod user_create;
 mod view;
@@ -4575,6 +4598,21 @@ impl AppView {
         if restore_session {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |view, cx| view.restore_session(cx));
+            })
+            .detach();
+        }
+        // DBeaver's `WorkbenchInitializerUpdateCheck`: when 自动检查更新 is on, ask the configured
+        // repository for its latest release shortly after startup and open the update dialog if
+        // one is newer. The short delay lets the window settle first; tests never wait for it.
+        if settings.update_auto_check && !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.update_auto_check {
+                        let repo_url = view.update_repo_url.clone();
+                        view.start_update_check(update::UpdateTrigger::Startup, repo_url, cx);
+                    }
+                });
             })
             .detach();
         }
@@ -4961,6 +4999,15 @@ impl AppView {
             options_ai_model_input: None,
             options_mcp_port_input: None,
             options_mcp_token_input: None,
+            update_repo_url: settings.update_repo_url.clone(),
+            update_auto_check: settings.update_auto_check,
+            update_ignored_version: settings.update_ignored_version.clone(),
+            update_phase: update::UpdatePhase::Idle,
+            update_dialog: None,
+            update_check_generation: 0,
+            options_update_repo_url: settings.update_repo_url.clone(),
+            options_update_auto_check: settings.update_auto_check,
+            options_update_repo_combo: None,
             db_dialog: None,
             db_charset_combo: None,
             db_collation_combo: None,
@@ -6102,6 +6149,9 @@ impl AppView {
             ai_schema_context: self.ai_schema_context,
             mcp_enabled: self.mcp_enabled,
             mcp_port: self.mcp_port,
+            update_repo_url: self.update_repo_url.clone(),
+            update_auto_check: self.update_auto_check,
+            update_ignored_version: self.update_ignored_version.clone(),
         }
     }
 
@@ -7124,6 +7174,7 @@ impl AppView {
             self.ai_chat.connection_combo.as_ref(),
             self.ai_chat.database_combo.as_ref(),
             self.options_ai_api_style_combo.as_ref(),
+            self.options_update_repo_combo.as_ref(),
             self.dashboard_connection_combo.as_ref(),
             self.dashboard_database_combo.as_ref(),
             self.query_chart_x_combo.as_ref(),
@@ -9337,6 +9388,53 @@ mod tests {
                 dbear_config::VALUE_PANEL_HEIGHT_RANGE.0
             );
             assert!(snapshot.grid_value_views.is_empty());
+        });
+    }
+
+    /// The online update check's settings live on `AppView` (DBeaver defaults, the 选项 → 更新
+    /// choices) and reach the settings snapshot the save path writes.
+    #[gpui_kit::test]
+    fn update_settings_default_and_reach_the_settings_snapshot(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-update-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+        let _cleanup = TempDirGuard(root.clone());
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        view.update(cx, |app, _cx| {
+            assert_eq!(app.update_repo_url, dbear_config::DEFAULT_UPDATE_REPO_URL);
+            assert!(
+                app.update_auto_check,
+                "DBeaver's ui.auto.update.check defaults on"
+            );
+            assert!(app.update_ignored_version.is_empty());
+            assert!(matches!(app.update_phase, update::UpdatePhase::Idle));
+
+            app.update_repo_url = update::MIRROR_UPDATE_REPO_URL.to_string();
+            app.update_auto_check = false;
+            assert_eq!(app.update_repo_url, update::MIRROR_UPDATE_REPO_URL);
+            assert!(!app.update_auto_check);
+
+            let snapshot = app.settings_snapshot();
+            assert_eq!(snapshot.update_repo_url, update::MIRROR_UPDATE_REPO_URL);
+            assert!(!snapshot.update_auto_check);
+            assert!(snapshot.update_ignored_version.is_empty());
         });
     }
 }

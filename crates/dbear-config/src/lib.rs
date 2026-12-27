@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 34;
+const SETTINGS_VERSION: u32 = 35;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -957,6 +957,16 @@ struct SettingsFile {
     /// Local MCP server port on 127.0.0.1.
     #[serde(default = "default_mcp_port")]
     mcp_port: u16,
+    /// GitHub repository page queried by the online update check (official or a mirror; 选项 → 更新).
+    #[serde(default = "default_update_repo_url")]
+    update_repo_url: String,
+    /// Check GitHub for a newer release automatically at startup (DBeaver's
+    /// `ui.auto.update.check`, on by default).
+    #[serde(default = "default_true")]
+    update_auto_check: bool,
+    /// The release tag the user asked the automatic check not to report again ("忽略此版本").
+    #[serde(default)]
+    update_ignored_version: String,
     /// Version 11's 运行 keystroke. Read so an upgrade keeps it (folded into `shortcuts`), never
     /// written.
     #[serde(default, skip_serializing)]
@@ -1107,6 +1117,52 @@ pub const DEFAULT_AI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_AI_MODEL: &str = "gpt-4o-mini";
 /// Default port of the local MCP server (bound to 127.0.0.1 only).
 pub const DEFAULT_MCP_PORT: u16 = 47821;
+
+/// Default GitHub repository page for the online update check (选项 → 更新).
+pub const DEFAULT_UPDATE_REPO_URL: &str = "https://github.com/yunluo/DBear";
+
+fn default_update_repo_url() -> String {
+    DEFAULT_UPDATE_REPO_URL.to_string()
+}
+
+/// Keep the configured update repository on the plain `scheme://host/owner/repo` form: a blank,
+/// malformed or deeper URL falls back to the official repository, and a trailing slash, query or
+/// `.git` suffix is dropped. The value also derives the mirror API host and the release links.
+pub fn normalize_update_repo_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let trimmed = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return DEFAULT_UPDATE_REPO_URL.to_string();
+    };
+    let mut segments = rest.split('/').filter(|segment| !segment.is_empty());
+    let (Some(host), Some(owner), Some(repo), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return DEFAULT_UPDATE_REPO_URL.to_string();
+    };
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if host.is_empty()
+        || owner.is_empty()
+        || repo.is_empty()
+        || [host, owner, repo]
+            .into_iter()
+            .any(|part| part.chars().any(char::is_whitespace))
+    {
+        return DEFAULT_UPDATE_REPO_URL.to_string();
+    }
+    format!("{scheme}://{host}/{owner}/{repo}")
+}
 
 fn default_ai_api_style() -> String {
     "auto".to_string()
@@ -1295,6 +1351,12 @@ pub struct AppSettings {
     pub mcp_enabled: bool,
     /// Local MCP server port (127.0.0.1).
     pub mcp_port: u16,
+    /// GitHub repository page queried by the online update check (official or mirror).
+    pub update_repo_url: String,
+    /// Check for a newer release automatically at startup (DBeaver's `ui.auto.update.check`).
+    pub update_auto_check: bool,
+    /// Release tag the automatic update check stays quiet about ("忽略此版本").
+    pub update_ignored_version: String,
 }
 
 impl Default for AppSettings {
@@ -1379,6 +1441,9 @@ impl Default for AppSettings {
             ai_schema_context: true,
             mcp_enabled: false,
             mcp_port: DEFAULT_MCP_PORT,
+            update_repo_url: default_update_repo_url(),
+            update_auto_check: true,
+            update_ignored_version: String::new(),
         }
     }
 }
@@ -1879,6 +1944,9 @@ impl ConfigStore {
             ai_schema_context: file.ai_schema_context,
             mcp_enabled: file.mcp_enabled,
             mcp_port: file.mcp_port,
+            update_repo_url: normalize_update_repo_url(&file.update_repo_url),
+            update_auto_check: file.update_auto_check,
+            update_ignored_version: file.update_ignored_version.trim().to_string(),
         })
     }
 
@@ -1965,6 +2033,9 @@ impl ConfigStore {
             ai_schema_context: settings.ai_schema_context,
             mcp_enabled: settings.mcp_enabled,
             mcp_port: settings.mcp_port,
+            update_repo_url: normalize_update_repo_url(&settings.update_repo_url),
+            update_auto_check: settings.update_auto_check,
+            update_ignored_version: settings.update_ignored_version.trim().to_string(),
             run_shortcut: None,
             run_selected_shortcut: None,
         };
@@ -2478,6 +2549,61 @@ mod tests {
         assert_eq!(sanitize_value_max_text_kb(5), min);
         assert_eq!(sanitize_value_max_text_kb(u32::MAX), max);
         assert_eq!(sanitize_value_max_text_kb(4096), 4096);
+    }
+
+    #[test]
+    fn update_settings_default_like_dbeaver_and_keep_a_saved_choice() {
+        // A file written before the update settings existed: the official GitHub repository, the
+        // startup check on (DBeaver's `ui.auto.update.check` default) and no ignored version.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 34 }"#).expect("parse v34");
+        assert_eq!(older.update_repo_url, DEFAULT_UPDATE_REPO_URL);
+        assert!(older.update_auto_check);
+        assert!(older.update_ignored_version.is_empty());
+
+        let chosen: SettingsFile = serde_json::from_str(
+            r#"{ "version": 35, "update_repo_url": "https://gh.gitcafe.ink/yunluo/DBear",
+                "update_auto_check": false, "update_ignored_version": "v0.1.35" }"#,
+        )
+        .expect("parse v35");
+        assert_eq!(
+            chosen.update_repo_url,
+            "https://gh.gitcafe.ink/yunluo/DBear"
+        );
+        assert!(!chosen.update_auto_check);
+        assert_eq!(chosen.update_ignored_version, "v0.1.35");
+    }
+
+    #[test]
+    fn update_repo_url_is_normalized_to_a_repository_root() {
+        assert_eq!(
+            normalize_update_repo_url("  https://gh.gitcafe.ink/yunluo/DBear/  "),
+            "https://gh.gitcafe.ink/yunluo/DBear"
+        );
+        assert_eq!(
+            normalize_update_repo_url("https://github.com/yunluo/DBear.git"),
+            "https://github.com/yunluo/DBear"
+        );
+        assert_eq!(
+            normalize_update_repo_url("https://github.com/yunluo/DBear?tab=readme"),
+            "https://github.com/yunluo/DBear"
+        );
+        assert_eq!(
+            normalize_update_repo_url("https://github.com/yunluo/DBear/releases/latest"),
+            DEFAULT_UPDATE_REPO_URL
+        );
+        assert_eq!(normalize_update_repo_url(""), DEFAULT_UPDATE_REPO_URL);
+        assert_eq!(
+            normalize_update_repo_url("github.com/yunluo/DBear"),
+            DEFAULT_UPDATE_REPO_URL
+        );
+        assert_eq!(
+            normalize_update_repo_url("https://github.com/yunluo"),
+            DEFAULT_UPDATE_REPO_URL
+        );
+        assert_eq!(
+            normalize_update_repo_url("https://user name/x/y"),
+            DEFAULT_UPDATE_REPO_URL
+        );
     }
 
     #[test]

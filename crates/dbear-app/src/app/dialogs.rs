@@ -5,11 +5,23 @@
 //! or closing as needed.
 
 use super::objects::object_display;
+use super::toolbar::open_in_browser;
 use super::*;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::{DialogButtonProps, DialogEntrance};
+
+/// The 最新版本 value on the update dialog: the tag, plus the release date in parentheses when
+/// the API supplied a timestamp.
+fn update_version_line(tag: &str, published_at: &str) -> String {
+    let date = published_at.get(..10).unwrap_or("").trim();
+    if date.is_empty() {
+        tag.to_string()
+    } else {
+        format!("{tag}    ({date})")
+    }
+}
 
 /// The entrance animation every app dialog uses.
 ///
@@ -121,6 +133,8 @@ impl AppView {
                 Some(DialogKind::KeyTtl)
             } else if self.metadata_search.is_some() {
                 Some(DialogKind::MetadataSearch)
+            } else if self.update_dialog.is_some() {
+                Some(DialogKind::Update)
             } else if self.error_dialog.is_some() {
                 Some(DialogKind::Error)
             } else if self.delete_confirm.is_some() {
@@ -173,6 +187,7 @@ impl AppView {
             Some(DialogKind::NewKey) => self.open_new_key_dialog(window, cx),
             Some(DialogKind::KeyTtl) => self.open_key_ttl_dialog(window, cx),
             Some(DialogKind::MetadataSearch) => self.open_metadata_search_dialog(window, cx),
+            Some(DialogKind::Update) => self.open_update_dialog(window, cx),
             None => {}
         }
     }
@@ -335,6 +350,292 @@ impl AppView {
                     let _ = on_close.update(cx, |app, cx| app.cancel_delete(cx));
                 })
         });
+    }
+
+    /// The online update dialog (DBeaver's `VersionUpdateDialog`): shows the check in progress,
+    /// an up-to-date message, the available release with its notes, or the failure. The startup
+    /// check opens it in `auto` mode, which offers the 忽略此版本 check box.
+    fn open_update_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (title, footer) = app.update(cx, |app, cx| {
+                (
+                    t!("update.dialog.title").to_string(),
+                    app.update_dialog_footer(cx).into_any_element(),
+                )
+            });
+            let content_app = app.clone();
+            let on_close = app.downgrade();
+            let on_ok = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .w(px(520.0))
+                .centered()
+                .content(move |content, _window, cx| {
+                    let body = content_app.update(cx, |app, cx| app.update_dialog_body(cx));
+                    content.child(body)
+                })
+                .footer(footer)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("update.dialog.button_close").to_string())
+                        .show_cancel(false)
+                        .on_ok(move |_, _, cx| {
+                            let _ = on_ok.update(cx, |app, cx| app.close_update_dialog(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.close_update_dialog(cx));
+                })
+        });
+    }
+
+    fn update_dialog_body(&self, _cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let row = |label: String, value: String| -> AnyElement {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .w(px(76.0))
+                        .flex_none()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.text))
+                        .whitespace_normal()
+                        .child(value),
+                )
+                .into_any_element()
+        };
+        let heading = |text: String| -> AnyElement {
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.text))
+                .child(text)
+                .into_any_element()
+        };
+        let body = div().flex().flex_col().gap_3().w_full().p_4();
+        match &self.update_phase {
+            update::UpdatePhase::Idle | update::UpdatePhase::Checking => body
+                .child(heading(t!("update.dialog.checking").to_string()))
+                .child(row(
+                    t!("update.dialog.current_version").to_string(),
+                    update::APP_VERSION.to_string(),
+                ))
+                .into_any_element(),
+            update::UpdatePhase::UpToDate { latest } => body
+                .child(heading(t!("update.dialog.up_to_date").to_string()))
+                .child(row(
+                    t!("update.dialog.current_version").to_string(),
+                    update::APP_VERSION.to_string(),
+                ))
+                .child(row(
+                    t!("update.dialog.new_version").to_string(),
+                    latest.clone(),
+                ))
+                .into_any_element(),
+            update::UpdatePhase::Available(info) => {
+                let mut column = body
+                    .child(heading(t!("update.dialog.available").to_string()))
+                    .child(row(
+                        t!("update.dialog.current_version").to_string(),
+                        update::APP_VERSION.to_string(),
+                    ))
+                    .child(row(
+                        t!("update.dialog.new_version").to_string(),
+                        update_version_line(&info.tag, &info.published_at),
+                    ));
+                if info.notes.trim().is_empty() {
+                    column = column.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.text_muted))
+                            .whitespace_normal()
+                            .child(t!("update.dialog.no_notes").to_string()),
+                    );
+                } else {
+                    column = column
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("update.dialog.notes").to_string()),
+                        )
+                        .child(
+                            div()
+                                .id("update-notes")
+                                .max_h(px(200.0))
+                                .overflow_y_scroll()
+                                .w_full()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgb(theme.border))
+                                .bg(rgb(theme.input_bg))
+                                .px_3()
+                                .py_2()
+                                .child(SelectableText::new(
+                                    "update-notes-text",
+                                    info.notes.clone(),
+                                )),
+                        );
+                }
+                column
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.text_muted))
+                            .whitespace_normal()
+                            .child(
+                                t!("update.dialog.more_info_hint", version = info.tag.clone())
+                                    .to_string(),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            update::UpdatePhase::Failed(error) => body
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_3()
+                        .w_full()
+                        .child(
+                            svg()
+                                .path("icons/circle-x.svg")
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .flex_none()
+                                .text_color(rgb(theme.danger)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(heading(t!("update.dialog.failed").to_string()))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(theme.text_muted))
+                                        .whitespace_normal()
+                                        .child(error.clone()),
+                                ),
+                        ),
+                )
+                .child(row(
+                    t!("update.dialog.current_version").to_string(),
+                    update::APP_VERSION.to_string(),
+                ))
+                .into_any_element(),
+        }
+    }
+
+    fn update_dialog_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let mut left = div().flex().flex_row().items_center().gap_3();
+        if let Some(dialog) = self.update_dialog.as_ref()
+            && dialog.auto
+            && let update::UpdatePhase::Available(info) = &self.update_phase
+        {
+            let label = t!("update.dialog.ignore_version", version = info.tag.clone()).to_string();
+            left = left.child(
+                div()
+                    .id("update-ignore-version")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text))
+                    .on_click(
+                        cx.listener(|this, _event, _window, cx| this.toggle_update_ignore(cx)),
+                    )
+                    .child(ui::checkbox_box(dialog.ignore, theme))
+                    .child(label),
+            );
+        }
+        let mut buttons = div().flex().flex_row().items_center().gap_2();
+        match &self.update_phase {
+            update::UpdatePhase::Available(info) => {
+                let release_url = info.release_url.clone();
+                let download_url = info.download_url.clone();
+                buttons = buttons
+                    .child(ui::button(
+                        "update-details",
+                        t!("update.dialog.button_details").to_string(),
+                        ButtonKind::Normal,
+                        theme,
+                        move |_event, _window, _cx| open_in_browser(&release_url),
+                    ))
+                    .child(ui::button(
+                        "update-upgrade",
+                        t!("update.dialog.button_upgrade").to_string(),
+                        ButtonKind::Default,
+                        theme,
+                        move |_event, _window, _cx| open_in_browser(&download_url),
+                    ));
+            }
+            update::UpdatePhase::UpToDate { latest } => {
+                let release_url = format!(
+                    "{}/releases/tag/{latest}",
+                    self.update_repo_url.trim_end_matches('/')
+                );
+                buttons = buttons.child(ui::button(
+                    "update-details",
+                    t!("update.dialog.button_details").to_string(),
+                    ButtonKind::Normal,
+                    theme,
+                    move |_event, _window, _cx| open_in_browser(&release_url),
+                ));
+            }
+            update::UpdatePhase::Failed(_) => {
+                buttons = buttons.child(ui::button(
+                    "update-retry",
+                    t!("update.dialog.button_retry").to_string(),
+                    ButtonKind::Normal,
+                    theme,
+                    cx.listener(|this, _event, _window, cx| this.retry_update_check(cx)),
+                ));
+            }
+            _ => {}
+        }
+        buttons = buttons.child(ui::button(
+            "update-close",
+            t!("update.dialog.button_close").to_string(),
+            ButtonKind::Normal,
+            theme,
+            cx.listener(|this, _event, _window, cx| this.close_update_dialog(cx)),
+        ));
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .w_full()
+            .h(px(46.0))
+            .child(left)
+            .child(buttons)
     }
 
     /// Reconcile the SQL safety prompt for the Run SQL file window, which has its own Root dialog

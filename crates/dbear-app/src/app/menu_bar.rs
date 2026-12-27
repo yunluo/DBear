@@ -1612,6 +1612,14 @@ impl AppView {
     fn help_menu_items(&self, cx: &mut Context<'_, Self>) -> Vec<PopupMenuItem> {
         vec![
             self.app_item(
+                t!("menu.help.check_update").to_string(),
+                Some("icons/update.svg"),
+                None,
+                true,
+                cx.listener(|this, _event, _window, cx| this.check_for_updates(cx)),
+            ),
+            Self::app_separator(),
+            self.app_item(
                 t!("menu.about").to_string(),
                 None,
                 None,
