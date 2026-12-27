@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use gpui::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction, OperatingSystem,
+    Window,
 };
 use gpui_kit::component::input::ShowCompletions;
 
@@ -32,8 +33,8 @@ use super::{
     GridSelectPageUp, GridSetDefault, GridValuePanel, MaximizeResultPanel, MoveLinesDown,
     MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd,
     ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp,
-    ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenDatabaseMenu, OpenEditMenu,
-    OpenFileMenu, OpenHelpMenu, OpenMetadataSearch, OpenNavigateMenu, OpenSearchMenu,
+    ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenCommandPalette, OpenDatabaseMenu,
+    OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenMetadataSearch, OpenNavigateMenu, OpenSearchMenu,
     OpenSqlEditorMenu, OpenWindowMenu, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
     QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, QueryNext, QueryPrev,
     ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile, RenameQueryFile, RunCount, RunExpression,
@@ -98,6 +99,9 @@ pub(super) struct Command {
     pub mac_defaults: Option<&'static [&'static str]>,
     /// Builds `keystroke`'s binding in `context`; `None` when it does not parse.
     pub bind: fn(&str, Option<&'static str>, &App) -> Option<KeyBinding>,
+    /// Dispatches a fresh instance of the command's action into the focused window — the
+    /// command palette's run path (the menu handlers call their closures directly instead).
+    pub run: fn(&mut Window, &mut App),
 }
 
 impl Command {
@@ -145,6 +149,7 @@ macro_rules! nav_command {
             defaults: $keys,
             mac_defaults: None,
             bind: bind!($action),
+            run: |window, cx| window.dispatch_action(Box::new($action), cx),
         }
     };
 }
@@ -299,6 +304,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-f"],
         mac_defaults: None,
         bind: bind!(OpenFileMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenFileMenu), cx),
     },
     Command {
         id: "menu.open.edit",
@@ -308,6 +314,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-e"],
         mac_defaults: None,
         bind: bind!(OpenEditMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenEditMenu), cx),
     },
     Command {
         id: "menu.open.navigate",
@@ -317,6 +324,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-n"],
         mac_defaults: None,
         bind: bind!(OpenNavigateMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenNavigateMenu), cx),
     },
     Command {
         id: "menu.open.search",
@@ -326,6 +334,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-a"],
         mac_defaults: None,
         bind: bind!(OpenSearchMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenSearchMenu), cx),
     },
     Command {
         id: "menu.open.sql_editor",
@@ -335,6 +344,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-s"],
         mac_defaults: None,
         bind: bind!(OpenSqlEditorMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenSqlEditorMenu), cx),
     },
     Command {
         id: "menu.open.database",
@@ -344,6 +354,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-d"],
         mac_defaults: None,
         bind: bind!(OpenDatabaseMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenDatabaseMenu), cx),
     },
     Command {
         id: "menu.open.window",
@@ -353,6 +364,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-w"],
         mac_defaults: None,
         bind: bind!(OpenWindowMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenWindowMenu), cx),
     },
     Command {
         id: "menu.open.help",
@@ -362,6 +374,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-h"],
         mac_defaults: None,
         bind: bind!(OpenHelpMenu),
+        run: |window, cx| window.dispatch_action(Box::new(OpenHelpMenu), cx),
     },
     Command {
         id: "general.search",
@@ -371,6 +384,17 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["ctrl-h"],
         mac_defaults: None,
         bind: bind!(OpenMetadataSearch),
+        run: |window, cx| window.dispatch_action(Box::new(OpenMetadataSearch), cx),
+    },
+    Command {
+        id: "general.palette",
+        label_key: "keymap.general.palette",
+        group: CommandGroup::General,
+        context: WORKSPACE_CONTEXT,
+        defaults: &["ctrl-shift-d"],
+        mac_defaults: None,
+        bind: bind!(OpenCommandPalette),
+        run: |window, cx| window.dispatch_action(Box::new(OpenCommandPalette), cx),
     },
     Command {
         id: "general.new_query",
@@ -381,6 +405,7 @@ pub(super) const COMMANDS: &[Command] = &[
         // ⌘Q quits on macOS.
         mac_defaults: Some(&["cmd-shift-n"]),
         bind: bind!(NewQueryTab),
+        run: |window, cx| window.dispatch_action(Box::new(NewQueryTab), cx),
     },
     nav_command!(
         CommandGroup::General,
@@ -661,6 +686,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-s"],
         mac_defaults: None,
         bind: bind!(SaveRowForm),
+        run: |window, cx| window.dispatch_action(Box::new(SaveRowForm), cx),
     },
     Command {
         // DBeaver's object-structure save: the editor's Ctrl+S opens the SQL preview confirm
@@ -674,6 +700,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-s"],
         mac_defaults: None,
         bind: bind!(SaveProps),
+        run: |window, cx| window.dispatch_action(Box::new(SaveProps), cx),
     },
     editor_command!(
         "query.toggle_comment",
@@ -715,6 +742,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-r"],
         mac_defaults: None,
         bind: bind!(RunQuery),
+        run: |window, cx| window.dispatch_action(Box::new(RunQuery), cx),
     },
     Command {
         id: "query.run_selected",
@@ -724,6 +752,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-shift-r", "secondary-enter"],
         mac_defaults: None,
         bind: bind!(RunSelectedQuery),
+        run: |window, cx| window.dispatch_action(Box::new(RunSelectedQuery), cx),
     },
     Command {
         // DBeaver's 执行 SQL 脚本: the whole editor even when a selection exists (Alt+X).
@@ -734,6 +763,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["alt-x"],
         mac_defaults: None,
         bind: bind!(RunScript),
+        run: |window, cx| window.dispatch_action(Box::new(RunScript), cx),
     },
     Command {
         // DBeaver's 解释执行计划: the statement at the caret, run through `EXPLAIN`.
@@ -744,6 +774,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-shift-e"],
         mac_defaults: None,
         bind: bind!(ExplainQuery),
+        run: |window, cx| window.dispatch_action(Box::new(ExplainQuery), cx),
     },
     // DBeaver SQL editor bindings (org.jkiss.dbeaver.ui.editors.sql/plugin.xml bindings).
     editor_command!(
@@ -863,6 +894,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-s"],
         mac_defaults: None,
         bind: bind!(SaveQuery),
+        run: |window, cx| window.dispatch_action(Box::new(SaveQuery), cx),
     },
     Command {
         id: "query.show_completions",
@@ -872,6 +904,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["ctrl-space"],
         mac_defaults: None,
         bind: bind!(ShowCompletions),
+        run: |window, cx| window.dispatch_action(Box::new(ShowCompletions), cx),
     },
     Command {
         id: "query.assist_templates",
@@ -881,6 +914,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["ctrl-alt-space"],
         mac_defaults: None,
         bind: bind!(AssistTemplates),
+        run: |window, cx| window.dispatch_action(Box::new(AssistTemplates), cx),
     },
     Command {
         id: "query.select_all_occurrences",
@@ -890,6 +924,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-shift-l"],
         mac_defaults: None,
         bind: bind!(SelectAllOccurrences),
+        run: |window, cx| window.dispatch_action(Box::new(SelectAllOccurrences), cx),
     },
     Command {
         id: "designer.save",
@@ -899,6 +934,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-s"],
         mac_defaults: None,
         bind: bind!(SaveDesign),
+        run: |window, cx| window.dispatch_action(Box::new(SaveDesign), cx),
     },
     Command {
         id: "designer.undo",
@@ -908,6 +944,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-z"],
         mac_defaults: None,
         bind: bind!(UndoDesign),
+        run: |window, cx| window.dispatch_action(Box::new(UndoDesign), cx),
     },
     Command {
         id: "designer.select_all",
@@ -917,6 +954,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-a"],
         mac_defaults: None,
         bind: bind!(DesignerSelectAll),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerSelectAll), cx),
     },
     Command {
         id: "designer.copy",
@@ -926,6 +964,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-c"],
         mac_defaults: None,
         bind: bind!(DesignerCopy),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerCopy), cx),
     },
     Command {
         id: "designer.paste",
@@ -935,6 +974,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-v"],
         mac_defaults: None,
         bind: bind!(DesignerPaste),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerPaste), cx),
     },
     Command {
         id: "designer.find",
@@ -944,6 +984,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-f"],
         mac_defaults: None,
         bind: bind!(DesignerFind),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerFind), cx),
     },
     Command {
         id: "designer.insert_row",
@@ -953,6 +994,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["insert"],
         mac_defaults: None,
         bind: bind!(DesignerInsertRow),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerInsertRow), cx),
     },
     Command {
         id: "designer.delete_rows",
@@ -962,6 +1004,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-delete"],
         mac_defaults: None,
         bind: bind!(DesignerDeleteRows),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerDeleteRows), cx),
     },
     Command {
         id: "designer.move_up",
@@ -971,6 +1014,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-up"],
         mac_defaults: None,
         bind: bind!(DesignerMoveUp),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerMoveUp), cx),
     },
     Command {
         id: "designer.move_down",
@@ -980,6 +1024,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-down"],
         mac_defaults: None,
         bind: bind!(DesignerMoveDown),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerMoveDown), cx),
     },
     Command {
         id: "designer.details",
@@ -989,6 +1034,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["f6"],
         mac_defaults: None,
         bind: bind!(DesignerDetails),
+        run: |window, cx| window.dispatch_action(Box::new(DesignerDetails), cx),
     },
     Command {
         id: "backups.rename",
@@ -998,6 +1044,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["f2"],
         mac_defaults: None,
         bind: bind!(RenameBackupFile),
+        run: |window, cx| window.dispatch_action(Box::new(RenameBackupFile), cx),
     },
     Command {
         id: "backups.copy",
@@ -1007,6 +1054,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-c"],
         mac_defaults: None,
         bind: bind!(CopyBackupFile),
+        run: |window, cx| window.dispatch_action(Box::new(CopyBackupFile), cx),
     },
     Command {
         id: "backups.paste",
@@ -1016,6 +1064,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-v"],
         mac_defaults: None,
         bind: bind!(PasteBackupFile),
+        run: |window, cx| window.dispatch_action(Box::new(PasteBackupFile), cx),
     },
     Command {
         id: "backups.select_all",
@@ -1025,6 +1074,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-a"],
         mac_defaults: None,
         bind: bind!(SelectAllBackups),
+        run: |window, cx| window.dispatch_action(Box::new(SelectAllBackups), cx),
     },
     Command {
         id: "backups.focus_search",
@@ -1034,6 +1084,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-f"],
         mac_defaults: None,
         bind: bind!(BackupFocusSearch),
+        run: |window, cx| window.dispatch_action(Box::new(BackupFocusSearch), cx),
     },
     Command {
         id: "queries.rename",
@@ -1043,6 +1094,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["f2"],
         mac_defaults: None,
         bind: bind!(RenameQueryFile),
+        run: |window, cx| window.dispatch_action(Box::new(RenameQueryFile), cx),
     },
     Command {
         id: "queries.copy",
@@ -1052,6 +1104,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-c"],
         mac_defaults: None,
         bind: bind!(CopyQueryFile),
+        run: |window, cx| window.dispatch_action(Box::new(CopyQueryFile), cx),
     },
     Command {
         id: "queries.paste",
@@ -1061,6 +1114,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-v"],
         mac_defaults: None,
         bind: bind!(PasteQueryFile),
+        run: |window, cx| window.dispatch_action(Box::new(PasteQueryFile), cx),
     },
     Command {
         id: "queries.select_all",
@@ -1070,6 +1124,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-a"],
         mac_defaults: None,
         bind: bind!(SelectAllQueries),
+        run: |window, cx| window.dispatch_action(Box::new(SelectAllQueries), cx),
     },
     Command {
         id: "queries.focus_search",
@@ -1079,6 +1134,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-f"],
         mac_defaults: None,
         bind: bind!(QueryFocusSearch),
+        run: |window, cx| window.dispatch_action(Box::new(QueryFocusSearch), cx),
     },
     Command {
         id: "users.focus_search",
@@ -1088,6 +1144,7 @@ pub(super) const COMMANDS: &[Command] = &[
         defaults: &["secondary-f"],
         mac_defaults: None,
         bind: bind!(UserFocusSearch),
+        run: |window, cx| window.dispatch_action(Box::new(UserFocusSearch), cx),
     },
 ];
 

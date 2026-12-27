@@ -91,6 +91,8 @@ impl AppView {
                 Some(DialogKind::ProductionSave)
             } else if self.production_execute.is_some() {
                 Some(DialogKind::ProductionExecute)
+            } else if self.command_palette.is_some() {
+                Some(DialogKind::CommandPalette)
             } else if self.optimize_dialog.is_some() {
                 Some(DialogKind::Optimize)
             } else if self.grid_color_dialog.is_some() {
@@ -164,6 +166,7 @@ impl AppView {
             Some(DialogKind::TableRemark) => self.open_table_remark_dialog(window, cx),
             Some(DialogKind::ParamBind) => self.open_param_bind_dialog(window, cx),
             Some(DialogKind::SqlSafety) => self.open_sql_safety_dialog(window, cx),
+            Some(DialogKind::CommandPalette) => self.open_command_palette_dialog(window, cx),
             Some(DialogKind::ProductionSave) => self.open_production_save_dialog(window, cx),
             Some(DialogKind::ProductionExecute) => self.open_production_execute_dialog(window, cx),
             Some(DialogKind::Optimize) => self.open_optimize_dialog(window, cx),
@@ -809,6 +812,76 @@ impl AppView {
         if desired {
             self.open_sql_safety_dialog(window, cx);
         }
+    }
+
+    /// The command palette / quick-open overlay: a centered modal with the query input on top
+    /// and the virtualized results under it (Enter runs the selected row through the input's
+    /// own submit hook; Esc and the dialog's Enter/Cancel dismiss it).
+    fn open_command_palette_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = app.read(cx).theme;
+            let content_app = app.clone();
+            let on_ok = app.downgrade();
+            let on_cancel = app.downgrade();
+            let on_close = app.downgrade();
+            let footer_cancel = app.downgrade();
+
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("palette.title").to_string())
+                .width(px(640.0))
+                .centered()
+                .content(move |content, window, cx| {
+                    let body = content_app
+                        .update(cx, |app, cx| app.command_palette_body(cx))
+                        .into_any_element();
+                    let input = content_app
+                        .read(cx)
+                        .command_palette
+                        .as_ref()
+                        .and_then(|palette| palette.input.clone());
+                    focus_dialog_field(&content_app, input, window, cx);
+                    content.child(body)
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "palette-close",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = footer_cancel
+                                    .update(cx, |app, cx| app.cancel_command_palette(cx));
+                            },
+                        )),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.cancel").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        // Enter lands on the input first (its submit runs the selection); the
+                        // dialog's own keys just dismiss.
+                        .on_ok(move |_, _, cx| {
+                            let _ = on_ok.update(cx, |app, cx| app.cancel_command_palette(cx));
+                            true
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = on_cancel.update(cx, |app, cx| app.cancel_command_palette(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_command_palette(cx));
+                })
+        });
     }
 
     /// The SQL safety prompt: lists every rule match across the run and blocks it before any

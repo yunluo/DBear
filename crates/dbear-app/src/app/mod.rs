@@ -215,7 +215,10 @@ gpui::actions!(
         OpenDatabaseMenu,
         OpenWindowMenu,
         OpenHelpMenu,
-        OpenMetadataSearch
+        OpenMetadataSearch,
+        /// Ctrl+Shift+D: the command palette / quick-open overlay (DBeaver's
+        /// `org.jkiss.dbeaver.core.object.goto`, "Open Database Object ...").
+        OpenCommandPalette
     ]
 );
 
@@ -2911,6 +2914,8 @@ enum DialogKind {
     ParamBind,
     /// The SQL safety prompt: confirm or block a run whose statements matched rules.
     SqlSafety,
+    /// The command palette / quick-open overlay (快速打开, Ctrl+Shift+D).
+    CommandPalette,
     /// The production connection's save confirmation (DBeaver's `confirmDataChange`).
     ProductionSave,
     /// The production connection's execute confirmation (DBeaver's `confirmExecute`).
@@ -3888,6 +3893,9 @@ pub struct AppView {
     /// The query run a production connection is confirming because it carries data-changing
     /// statements (DBeaver's `confirmExecute` connection-type setting).
     production_execute: Option<ProductionExecuteGuard>,
+    /// The command palette / quick-open overlay (快速打开, Ctrl+Shift+D; DBeaver's
+    /// `GotoObjectDialog` plus the command mode of Eclipse's Quick Access).
+    command_palette: Option<command_palette::CommandPaletteDialog>,
     /// Whether the Run SQL file window's Root dialog stack is showing the SQL safety prompt.
     backup_safety_dialog_open: bool,
     /// Each query tab's 信息 text, in a read-only editor (select, Shift+arrows, Ctrl+C), by tab id.
@@ -4384,6 +4392,7 @@ mod backup;
 mod catalog;
 mod charts;
 mod collection;
+mod command_palette;
 mod connection_form;
 mod database;
 mod db_dialog;
@@ -4836,6 +4845,10 @@ impl AppView {
             (**cx).on_action(move |_: &OpenMetadataSearch, cx: &mut App| {
                 let _ = weak.update(cx, |view, cx| view.start_metadata_search(cx));
             });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &OpenCommandPalette, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.open_command_palette(cx));
+            });
         }
         let app = cx.weak_entity();
         let app_entity = cx.entity();
@@ -5248,6 +5261,7 @@ impl AppView {
             audit_log_days: settings.audit_log_days,
             production_save: None,
             production_execute: None,
+            command_palette: None,
             backup_safety_dialog_open: false,
             query_info_editors: std::collections::HashMap::new(),
             batch_error_editors: std::collections::HashMap::new(),

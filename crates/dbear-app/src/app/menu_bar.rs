@@ -1022,6 +1022,14 @@ impl AppView {
         let os = cx.platform_info().os;
         vec![
             self.app_item(
+                t!("menu.search.palette").to_string(),
+                Some("icons/locate.svg"),
+                self.command_shortcut_label("general.palette", os),
+                true,
+                cx.listener(|this, _event, _window, cx| this.open_command_palette(cx)),
+            ),
+            Self::app_separator(),
+            self.app_item(
                 t!("menu.search.search").to_string(),
                 Some("icons/search.svg"),
                 self.command_shortcut_label("general.search", os),
