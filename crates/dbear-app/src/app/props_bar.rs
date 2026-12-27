@@ -851,8 +851,7 @@ impl AppView {
             .max_h(px(330.0))
             .overflow_y_scroll()
             .border_1()
-            .border_color(rgb(theme.border))
-            .rounded_sm();
+            .border_color(rgb(theme.border));
         for spec in &specs {
             let checked = dialog.draft.get(spec.id).copied().unwrap_or(true);
             let id = SharedString::from(format!("props-col-{}", spec.id));
@@ -922,7 +921,6 @@ pub(super) fn props_search_trigger(
         .justify_center()
         .w(px(22.0))
         .h(px(22.0))
-        .rounded_sm()
         .cursor_pointer()
         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
         .tooltip(ui::text_tooltip(SharedString::from(
@@ -969,7 +967,6 @@ pub(super) fn props_search_field(
                 .justify_center()
                 .w(px(18.0))
                 .h(px(22.0))
-                .rounded_sm()
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                 .on_click(move |_event, _window, cx| {

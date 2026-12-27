@@ -203,7 +203,6 @@ impl AppView {
             .justify_center()
             .px_3()
             .h(px(20.0))
-            .rounded_sm()
             .text_size(px(12.0))
             .cursor_pointer()
             .when(active, move |style| {
@@ -334,7 +333,6 @@ impl AppView {
             .justify_center()
             .px_3()
             .h(px(22.0))
-            .rounded_sm()
             .text_size(px(12.0))
             .cursor_pointer()
             .when(active, move |style| {

@@ -956,7 +956,7 @@ impl GridView {
                 .field_width(96.0)
                 .height(22.0)
                 .text_size(11.0)
-                .radius(6.0)
+                .radius(0.0)
                 .on_select(Rc::new(move |value, _window, cx| {
                     let sort = GroupingSort::from_value(value);
                     let _ = weak.update(cx, |grid, cx| grid.grouping_set_sort(sort, cx));
@@ -1312,7 +1312,6 @@ impl GridView {
             .flex_none()
             .h(px(22.0))
             .px(px(5.0))
-            .rounded_sm()
             .cursor_pointer()
             .tooltip(ui::text_tooltip(hint))
             .when(checked, move |style| style.bg(rgb(theme.brand_muted)))
@@ -1571,7 +1570,6 @@ impl GridView {
                         .flex_1()
                         .min_w(px(120.0))
                         .h(px(22.0))
-                        .rounded_sm()
                         .bg(rgb(theme.input_bg))
                         .border_1()
                         .border_color(rgb(if filter_active {
@@ -1598,7 +1596,6 @@ impl GridView {
                         .w(px(22.0))
                         .h(px(22.0))
                         .flex_none()
-                        .rounded_sm()
                         .cursor_pointer()
                         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                         .tooltip(ui::text_tooltip(t!("grid.apply").to_string()))
@@ -1624,7 +1621,6 @@ impl GridView {
                         .w(px(22.0))
                         .h(px(22.0))
                         .flex_none()
-                        .rounded_sm()
                         .cursor_pointer()
                         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                         .tooltip(ui::text_tooltip(t!("grid.filter_clear").to_string()))
@@ -2051,7 +2047,7 @@ impl AppView {
                     .field_width(128.0)
                     .height(22.0)
                     .text_size(11.0)
-                    .radius(6.0)
+                    .radius(0.0)
                     .on_select(Rc::new(move |value, _window, cx| {
                         let value = value.to_string();
                         let _ = column_weak.update(cx, |app, cx| {
@@ -2070,7 +2066,7 @@ impl AppView {
                     .field_width(142.0)
                     .height(22.0)
                     .text_size(11.0)
-                    .radius(6.0)
+                    .radius(0.0)
                     .on_select(Rc::new(move |value, _window, cx| {
                         let value = value.to_string();
                         let _ = weak.update(cx, |app, cx| {
@@ -2503,7 +2499,6 @@ impl AppView {
             .p_1()
             .w_full()
             .h(px(128.0))
-            .rounded_md()
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.input_bg))
@@ -2534,7 +2529,6 @@ impl AppView {
                         .px_2()
                         .h(px(24.0))
                         .flex_none()
-                        .rounded(px(3.0))
                         .when(is_selected, |row| row.bg(rgb(theme.tree_selected_bg)))
                         .on_click(cx.listener(move |this, _event, _window, cx| {
                             this.grouping_dialog_select(kind, index, cx);

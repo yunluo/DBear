@@ -537,7 +537,6 @@ fn value_image_button(
         .w(px(24.0))
         .h(px(22.0))
         .p_0()
-        .rounded_sm()
         .tooltip_placement(Placement::Top)
         .when(enabled, |this| this.cursor_pointer().on_click(on_click))
         .when(!enabled, |this| this.disabled(true))
@@ -1567,7 +1566,6 @@ impl GridView {
             .h(px(20.0))
             .px_1p5()
             .flex_none()
-            .rounded_sm()
             .text_size(px(11.0))
             .text_color(rgb(color))
             .cursor_pointer()
@@ -1752,7 +1750,6 @@ impl GridView {
                                 .w(px(14.0))
                                 .h(px(20.0))
                                 .flex_none()
-                                .rounded_sm()
                                 .cursor_pointer()
                                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                                 .on_click(cx.listener(|this, _event, window, cx| {

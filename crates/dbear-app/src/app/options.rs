@@ -346,7 +346,7 @@ fn make_boolean_style_row(
         .field_width(74.0)
         .height(22.0)
         .text_size(11.0)
-        .radius(6.0)
+        .radius(0.0)
         .on_select(Rc::new(move |value, _window, cx| {
             let align = boolean_style_align_from_value(value);
             let _ = align_weak.update(cx, |app, cx| {
@@ -363,7 +363,7 @@ fn make_boolean_style_row(
             .field_width(80.0)
             .height(22.0)
             .text_size(11.0)
-            .radius(6.0)
+            .radius(0.0)
             .on_select(Rc::new(move |value, _window, cx| {
                 let font = boolean_style_font_from_value(value);
                 let _ = font_weak.update(cx, |app, cx| {
@@ -588,7 +588,6 @@ pub(super) fn settings_card(theme: Theme) -> Div {
         .flex_col()
         .flex_none()
         .w_full()
-        .rounded(px(8.0))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.dialog_face))
@@ -1751,7 +1750,6 @@ impl AppView {
             .gap_2()
             .h(px(30.0))
             .px(px(10.0))
-            .rounded(px(6.0))
             .flex_none()
             .cursor_pointer()
             .text_size(px(12.5))
@@ -2243,7 +2241,6 @@ impl AppView {
                     img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
                         .w(px(52.0))
                         .h(px(52.0))
-                        .rounded(px(12.0))
                         .flex_none(),
                 )
                 .child(
@@ -2268,7 +2265,6 @@ impl AppView {
                                     div()
                                         .px(px(7.0))
                                         .py(px(1.0))
-                                        .rounded_full()
                                         .bg(rgb(theme.header_bg))
                                         .text_size(px(11.0))
                                         .text_color(rgb(theme.text_muted))
@@ -2357,7 +2353,6 @@ impl AppView {
                         .gap_2()
                         .px(px(9.0))
                         .py(px(6.0))
-                        .rounded(px(6.0))
                         .bg(rgb(theme.header_bg))
                         .border_1()
                         .border_color(rgb(theme.border))
@@ -2818,7 +2813,6 @@ impl AppView {
                 .w(px(22.0))
                 .h(px(22.0))
                 .flex_none()
-                .rounded(px(4.0))
                 .text_size(px(12.0))
                 .text_color(rgb(theme.text_muted))
                 .when(visible, |button| {
@@ -2857,7 +2851,6 @@ impl AppView {
                     .h(px(24.0))
                     .px_2()
                     .flex_none()
-                    .rounded(px(5.0))
                     .border_1()
                     .border_color(rgb(if recording {
                         theme.brand
@@ -2957,7 +2950,6 @@ impl AppView {
                         .justify_center()
                         .h(px(24.0))
                         .px(px(10.0))
-                        .rounded(px(5.0))
                         .border_1()
                         .border_color(rgb(if active { theme.primary } else { theme.border }))
                         .when(active, move |style| {
@@ -3254,7 +3246,7 @@ impl AppView {
                     .field_width(144.0)
                     .height(22.0)
                     .text_size(11.0)
-                    .radius(6.0)
+                    .radius(0.0)
                     .on_select(Rc::new(move |value, _window, cx| {
                         let context = value.to_string();
                         let _ = weak.update(cx, |app, cx| {
@@ -3371,7 +3363,6 @@ impl AppView {
             .w_full()
             .max_h(px(170.0))
             .overflow_y_scroll()
-            .rounded(px(6.0))
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.dialog_face));
@@ -3532,7 +3523,6 @@ impl AppView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .rounded(px(4.0))
                             .border_1()
                             .border_color(rgb(theme.border))
                             .overflow_hidden()
@@ -3583,7 +3573,7 @@ impl AppView {
                 .field_width(108.0)
                 .height(22.0)
                 .text_size(11.0)
-                .radius(6.0)
+                .radius(0.0)
                 .on_select(Rc::new(move |value, _window, cx| {
                     let mode = boolean_style_mode_from_value(value);
                     let _ = weak.update(cx, |app, cx| {
@@ -4153,8 +4143,7 @@ impl AppView {
         .when(
             self.options_highlight == Some(OPTIONS_MAX_STATEMENTS),
             |row| {
-                row.rounded(px(6.0))
-                    .border_1()
+                row.border_1()
                     .border_color(rgb(theme.primary))
                     .bg(rgba(theme.primary << 8 | 0x1f))
             },
@@ -4178,8 +4167,7 @@ impl AppView {
         .when(
             self.options_highlight == Some(OPTIONS_QUERY_MAX_ROWS),
             |row| {
-                row.rounded(px(6.0))
-                    .border_1()
+                row.border_1()
                     .border_color(rgb(theme.primary))
                     .bg(rgba(theme.primary << 8 | 0x1f))
             },
@@ -5093,7 +5081,6 @@ fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
         .flex_col()
         .w_full()
         .h(px(58.0))
-        .rounded(px(6.0))
         .overflow_hidden()
         .border_2()
         .border_color(rgb(border))
@@ -5112,13 +5099,7 @@ fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
                 .bg(rgb(palette.toolbar_bg))
                 .border_b_1()
                 .border_color(rgb(palette.border))
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w(px(14.0))
-                        .rounded(px(2.0))
-                        .bg(rgb(palette.brand)),
-                )
+                .child(div().h(px(4.0)).w(px(14.0)).bg(rgb(palette.brand)))
                 .child(thumb_row(palette, 8.0, palette.text_muted))
                 .child(thumb_row(palette, 6.0, palette.text_muted)),
         )
@@ -5146,7 +5127,6 @@ fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
                             div()
                                 .h(px(5.0))
                                 .w(px(14.0))
-                                .rounded(px(1.5))
                                 .bg(rgb(palette.tree_selected_bg))
                                 .border_l_1()
                                 .border_color(rgb(palette.brand)),
@@ -5164,18 +5144,11 @@ fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
                         .py(px(4.0))
                         .bg(rgb(palette.editor_bg))
                         // A header band, then a selected row and a plain row.
-                        .child(
-                            div()
-                                .h(px(4.0))
-                                .w(px(38.0))
-                                .rounded(px(1.5))
-                                .bg(rgb(palette.header_bg)),
-                        )
+                        .child(div().h(px(4.0)).w(px(38.0)).bg(rgb(palette.header_bg)))
                         .child(
                             div()
                                 .h(px(5.0))
                                 .w(px(46.0))
-                                .rounded(px(1.5))
                                 .bg(rgb(palette.grid_selection_bg)),
                         )
                         .child(thumb_row(palette, 52.0, palette.text_muted))
@@ -5186,10 +5159,5 @@ fn theme_thumbnail(palette: Theme, border: u32) -> impl IntoElement {
 
 /// One bar in the thumbnail: a short line in the given colour.
 fn thumb_row(_palette: Theme, width: f32, color: u32) -> impl IntoElement {
-    div()
-        .h(px(3.0))
-        .w(px(width))
-        .flex_none()
-        .rounded(px(1.5))
-        .bg(rgb(color))
+    div().h(px(3.0)).w(px(width)).flex_none().bg(rgb(color))
 }

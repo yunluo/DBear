@@ -117,7 +117,6 @@ pub(crate) fn view_mode_toggle(
         .gap_0p5()
         .p_0p5()
         .flex_none()
-        .rounded(px(7.0))
         .bg(rgb(theme.button_bg))
         .border_1()
         .border_color(rgb(theme.border));
@@ -137,7 +136,6 @@ pub(crate) fn view_mode_toggle(
                 .w(px(26.0))
                 .h(px(22.0))
                 .flex_none()
-                .rounded(px(5.0))
                 .cursor_pointer()
                 .text_size(px(12.0))
                 .when(active, move |style| {
@@ -180,7 +178,6 @@ impl Render for ModeTooltip {
         div()
             .px_2()
             .py_1()
-            .rounded_sm()
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
@@ -962,7 +959,6 @@ impl Render for DetailTextTooltip {
             .max_w(px(420.0))
             .px_2()
             .py_1()
-            .rounded_sm()
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
@@ -1002,7 +998,6 @@ pub(crate) fn grid_item_sized(
         .h(px(GRID_ROW_HEIGHT))
         .px_1()
         .flex_none()
-        .rounded_sm()
         .cursor_pointer()
         .when(selected, move |style| style.bg(rgb(theme.brand_muted)))
         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -1296,7 +1291,7 @@ impl ColumnGrid {
     }
 }
 
-/// A rounded, softly tinted square holding a row or tile's leading icon (Navicat-style grouping).
+/// A softly tinted square tile holding a row or tile's leading icon (Navicat-style grouping).
 pub(crate) fn leading_icon_badge(icon: &'static str, color: u32, size: f32) -> impl IntoElement {
     div()
         .flex()
@@ -1305,7 +1300,6 @@ pub(crate) fn leading_icon_badge(icon: &'static str, color: u32, size: f32) -> i
         .w(px(size))
         .h(px(size))
         .flex_none()
-        .rounded(px(size * 0.28))
         .bg(rgba((color << 8) | 0x1f))
         .child(
             svg()
@@ -1330,7 +1324,6 @@ pub(crate) fn rename_field(theme: Theme, input: impl IntoElement + 'static) -> i
         .w_full()
         .h_full()
         .px_1()
-        .rounded(px(3.0))
         .bg(rgb(theme.input_bg))
         .border_1()
         .border_color(rgb(theme.brand))
@@ -1374,7 +1367,6 @@ pub(crate) fn marquee_rect(
             .top(top - bounds.top())
             .w(width)
             .h(height)
-            .rounded(px(2.0))
             .bg(rgba((theme.brand << 8) | 0x22))
             .border_1()
             .border_color(rgb(theme.brand)),

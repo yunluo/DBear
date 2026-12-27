@@ -284,7 +284,6 @@ impl GridView {
                 .w(px(20.0))
                 .h(px(18.0))
                 .flex_none()
-                .rounded_sm()
                 .when(enabled, |button| {
                     button
                         .cursor_pointer()
@@ -378,7 +377,6 @@ impl GridView {
                 .justify_center()
                 .px_3()
                 .py_0p5()
-                .rounded_sm()
                 .cursor_pointer()
                 .text_size(px(12.0))
                 .when(active, move |button| {
@@ -423,7 +421,6 @@ impl GridView {
                     .items_center()
                     .gap_0p5()
                     .p_0p5()
-                    .rounded_md()
                     .border_1()
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.toolbar_bg))
@@ -495,7 +492,6 @@ impl GridView {
                     .min_h(px(0.0))
                     .border_1()
                     .border_color(rgb(theme.border))
-                    .rounded_md()
                     .overflow_hidden()
                     .child(editor),
             );

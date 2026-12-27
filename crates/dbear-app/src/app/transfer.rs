@@ -632,7 +632,6 @@ impl AppView {
             .overflow_y_scroll()
             .border_1()
             .border_color(rgb(theme.border))
-            .rounded_sm()
             .bg(rgb(theme.input_bg))
             .p_1();
         for (index, node) in self.connections.iter().enumerate() {
@@ -655,7 +654,6 @@ impl AppView {
                     .w_full()
                     .h(px(24.0))
                     .px_1()
-                    .rounded_sm()
                     .text_size(px(12.5))
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))

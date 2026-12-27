@@ -1116,7 +1116,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, |style| {
                 style
@@ -1191,7 +1190,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, |style| {
                 style
@@ -1747,7 +1745,6 @@ impl TreePane {
             .pl_1()
             .pr_2()
             .relative()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when_some(node_tint, |style, bg| style.bg(bg))
@@ -2257,7 +2254,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, |style| {
                 style
@@ -2341,7 +2337,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, |style| {
                 style
@@ -2473,7 +2468,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, |style| {
                 style
@@ -2592,7 +2586,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, move |style| {
                 style
@@ -2941,7 +2934,6 @@ impl TreePane {
                         .h(px(22.0))
                         .pl(px(36.0))
                         .pr_2()
-                        .rounded_sm()
                         .cursor_pointer()
                         .when(selected, move |style| {
                             style
@@ -3073,7 +3065,6 @@ impl TreePane {
             // level deeper than SQL Server's plain schema rows (and Oracle's).
             .pl(px(if supports_catalog { 72.0 } else { 36.0 }))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, move |style| {
                 style
@@ -3411,7 +3402,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, move |style| {
                 style
@@ -3779,7 +3769,6 @@ impl TreePane {
             .h(px(20.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, move |style| {
@@ -3842,7 +3831,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, move |style| {
                 style
@@ -3997,7 +3985,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, move |style| {
                 style
@@ -4195,7 +4182,6 @@ impl TreePane {
                     .h(px(20.0))
                     .pl(px(indent))
                     .pr_2()
-                    .rounded_sm()
                     .cursor_pointer()
                     .overflow_hidden()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -4362,7 +4348,6 @@ impl TreePane {
             .h(px(20.0))
             .pl(px(indent))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -4495,7 +4480,6 @@ impl TreePane {
                             .h(px(20.0))
                             .pl(px(indent))
                             .pr_2()
-                            .rounded_sm()
                             .overflow_hidden()
                             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                             .child(tree_img(icon))
@@ -4565,7 +4549,6 @@ impl TreePane {
                             .h(px(20.0))
                             .pl(px(indent))
                             .pr_2()
-                            .rounded_sm()
                             .overflow_hidden()
                             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                             .child(tree_img(column_type_icon(&data_type)))
@@ -4646,7 +4629,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(54.0))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, move |style| {
                 style
@@ -4784,7 +4766,6 @@ impl TreePane {
             .h(px(22.0))
             .pl(px(54.0))
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .when(selected, move |style| {
                 style
@@ -4961,7 +4942,6 @@ impl TreePane {
             .h(px(22.0))
             .pl_1()
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, move |style| {
@@ -5451,7 +5431,6 @@ pub(super) fn tree_drop_indicator_element(hint: groups::TreeDropHint, theme: The
             .top(bounds.top())
             .w(bounds.size.width)
             .h(bounds.size.height)
-            .rounded_sm()
             .border_1()
             .border_color(rgb(theme.brand))
             .bg(rgba(0x3b82f622))
@@ -5484,7 +5463,6 @@ pub(super) fn tree_marquee_element(
             .top(top)
             .w(width)
             .h(height)
-            .rounded(px(2.0))
             .bg(rgba((theme.brand << 8) | 0x22))
             .border_1()
             .border_color(rgb(theme.brand)),

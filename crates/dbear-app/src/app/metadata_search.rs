@@ -554,7 +554,6 @@ impl AppView {
             .flex_col()
             .overflow_y_scroll()
             .h(px(280.0))
-            .rounded_md()
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.input_bg));

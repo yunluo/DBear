@@ -68,14 +68,12 @@ pub(super) fn update_progress_block(received: u64, total: Option<u64>, theme: Th
             div()
                 .w_full()
                 .h(px(6.0))
-                .rounded(px(3.0))
                 .bg(rgb(theme.header_bg))
                 .overflow_hidden()
                 .child(
                     div()
                         .h_full()
                         .w(gpui::relative(fraction))
-                        .rounded(px(3.0))
                         .bg(rgb(theme.primary)),
                 ),
         )
@@ -368,7 +366,6 @@ impl AppView {
                                     .max_h(px(140.0))
                                     .overflow_y_scroll()
                                     .w_full()
-                                    .rounded(px(6.0))
                                     .border_1()
                                     .border_color(rgb(theme.border))
                                     .bg(rgb(theme.input_bg))

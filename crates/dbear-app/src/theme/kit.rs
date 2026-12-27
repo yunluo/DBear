@@ -126,9 +126,11 @@ pub(crate) fn apply_to_kit(theme: Theme, cx: &mut App) {
 
     KitTheme::update(cx, |kit| {
         kit.colors = colors;
-        // 紧凑、克制的圆角：控件 4px、浮层 9px、窗口 12px。
-        kit.radius = px(4.0);
-        kit.radius_lg = px(9.0);
-        kit.window_radius = px(12.0);
+        // Windows 10 风格的方方正正：控件、浮层与窗口全部直角。`radius` 为 0 时 kit 的
+        // `radius_full()` 与投影后的 `radius_tokens()` 也全部归零（胶囊/圆点/滑块同样变方），
+        // 一套设置覆盖整扇窗口。
+        kit.radius = px(0.0);
+        kit.radius_lg = px(0.0);
+        kit.window_radius = px(0.0);
     });
 }

@@ -390,7 +390,6 @@ impl GridView {
                     .h(px(VALUE_FILTER_ROW_HEIGHT))
                     .px_2()
                     .flex_none()
-                    .rounded_sm()
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(move |_event, _window, cx| {
@@ -463,7 +462,6 @@ impl GridView {
                     .justify_center()
                     .w(px(16.0))
                     .h(px(16.0))
-                    .rounded_sm()
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(cx.listener(|this, _event, _window, cx| {
@@ -580,7 +578,6 @@ impl GridView {
             .justify_center()
             .h(px(20.0))
             .px_1()
-            .rounded_sm()
             .flex_none()
             .text_size(px(11.0))
             .text_color(rgb(theme.text))

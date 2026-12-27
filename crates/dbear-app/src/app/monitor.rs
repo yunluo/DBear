@@ -1049,7 +1049,6 @@ impl AppView {
                     .w(relative(0.48))
                     .min_w(px(320.0))
                     .border_1()
-                    .rounded(px(6.0))
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.dialog_face))
                     .p_3()

@@ -322,7 +322,6 @@ impl AppView {
                 column.child(
                     div()
                         .w_full()
-                        .rounded(px(6.0))
                         .border_1()
                         .border_color(rgb(theme.danger))
                         .bg(rgb(theme.dialog_face))
@@ -545,7 +544,6 @@ impl AppView {
             .child(
                 div()
                     .w_full()
-                    .rounded(px(6.0))
                     .border_1()
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.dialog_face))

@@ -441,7 +441,6 @@ impl AppView {
             .h(px(20.0))
             .px_1p5()
             .flex_none()
-            .rounded(px(4.0))
             .cursor_pointer()
             .text_color(rgb(if active {
                 theme.brand
@@ -680,7 +679,6 @@ impl AppView {
             .w(px(20.0))
             .h(px(20.0))
             .flex_none()
-            .rounded(px(4.0))
             .cursor_pointer()
             .text_color(rgb(theme.text_muted))
             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -745,7 +743,6 @@ impl AppView {
             .w(px(18.0))
             .h(px(18.0))
             .flex_none()
-            .rounded(px(4.0))
             .cursor_pointer()
             .text_color(rgb(theme.text_muted))
             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -807,7 +804,6 @@ impl AppView {
             .gap_1()
             .h(px(20.0))
             .px_2()
-            .rounded(px(4.0))
             .text_size(px(11.5))
             .cursor_pointer()
             .when(active, move |style| {
@@ -839,7 +835,6 @@ impl AppView {
                     .justify_center()
                     .w(px(13.0))
                     .h(px(13.0))
-                    .rounded(px(3.0))
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         cx.stop_propagation();
@@ -897,7 +892,6 @@ impl AppView {
             .h(px(20.0))
             .px_2()
             .max_w(px(200.0))
-            .rounded(px(4.0))
             .text_size(px(11.5))
             .cursor_pointer()
             .when(active, move |style| {
@@ -1065,7 +1059,6 @@ impl AppView {
                         .gap_1()
                         .h(px(20.0))
                         .px_2()
-                        .rounded(px(4.0))
                         .text_size(px(11.5))
                         .cursor_pointer()
                         .when(active, move |style| {
@@ -1257,7 +1250,6 @@ impl AppView {
                             .flex_none()
                             .h(px(20.0))
                             .px_2()
-                            .rounded(px(4.0))
                             .text_size(px(11.5))
                             .text_color(rgb(theme.text_muted))
                             .cursor_pointer()
@@ -1294,7 +1286,6 @@ impl AppView {
             .gap_1()
             .px_2()
             .h(px(24.0))
-            .rounded_sm()
             .text_size(px(12.0))
             .text_color(rgb(color))
             .when(enabled, move |style| {

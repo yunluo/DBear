@@ -1120,7 +1120,6 @@ impl TableDesignView {
                         .flex_none()
                         .w(px(24.0))
                         .h(px(22.0))
-                        .rounded_sm()
                         .border_1()
                         .border_color(rgb(theme.border))
                         .bg(rgb(theme.button_bg))
@@ -1245,7 +1244,6 @@ impl TableDesignView {
             .flex_none()
             .w(px(20.0))
             .h(px(20.0))
-            .rounded_sm()
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
             .tooltip(ui::text_tooltip(
@@ -1409,7 +1407,6 @@ impl TableDesignView {
                     .justify_center()
                     .w(px(20.0))
                     .h(px(20.0))
-                    .rounded_sm()
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
                     .tooltip(ui::text_tooltip(t!("design.enum_add_value").to_string()))
@@ -1476,7 +1473,6 @@ impl TableDesignView {
                             .flex_none()
                             .w(px(20.0))
                             .h(px(20.0))
-                            .rounded_sm()
                             .cursor_pointer()
                             .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
                             .tooltip(ui::text_tooltip(t!("design.enum_del_value").to_string()))
@@ -2904,7 +2900,6 @@ impl TableDesignView {
                     .min_h(px(0.0))
                     .border_1()
                     .border_color(rgb(theme.border))
-                    .rounded(px(4.0))
                     .overflow_hidden()
                     .child(editor),
             )
@@ -3012,7 +3007,6 @@ impl TableDesignView {
                     .h(px(TYPE_OPTION_HEIGHT))
                     .px_2()
                     .flex_none()
-                    .rounded_sm()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.brand))
                     .cursor_pointer()
@@ -3055,7 +3049,6 @@ impl TableDesignView {
                     .h(px(TYPE_OPTION_HEIGHT))
                     .px_2()
                     .flex_none()
-                    .rounded_sm()
                     .text_size(px(12.0))
                     .cursor_pointer()
                     // The keyboard highlight (Up/Down) reads like a hover on the other rows; the
@@ -3099,7 +3092,6 @@ impl TableDesignView {
             .left(anchor.x)
             .top(anchor.y)
             .w(px(FIELD_TYPE_WIDTH))
-            .rounded_md()
             .overflow_hidden()
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                 // A press in the editable cell itself (positioning the caret in the field) must not
@@ -3411,7 +3403,6 @@ impl TableDesignView {
                         .gap_2()
                         .flex_none()
                         .h_full()
-                        .rounded_sm()
                         .cursor_pointer()
                         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                         .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -3446,7 +3437,6 @@ impl TableDesignView {
                         .w(px(INDEX_FIELD_OPTION_WIDTH))
                         .h(px(18.0))
                         .flex_none()
-                        .rounded(px(4.0))
                         .border_1()
                         .border_color(rgb(theme.border))
                         .bg(rgb(theme.input_bg))
@@ -3507,7 +3497,6 @@ impl TableDesignView {
                     .justify_center()
                     .h(px(20.0))
                     .px_2()
-                    .rounded_sm()
                     .flex_none()
                     .text_size(px(11.0))
                     .text_color(rgb(theme.text))

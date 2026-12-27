@@ -1166,7 +1166,6 @@ impl GridView {
                 0.0
             }))
             .w(px(460.0))
-            .rounded(px(3.0))
             .child(search_row);
         if self.find_replace_open && editable {
             let mut replace_row = div()
@@ -1494,8 +1493,7 @@ fn find_icon_button(
         .justify_center()
         .w(px(20.0))
         .h(px(20.0))
-        .flex_none()
-        .rounded(px(3.0));
+        .flex_none();
     if enabled {
         button = button
             .cursor_pointer()

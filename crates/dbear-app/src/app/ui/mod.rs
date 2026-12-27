@@ -328,7 +328,6 @@ pub(super) fn plain_button(
         .items_center()
         .px_2()
         .py_1()
-        .rounded_sm()
         .text_size(px(12.0))
         .text_color(rgb(color))
         .when(enabled, move |button| {
@@ -360,7 +359,7 @@ pub(super) fn main_separator(theme: Theme, height: f32) -> impl IntoElement {
     separator(theme, height)
 }
 
-/// A stateless shadcn check box: 14px, 3px radius, primary fill when checked. It is drawn
+/// A stateless check box: 14px square box, primary fill when checked. It is drawn
 /// rather than using the kit's `Checkbox` because these appear inside rows that own the click
 /// and must keep their exact size (and a stateful element would need a unique id per row).
 pub(super) fn checkbox_box(checked: bool, theme: Theme) -> impl IntoElement {
@@ -372,7 +371,6 @@ pub(super) fn checkbox_box(checked: bool, theme: Theme) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(3.0))
         .border_1()
         .border_color(rgb(if checked { theme.primary } else { theme.border }))
         .bg(rgb(if checked {
@@ -434,7 +432,6 @@ pub(super) fn popup_panel(theme: Theme) -> Div {
         .occlude()
         .flex()
         .flex_col()
-        .rounded(px(8.0))
         .bg(rgb(theme.dialog_bg))
         .border_1()
         .border_color(rgb(theme.border))
@@ -467,7 +464,6 @@ pub(super) fn busy_overlay(
                 .gap_2()
                 .px_5()
                 .py_4()
-                .rounded(px(10.0))
                 .bg(rgb(theme.dialog_bg))
                 .border_1()
                 .border_color(rgb(theme.border))
@@ -596,7 +592,6 @@ pub(super) fn vscrollbar_track(
                 .top(relative(thumb_top))
                 .w(px(10.0))
                 .h(relative(thumb_len))
-                .rounded(px(5.0))
                 .bg(rgb(theme.scroll_thumb)),
         )
 }
@@ -626,7 +621,6 @@ pub(super) fn hscrollbar_track(
                 .top(px(2.0))
                 .w(relative(thumb_len))
                 .h(px(10.0))
-                .rounded(px(5.0))
                 .bg(rgb(theme.scroll_thumb)),
         )
 }

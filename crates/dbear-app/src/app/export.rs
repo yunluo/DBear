@@ -2783,7 +2783,6 @@ pub(super) fn export_small_button(
         .w(px(22.0))
         .h(px(20.0))
         .flex_none()
-        .rounded(px(3.0))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.button_bg))

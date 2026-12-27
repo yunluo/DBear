@@ -110,7 +110,6 @@ impl AppView {
             .h(px(20.0))
             .px(px(8.0))
             .flex_none()
-            .rounded(px(4.0))
             .cursor_pointer()
             .text_size(px(12.5))
             .text_color(rgb(theme.text))

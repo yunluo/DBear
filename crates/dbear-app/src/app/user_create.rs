@@ -120,7 +120,6 @@ impl Render for PrivilegeTooltip {
             .max_w(px(320.0))
             .px_2()
             .py_1()
-            .rounded_sm()
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
@@ -1177,7 +1176,6 @@ fn securable_state_box(checked: bool, denied: bool, theme: Theme) -> AnyElement 
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(3.0))
             .border_1()
             .border_color(rgb(theme.danger))
             .bg(rgb(theme.danger))
@@ -3596,7 +3594,6 @@ impl AppView {
             .flex_col()
             .max_h(px(360.0))
             .overflow_y_scroll()
-            .rounded(px(6.0))
             .bg(rgb(0x0d1117))
             .p_3();
         for line in preview.lines() {
@@ -3646,7 +3643,6 @@ impl AppView {
             .bg(rgb(theme.dialog_bg))
             .border_1()
             .border_color(rgb(theme.border))
-            .rounded(px(8.0))
             .shadow(ui::dialog_shadow())
             .child(header)
             .child(code)
@@ -3709,7 +3705,6 @@ impl AppView {
             .bg(rgb(theme.dialog_bg))
             .border_1()
             .border_color(rgb(theme.border))
-            .rounded(px(8.0))
             .shadow(ui::dialog_shadow())
             .child(
                 div()
@@ -3916,7 +3911,6 @@ impl AppView {
                         .justify_center()
                         .h(px(20.0))
                         .px_2()
-                        .rounded(px(4.0))
                         .text_size(px(11.0))
                         .bg(rgb(theme.button_bg))
                         .border_1()
@@ -4361,7 +4355,6 @@ impl AppView {
                     .justify_center()
                     .h(px(24.0))
                     .px_3()
-                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .cursor_pointer()
                     .when(active, move |style| {
@@ -4666,7 +4659,6 @@ impl AppView {
                 .h(px(34.0))
                 .px_2()
                 .flex_none()
-                .rounded(px(4.0))
                 .cursor_pointer()
                 .when(active, move |style| style.bg(rgb(theme.tree_selected_bg)))
                 .when(!active, move |style| {
@@ -4706,7 +4698,6 @@ impl AppView {
                         .flex_none()
                         .px_2()
                         .py_0p5()
-                        .rounded(px(9.0))
                         .text_size(px(10.5))
                         .bg(rgb(theme.tree_hover_bg))
                         .text_color(rgb(theme.primary))
@@ -4814,7 +4805,6 @@ impl AppView {
                     .justify_center()
                     .h(px(24.0))
                     .px_3()
-                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .cursor_pointer()
                     .when(active, move |style| {
@@ -4906,7 +4896,6 @@ impl AppView {
                     .justify_center()
                     .h(px(28.0))
                     .px_3()
-                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .cursor_pointer()
                     .when(active, move |style| {
@@ -5130,7 +5119,6 @@ impl AppView {
                     .h(px(28.0))
                     .px_2()
                     .flex_none()
-                    .rounded(px(4.0))
                     .cursor_pointer()
                     .when(active, move |style| style.bg(rgb(theme.tree_selected_bg)))
                     .when(!active, move |style| {
@@ -5206,7 +5194,6 @@ impl AppView {
                     .justify_center()
                     .h(px(24.0))
                     .px_3()
-                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .cursor_pointer()
                     .when(active, move |style| {
@@ -5263,7 +5250,6 @@ impl AppView {
                 .h(px(24.0))
                 .px_2()
                 .flex_none()
-                .rounded(px(4.0))
                 .cursor_pointer()
                 .when(is_active, move |style| {
                     style.bg(rgb(theme.tree_selected_bg))
@@ -5510,7 +5496,6 @@ impl AppView {
                 .h(px(CREATE_ROW_HEIGHT))
                 .px_2()
                 .flex_none()
-                .rounded(px(4.0))
                 .cursor_pointer()
                 .when(is_active, move |style| {
                     style.bg(rgb(theme.tree_selected_bg))
@@ -5554,7 +5539,6 @@ impl AppView {
                         .flex_none()
                         .px_2()
                         .py_0p5()
-                        .rounded(px(9.0))
                         .text_size(px(10.5))
                         .bg(rgb(theme.tree_hover_bg))
                         .text_color(rgb(theme.primary))
@@ -5650,7 +5634,6 @@ impl AppView {
                 .h(px(34.0))
                 .px_2()
                 .flex_none()
-                .rounded(px(4.0))
                 .cursor_pointer()
                 .when(active, move |style| style.bg(rgb(theme.tree_selected_bg)))
                 .when(!active, move |style| {
@@ -5692,7 +5675,6 @@ impl AppView {
                         .flex_none()
                         .px_2()
                         .py_0p5()
-                        .rounded(px(9.0))
                         .text_size(px(10.5))
                         .bg(rgb(theme.tree_hover_bg))
                         .text_color(rgb(theme.primary))

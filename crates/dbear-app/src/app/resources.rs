@@ -1496,7 +1496,6 @@ impl AppView {
             .w_full()
             .h(px(RESOURCES_ROW_HEIGHT))
             .px_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, |style| {
@@ -1611,7 +1610,6 @@ impl AppView {
             .h(px(RESOURCES_ROW_HEIGHT))
             .pl(indent)
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, |style| {
@@ -1708,7 +1706,6 @@ impl AppView {
             .h(px(RESOURCES_ROW_HEIGHT))
             .pl(indent)
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, |style| {
@@ -1808,7 +1805,6 @@ impl AppView {
             .h(px(RESOURCES_ROW_HEIGHT))
             .pl(indent)
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, |style| {
@@ -1936,7 +1932,6 @@ impl AppView {
             .h(px(RESOURCES_ROW_HEIGHT))
             .pl(indent)
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, |style| {
@@ -2026,7 +2021,6 @@ impl AppView {
             .h(px(RESOURCES_ROW_HEIGHT))
             .pl(indent)
             .pr_2()
-            .rounded_sm()
             .cursor_pointer()
             .overflow_hidden()
             .when(selected, |style| {
@@ -2387,7 +2381,6 @@ impl AppView {
                                 .min_h(px(120.0))
                                 .w_full()
                                 .border_1()
-                                .rounded(px(4.0))
                                 .border_color(rgb(theme.border))
                                 .overflow_hidden()
                                 .children(sql_editor),
@@ -2524,7 +2517,6 @@ impl AppView {
                                 .flex_none()
                                 .px_1()
                                 .py_0p5()
-                                .rounded(px(3.0))
                                 .text_size(px(11.0))
                                 .text_color(rgb(theme.text_muted))
                                 .child(SharedString::from(binding_label)),
@@ -2535,7 +2527,6 @@ impl AppView {
                             .flex_none()
                             .px_1()
                             .py_0p5()
-                            .rounded(px(3.0))
                             .text_size(px(11.0))
                             .text_color(rgb(theme.text_muted))
                             .border_1()
@@ -2589,7 +2580,6 @@ impl AppView {
                                     .w_full()
                                     .min_h(px(280.0))
                                     .border_1()
-                                    .rounded(px(4.0))
                                     .border_color(rgb(theme.border))
                                     .bg(rgb(theme.dialog_face))
                                     .p_3()
@@ -2607,7 +2597,6 @@ impl AppView {
                                 div()
                                     .w_full()
                                     .border_1()
-                                    .rounded(px(4.0))
                                     .border_color(rgb(theme.border))
                                     .p_2()
                                     .text_size(px(12.0))

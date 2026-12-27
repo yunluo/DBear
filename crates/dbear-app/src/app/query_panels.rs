@@ -1005,7 +1005,6 @@ impl AppView {
             .w(px(24.0))
             .h(px(24.0))
             .flex_none()
-            .rounded(px(4.0))
             .when(active, move |style| style.bg(rgb(theme.brand_muted)))
             .when(!active && enabled, move |style| {
                 style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -1094,7 +1093,6 @@ impl AppView {
                             .justify_center()
                             .w(px(14.0))
                             .h(px(14.0))
-                            .rounded(px(3.0))
                             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                             .on_click(cx.listener(move |this, _event, _window, cx| {
                                 this.close_sql_extra_panel(query_index, panel, cx);
@@ -1494,7 +1492,6 @@ impl AppView {
                 .gap_1()
                 .px_1()
                 .py_0p5()
-                .rounded(px(3.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                 .on_click(cx.listener(move |this, _event, window, cx| {

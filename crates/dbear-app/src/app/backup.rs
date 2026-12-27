@@ -4563,7 +4563,6 @@ pub(super) fn backup_error_banner(error: String, theme: Theme) -> impl IntoEleme
         .px_3()
         .py_2()
         .flex_none()
-        .rounded(px(6.0))
         .border_1()
         .border_color(rgb(theme.danger))
         .bg(rgba((theme.danger << 8) | 0x14))
@@ -4599,7 +4598,6 @@ pub(super) fn backup_link_button(
         .h(px(20.0))
         .px_1()
         .flex_none()
-        .rounded_sm()
         .text_size(px(12.0))
         .text_color(rgb(theme.text_muted))
         .cursor_pointer()
@@ -4860,7 +4858,6 @@ pub(super) fn render_object_picker(
                     .h(px(28.0))
                     .px_2()
                     .mx_1()
-                    .rounded_sm()
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(cx.listener(move |this, _event, _window, cx| match action {
@@ -4896,7 +4893,6 @@ pub(super) fn render_object_picker(
                         .pl(px(30.0))
                         .pr_2()
                         .mx_1()
-                        .rounded_sm()
                         .cursor_pointer()
                         .when(selected, move |style| {
                             style
@@ -4947,7 +4943,6 @@ pub(super) fn render_object_picker(
         .min_h(px(0.0))
         .mx_4()
         .mb_3()
-        .rounded(px(8.0))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.dialog_bg))
@@ -5037,7 +5032,6 @@ pub(super) fn render_backup_log(
         .min_h(px(0.0))
         .mx_4()
         .mb_3()
-        .rounded(px(8.0))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.dialog_bg))
@@ -5052,15 +5046,8 @@ pub(super) fn render_backup_log(
                 .mt_3()
                 .mb_3()
                 .flex_none()
-                .rounded(px(9999.0))
                 .bg(rgb(theme.scroll_track))
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(progress))
-                        .rounded(px(9999.0))
-                        .bg(rgb(0x22b14c)),
-                ),
+                .child(div().h_full().w(gpui::relative(progress)).bg(rgb(0x22b14c))),
         )
         .into_any_element()
 }
@@ -5129,7 +5116,6 @@ pub(super) fn render_log_lines(
         .flex_1()
         .min_h(px(0.0))
         .mx_3()
-        .rounded(px(6.0))
         .border_1()
         .border_color(rgb(theme.border))
         .overflow_hidden();

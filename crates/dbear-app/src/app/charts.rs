@@ -443,12 +443,7 @@ fn sampled_labels(labels: &[String], max_labels: usize) -> Vec<String> {
 }
 
 fn swatch(color: u32) -> Div {
-    div()
-        .w(px(8.0))
-        .h(px(8.0))
-        .flex_none()
-        .rounded(px(2.0))
-        .bg(rgb(color))
+    div().w(px(8.0)).h(px(8.0)).flex_none().bg(rgb(color))
 }
 
 /// Render `data` as a chart. `height` is the plot canvas height in pixels; legends add their own

@@ -1020,7 +1020,6 @@ impl AppView {
             .justify_between()
             .w_full()
             .px_4()
-            .rounded(px(8.0))
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.input_bg))
@@ -1086,7 +1085,6 @@ impl AppView {
                     .justify_between()
                     .h(px(32.0))
                     .px_3()
-                    .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -1441,7 +1439,6 @@ impl AppView {
                         .w_full()
                         .px_4()
                         .py_4()
-                        .rounded(px(8.0))
                         .border_1()
                         .border_color(rgb(theme.border))
                         .text_size(px(12.5))
@@ -1490,7 +1487,6 @@ impl AppView {
                         .items_center()
                         .h(px(24.0))
                         .px_2()
-                        .rounded(px(6.0))
                         .border_1()
                         .border_color(rgb(if only_selected {
                             theme.primary
@@ -1546,7 +1542,6 @@ impl AppView {
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(px(6.0))
                     .border_1()
                     .border_color(rgb(theme.danger))
                     .text_size(px(12.0))
@@ -1567,7 +1562,6 @@ impl AppView {
             // behind it. `BlockMouse` makes everything behind the list decline the gesture.
             .occlude()
             .p_1()
-            .rounded(px(8.0))
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.input_bg));
@@ -1609,7 +1603,6 @@ impl AppView {
                     .min_w(px(0.0))
                     .h_full()
                     .px_2()
-                    .rounded(px(5.0))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         if let Some(form) = this.form.as_mut() {
@@ -1653,7 +1646,6 @@ impl AppView {
                     .flex_none()
                     .w_full()
                     .h(px(28.0))
-                    .rounded(px(5.0))
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .child(toggle_part);
 
@@ -1667,7 +1659,6 @@ impl AppView {
                             .w(px(22.0))
                             .h(px(22.0))
                             .mr_1()
-                            .rounded(px(4.0))
                             .flex_none()
                             .cursor_pointer()
                             .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
@@ -1744,7 +1735,6 @@ impl AppView {
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(px(6.0))
                     .border_1()
                     .border_color(rgb(theme.warning))
                     .child(
@@ -1890,7 +1880,6 @@ impl AppView {
             .justify_between()
             .w_full()
             .px_4()
-            .rounded(px(8.0))
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.input_bg))
@@ -1945,7 +1934,6 @@ impl AppView {
                     .justify_between()
                     .h(px(32.0))
                     .px_3()
-                    .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -2094,7 +2082,6 @@ impl AppView {
                         .gap_2()
                         .w_full()
                         .py_8()
-                        .rounded(px(10.0))
                         .border_1()
                         .border_color(rgb(theme.border))
                         .child(
@@ -2145,7 +2132,6 @@ impl AppView {
             .flex_row()
             .items_center()
             .w_full()
-            .rounded(px(9.0))
             .bg(rgb(theme.tree_hover_bg))
             .p_1();
 
@@ -2159,7 +2145,6 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .h(px(32.0))
-                    .rounded(px(7.0))
                     .cursor_pointer()
                     .text_size(px(12.5))
                     .text_color(rgb(if active { theme.text } else { theme.text_muted }))
@@ -2232,7 +2217,6 @@ impl AppView {
             .flex_col()
             .gap_3()
             .p_3()
-            .rounded(px(10.0))
             .border_1()
             .border_color(rgb(theme.border));
 
@@ -2342,7 +2326,6 @@ impl AppView {
                                     .h(px(32.0))
                                     .px_4()
                                     .flex_none()
-                                    .rounded(px(8.0))
                                     .border_1()
                                     .border_color(rgb(theme.border))
                                     .bg(rgb(theme.dialog_bg))
@@ -2396,7 +2379,6 @@ impl AppView {
             .justify_between()
             .w_full()
             .px_4()
-            .rounded(px(8.0))
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.input_bg))
@@ -2455,7 +2437,6 @@ impl AppView {
                     .justify_between()
                     .h(px(32.0))
                     .px_3()
-                    .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -2628,7 +2609,6 @@ impl AppView {
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(px(10.0))
                     .border_1()
                     .border_color(rgb(theme.border))
                     .cursor_pointer()
@@ -2689,7 +2669,6 @@ impl AppView {
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(px(10.0))
                     .border_1()
                     .border_color(rgb(theme.border))
                     .child(
@@ -2733,7 +2712,6 @@ impl AppView {
                                 .justify_center()
                                 .h(px(26.0))
                                 .px(px(12.0))
-                                .rounded(px(6.0))
                                 .border_1()
                                 .border_color(rgb(if active {
                                     theme.primary
@@ -3240,7 +3218,6 @@ fn file_row(
                 .h(px(32.0))
                 .px_4()
                 .flex_none()
-                .rounded(px(8.0))
                 .border_1()
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.dialog_bg))
@@ -3285,7 +3262,6 @@ fn engine_folder_row(
                 .h(px(32.0))
                 .px_4()
                 .flex_none()
-                .rounded(px(8.0))
                 .border_1()
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.dialog_bg))
@@ -3329,7 +3305,6 @@ fn database_file_row(
                 .h(px(32.0))
                 .px_4()
                 .flex_none()
-                .rounded(px(8.0))
                 .border_1()
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.dialog_bg))
@@ -3361,7 +3336,6 @@ fn hop_chain(form: &ConnectionForm, relay: String, theme: Theme) -> impl IntoEle
         .w_full()
         .px_3()
         .py_2()
-        .rounded(px(10.0))
         .border_1()
         .border_color(rgb(theme.border))
         .child(
@@ -3390,7 +3364,6 @@ fn hop_chain(form: &ConnectionForm, relay: String, theme: Theme) -> impl IntoEle
                 .items_center()
                 .h(px(24.0))
                 .px_3()
-                .rounded(px(6.0))
                 .bg(rgb(theme.primary))
                 .text_size(px(11.5))
                 .text_color(rgb(theme.primary_foreground))
@@ -3415,7 +3388,6 @@ fn small_pill(text: String, theme: Theme) -> impl IntoElement {
         .items_center()
         .h(px(20.0))
         .px_2()
-        .rounded(px(5.0))
         .bg(rgb(theme.tree_hover_bg))
         .text_size(px(11.0))
         .text_color(rgb(theme.text_muted))
@@ -3431,7 +3403,6 @@ fn warning_pill(text: String, theme: Theme) -> impl IntoElement {
         .gap_1()
         .h(px(20.0))
         .px_2()
-        .rounded(px(5.0))
         .border_1()
         .border_color(rgb(theme.warning))
         .text_size(px(11.0))
@@ -3463,7 +3434,6 @@ fn advanced_card(
         .flex_1()
         .px_3()
         .py_2()
-        .rounded(px(10.0))
         .border_1()
         .border_color(rgb(theme.border))
         .child(
@@ -3518,7 +3488,6 @@ fn ghost_button(
         .items_center()
         .h(px(28.0))
         .px_3()
-        .rounded(px(6.0))
         .cursor_pointer()
         .text_size(px(12.5))
         .text_color(rgb(theme.text_muted))
@@ -3544,7 +3513,6 @@ fn db_action_button(
         .items_center()
         .h(px(24.0))
         .px_2()
-        .rounded(px(6.0))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.dialog_bg))
@@ -3572,7 +3540,6 @@ fn outline_icon_button(
         .gap_2()
         .h(px(28.0))
         .px_3()
-        .rounded(px(6.0))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.dialog_bg))
@@ -3607,7 +3574,6 @@ fn primary_icon_button(
         .gap_2()
         .h(px(28.0))
         .px_3()
-        .rounded(px(6.0))
         .bg(rgb(theme.primary))
         .cursor_pointer()
         .text_size(px(12.5))

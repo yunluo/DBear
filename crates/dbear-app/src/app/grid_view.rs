@@ -1067,7 +1067,6 @@ impl Render for GridView {
             if show_badge {
                 slot = slot
                     .cursor_pointer()
-                    .rounded_sm()
                     .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
                     // The header cell below starts a column drag on left mouse-down; a click on
                     // the badge must not leave that press behind when its click stops propagation.
@@ -1246,7 +1245,6 @@ impl Render for GridView {
                     if show_funnel {
                         funnel = funnel
                             .cursor_pointer()
-                            .rounded_sm()
                             .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
                             .tooltip(ui::text_tooltip(column_menu_hint.clone()))
                             // Do not let the header cell's drag listener treat a funnel click as a
@@ -1386,7 +1384,6 @@ impl Render for GridView {
             if show_badge {
                 slot = slot
                     .cursor_pointer()
-                    .rounded_sm()
                     .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
                         cx.stop_propagation();
@@ -1430,7 +1427,6 @@ impl Render for GridView {
             if self.state.sql.is_none() && self.state.key_status.is_none() {
                 funnel = funnel
                     .cursor_pointer()
-                    .rounded_sm()
                     .hover(move |style| style.bg(rgb(theme.tree_selected_bg)))
                     .tooltip(ui::text_tooltip(filter_column.clone()))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -2232,7 +2228,6 @@ impl Render for GridView {
                                                 .flex_none()
                                                 .w(px(grid_complex::COMPLEX_EXPANDER_WIDTH))
                                                 .h(px(15.0))
-                                                .rounded(px(2.0))
                                                 .cursor_pointer()
                                                 .tooltip(ui::text_tooltip(hint))
                                                 .hover(move |style| {
@@ -2680,7 +2675,6 @@ impl Render for GridView {
                                         .w(px(13.0))
                                         .h(px(13.0))
                                         .mr(px(2.0))
-                                        .rounded(px(2.0))
                                         .cursor_pointer()
                                         .tooltip(ui::text_tooltip(hint))
                                         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -3000,7 +2994,6 @@ impl Render for GridView {
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .rounded(px(2.0))
                                         .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                                         .tooltip(ui::text_tooltip(fk_goto_hint.clone()))
                                         .on_mouse_down(

@@ -245,7 +245,6 @@ pub(super) fn table_sub_tab_switch(
         .justify_center()
         .h(px(18.0))
         .px(px(7.0))
-        .rounded(px(4.0))
         .text_size(px(11.5))
         .when(properties_active, move |style| {
             style
@@ -272,7 +271,6 @@ pub(super) fn table_sub_tab_switch(
         .justify_center()
         .h(px(18.0))
         .px(px(7.0))
-        .rounded(px(4.0))
         .text_size(px(11.5))
         .when(data_active, move |style| {
             style
@@ -300,7 +298,6 @@ pub(super) fn table_sub_tab_switch(
         .p_0p5()
         .h(px(20.0))
         .flex_none()
-        .rounded(px(5.0))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.input_bg))
@@ -7220,7 +7217,6 @@ impl AppView {
             .w(px(20.0))
             .h(px(18.0))
             .flex_none()
-            .rounded(px(2.0))
             .cursor_pointer()
             .text_color(rgb(color))
             .when(open, move |style| style.bg(rgb(theme.tree_selected_bg)))

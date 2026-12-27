@@ -118,7 +118,6 @@ pub(super) fn key_type_badge(kind: &str, theme: Theme) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .rounded_sm()
         .border_1()
         .border_color(rgb(color))
         .text_size(px(9.0))
@@ -472,7 +471,6 @@ impl AppView {
                     .pl_2()
                     .pr_1()
                     .py_0p5()
-                    .rounded_sm()
                     .border_1()
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.toolbar_bg))
@@ -487,7 +485,6 @@ impl AppView {
                             .justify_center()
                             .w(px(14.0))
                             .h(px(14.0))
-                            .rounded_sm()
                             .cursor_pointer()
                             .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                             .on_click(cx.listener(move |this, _event, _window, cx| {

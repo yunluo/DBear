@@ -780,7 +780,6 @@ impl AppView {
                     .mx_4()
                     .mt_3()
                     .mb_3()
-                    .rounded(px(8.0))
                     .border_1()
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.dialog_bg))
@@ -794,15 +793,8 @@ impl AppView {
                             .mt_3()
                             .mb_3()
                             .flex_none()
-                            .rounded(px(9999.0))
                             .bg(rgb(theme.scroll_track))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(gpui::relative(progress))
-                                    .rounded(px(9999.0))
-                                    .bg(rgb(0x22b14c)),
-                            ),
+                            .child(div().h_full().w(gpui::relative(progress)).bg(rgb(0x22b14c))),
                     )
                     .into_any_element()
             }
@@ -922,7 +914,6 @@ fn file_field(
             .w(px(28.0))
             .h(px(24.0))
             .flex_none()
-            .rounded(px(4.0))
             .border_1()
             .border_color(rgb(theme.border))
             .cursor_pointer()

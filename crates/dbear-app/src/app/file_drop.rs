@@ -432,7 +432,6 @@ impl AppView {
                     .w(px(420.0))
                     .px_8()
                     .py_10()
-                    .rounded(px(14.0))
                     .border_2()
                     .border_color(rgb(theme.brand))
                     .bg(rgb(theme.dialog_bg))

@@ -1485,7 +1485,6 @@ impl AppView {
                     .w_full()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(6.0))
                     .border_1()
                     .border_color(rgb(theme.danger))
                     .text_size(px(11.5))
@@ -1530,7 +1529,6 @@ impl AppView {
                     .w_full()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(6.0))
                     .border_1()
                     .border_color(rgb(color))
                     .text_size(px(11.5))
@@ -1550,7 +1548,6 @@ impl AppView {
                     .max_h(px(84.0))
                     .overflow_y_scroll()
                     .track_scroll(&dialog.log_scroll)
-                    .rounded(px(6.0))
                     .border_1()
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.input_bg))
@@ -1769,7 +1766,6 @@ fn optimize_chip(id: SharedString, label: String, active: bool, theme: Theme) ->
         .justify_center()
         .h(px(24.0))
         .px(px(9.0))
-        .rounded(px(5.0))
         .border_1()
         .border_color(rgb(if active { theme.primary } else { theme.border }))
         .when(active, move |style| {
@@ -1795,7 +1791,6 @@ fn optimize_badge(label: String, color: u32) -> impl IntoElement {
         .flex_none()
         .h(px(18.0))
         .px(px(6.0))
-        .rounded(px(4.0))
         .bg(rgb(color))
         .text_color(rgb(crate::theme::on_color(color)))
         .text_size(px(10.5))
@@ -1906,7 +1901,6 @@ fn optimize_finding_row(
         .min_w(px(0.0))
         .px(px(10.0))
         .py(px(8.0))
-        .rounded(px(6.0))
         .border_1()
         .border_color(rgb(if checked { theme.primary } else { theme.border }))
         .bg(rgb(theme.dialog_face));
@@ -1962,7 +1956,6 @@ fn optimize_confirm_body(actions: &[SuggestedAction], theme: Theme) -> Div {
                 .min_w(px(0.0))
                 .px(px(10.0))
                 .py(px(8.0))
-                .rounded(px(6.0))
                 .border_1()
                 .border_color(rgb(if action.is_heavy() {
                     theme.danger
@@ -2091,7 +2084,6 @@ fn optimize_executing_body(
             .max_h(px(260.0))
             .overflow_y_scroll()
             .track_scroll(log_scroll)
-            .rounded(px(6.0))
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.input_bg))

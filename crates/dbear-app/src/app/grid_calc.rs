@@ -554,7 +554,7 @@ impl GridView {
                 .field_width(132.0)
                 .height(22.0)
                 .text_size(11.0)
-                .radius(6.0)
+                .radius(0.0)
                 .on_select(Rc::new(move |value, _window, cx| {
                     let function = CalcFunction::from_id(value);
                     let _ = weak.update(cx, |grid, cx| grid.calc_add_function(function, cx));
@@ -741,7 +741,6 @@ impl GridView {
             .flex_none()
             .h(px(22.0))
             .px(px(5.0))
-            .rounded_sm()
             .cursor_pointer()
             .tooltip(ui::text_tooltip(hint))
             .when(checked, move |style| style.bg(rgb(theme.brand_muted)))

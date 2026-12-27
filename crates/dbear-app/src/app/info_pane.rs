@@ -2520,7 +2520,6 @@ impl AppView {
                 .justify_center()
                 .w(px(28.0))
                 .h(px(22.0))
-                .rounded_sm()
                 .cursor_pointer()
                 .when(active, |style| style.bg(rgb(theme.button_bg)))
                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
@@ -2701,7 +2700,6 @@ impl AppView {
                     .gap_1()
                     .h(px(24.0))
                     .px_2()
-                    .rounded_sm()
                     .cursor_pointer()
                     .when(running, |style| style.cursor_default())
                     .when(dirty && !running, |style| {
@@ -2735,7 +2733,6 @@ impl AppView {
                 .justify_center()
                 .w(px(26.0))
                 .h(px(24.0))
-                .rounded_sm()
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
                 .child(svg().path(icon).w(px(14.0)).h(px(14.0)))
@@ -3543,7 +3540,6 @@ fn render_row_form(
                             .flex_none()
                             .px_2()
                             .py_0p5()
-                            .rounded_sm()
                             .cursor_pointer()
                             .text_size(px(10.0))
                             .when(active, move |chip| {
@@ -3567,7 +3563,6 @@ fn render_row_form(
                         .flex_none()
                         .px_2()
                         .py_0p5()
-                        .rounded_sm()
                         .bg(rgb(theme.button_bg))
                         .text_size(px(10.0))
                         .text_color(rgb(theme.text_muted))
@@ -3689,7 +3684,6 @@ fn render_row_form(
                         .min_h(px(0.0))
                         .border_1()
                         .border_color(rgb(theme.border))
-                        .rounded_md()
                         .overflow_hidden()
                         .child(editor),
                 );
@@ -3837,7 +3831,6 @@ fn render_form_field(
                 editor = editor
                     .flex()
                     .flex_col()
-                    .rounded_sm()
                     .border_1()
                     .border_color(rgb(theme.button_border))
                     .bg(rgb(theme.input_bg))
@@ -3846,7 +3839,6 @@ fn render_form_field(
                     .child(div().flex_1().min_h(px(0.0)).p_1().child(input.element()));
             } else if multiline {
                 editor = editor
-                    .rounded_sm()
                     .border_1()
                     .border_color(rgb(theme.button_border))
                     .bg(rgb(theme.input_bg))
@@ -3906,13 +3898,7 @@ fn form_resize_grip(theme: Theme, col: usize, pane: &WeakEntity<InfoPane>) -> St
         .w_full()
         .h(px(7.0))
         .cursor_row_resize()
-        .child(
-            div()
-                .w(px(28.0))
-                .h(px(2.0))
-                .rounded_full()
-                .bg(rgb(theme.border)),
-        )
+        .child(div().w(px(28.0)).h(px(2.0)).bg(rgb(theme.border)))
         .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
             let y = f32::from(event.position.y);
             let _ = weak.update(cx, |pane, cx| pane.start_form_resize(col, y, cx));
@@ -3982,7 +3968,6 @@ fn form_picker_toggle(
         .justify_center()
         .w(px(24.0))
         .h(px(24.0))
-        .rounded_sm()
         .cursor_pointer()
         .border_1()
         .border_color(rgb(theme.button_border))
@@ -4041,7 +4026,6 @@ fn render_form_picker(
             div()
                 .id("info-form-date-today")
                 .px_1()
-                .rounded_sm()
                 .text_size(px(11.0))
                 .text_color(rgb(theme.text))
                 .cursor_pointer()
@@ -4089,7 +4073,6 @@ fn render_form_picker(
         .gap_1()
         .mt_1()
         .p_1()
-        .rounded_md()
         .bg(rgb(theme.dialog_bg))
         .border_1()
         .border_color(rgb(theme.border))
