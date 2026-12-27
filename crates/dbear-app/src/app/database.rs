@@ -937,6 +937,14 @@ impl AppView {
             return None;
         }
         let connection = self.connection_arc(form.connection_index)?;
+        let dialect = self.driver_dialect(form.connection_index);
+        let sqlserver_owner_sql = |name: &str, owner: &str| {
+            format!(
+                "ALTER AUTHORIZATION ON DATABASE::{} TO {}",
+                dialect.quote_identifier(name),
+                dialect.quote_identifier(owner)
+            )
+        };
 
         if form.database_index.is_none() {
             let name = form.name.trim();
@@ -944,13 +952,16 @@ impl AppView {
                 return None;
             }
             let mut sql = connection.create_database_sql(name, &form.options());
-            if let Some(owner) = non_empty_owner(&form.owner) {
+            // PostgreSQL's CREATE DATABASE already carries OWNER in the driver's statement;
+            // ALTER AUTHORIZATION is SQL Server-only syntax.
+            if dialect == DriverDialect::SqlServer
+                && let Some(owner) = non_empty_owner(&form.owner)
+            {
                 if !sql.is_empty() {
                     sql.push('\n');
                 }
-                sql.push_str(&format!(
-                    "ALTER AUTHORIZATION ON DATABASE::[{name}] TO [{owner}];"
-                ));
+                sql.push_str(&sqlserver_owner_sql(name, owner));
+                sql.push(';');
             }
             if sql.is_empty() {
                 return None;
@@ -958,22 +969,25 @@ impl AppView {
             return Some(sql);
         }
 
-        if form.options() == form.original_options() {
+        let options_changed = form.options() != form.original_options();
+        let owner_changed = form.owner != form.original_owner;
+        if !options_changed && !owner_changed {
             return None;
         }
 
-        let sql =
+        let mut script =
             connection.alter_database_sql(&form.name, &form.original_options(), &form.options());
-        if sql.is_empty() {
-            return None;
+        if dialect == DriverDialect::SqlServer
+            && owner_changed
+            && let Some(owner) = non_empty_owner(&form.owner)
+        {
+            if !script.is_empty() {
+                script.push_str("; ");
+            }
+            script.push_str(&sqlserver_owner_sql(&form.name, owner));
         }
-        let owner_changed = form.owner != form.original_owner;
-        let mut script = sql;
-        if owner_changed && let Some(owner) = non_empty_owner(&form.owner) {
-            script.push_str(&format!(
-                "; ALTER AUTHORIZATION ON DATABASE::{} TO [{}]",
-                form.name, owner
-            ));
+        if script.is_empty() {
+            return None;
         }
         Some(script)
     }

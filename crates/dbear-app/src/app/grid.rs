@@ -8,7 +8,23 @@ impl AppView {
             .map(|grid| grid.read(cx).state.id)
     }
 
+    /// Close a data-grid tab, asking first when it holds unsaved edits, inserts or deletes.
     pub(super) fn close_grid(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let Some(grid) = self.grids.get(index) else {
+            return;
+        };
+        let grid = grid.read(cx);
+        if grid.has_pending_edits() {
+            let grid_id = grid.state.id;
+            self.unsaved_confirm = Some(PendingAction::CloseGrid { grid_id });
+            cx.notify();
+            return;
+        }
+        self.close_grid_now(index, cx);
+    }
+
+    /// Close a grid tab unconditionally (guard already passed).
+    pub(super) fn close_grid_now(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         if index >= self.grids.len() {
             return;
         }
@@ -27,6 +43,18 @@ impl AppView {
         }
         self.settle_after_tab_closed(cx);
         cx.notify();
+    }
+
+    /// Close the grid tab identified by its stable id (the deferred close after confirmation).
+    pub(super) fn close_grid_by_id_now(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
+        let Some(index) = self
+            .grids
+            .iter()
+            .position(|grid| grid.read(cx).state.id == grid_id)
+        else {
+            return;
+        };
+        self.close_grid_now(index, cx);
     }
 
     pub(super) fn close_connection_grids(&mut self, connection: &Arc<dyn Connection>, cx: &App) {
@@ -409,6 +437,8 @@ impl GridView {
         let sources: Vec<GridRow> = selected
             .iter()
             .filter_map(|&row| self.row_at(row))
+            // A complex child row is display-only; it never seeds a new pending row.
+            .filter(|origin| !matches!(origin, GridRow::ComplexChild { .. }))
             .collect();
         if sources.is_empty() {
             if copy {
@@ -610,6 +640,9 @@ impl GridView {
         self.state.undo.clear();
         self.state.redo.clear();
         self.fill_drag = None;
+        // The value viewer holds a row/column address on the page about to be replaced; drop it
+        // so following the cursor or saving cannot write its text into the new page's record.
+        self.value_editor = None;
         self.clear_complex_expansion();
 
         let connection = self.state.connection.clone();
@@ -972,6 +1005,7 @@ impl GridView {
         self.cell_editor_blur_subscription = None;
         self.date_picker = None;
         self.fill_drag = None;
+        self.value_editor = None;
         // The query result rows are about to be replaced, so the old display-row addresses
         // (selection, find overlay, quick filter) no longer describe the grid.
         self.reset_find_state();

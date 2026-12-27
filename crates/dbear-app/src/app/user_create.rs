@@ -442,6 +442,8 @@ impl SecurableRow {
 
 /// State of the user-account window.
 pub(super) struct UserCreateDialog {
+    /// Token bound to this dialog instance; async completions from an older dialog are ignored.
+    pub(super) operation_generation: u64,
     /// The connection the account lives on.
     pub(super) connection_index: usize,
     /// Which fields, sections and privileges this engine's editor shows.
@@ -554,6 +556,7 @@ impl UserCreateDialog {
             members: BTreeMap::new(),
         });
         Self {
+            operation_generation: 0,
             connection_index,
             spec,
             catalog,
@@ -1575,6 +1578,7 @@ impl AppView {
         {
             dialog.editor.account.login_type = (*first).to_string();
         }
+        dialog.operation_generation = Self::next_run_generation_token();
         self.create_user_dialog = Some(dialog);
         if editing {
             self.load_edit_account(cx);
@@ -1601,6 +1605,7 @@ impl AppView {
         let want_schemas = dialog.spec.default_privileges;
         let want_mappings = dialog.spec.user_mapping;
         let want_securables = dialog.spec.endpoint_permissions || dialog.spec.login_permissions;
+        let generation = dialog.operation_generation;
         cx.spawn(async move |this, cx| {
             let joined = {
                 let connection = connection.clone();
@@ -1632,7 +1637,9 @@ impl AppView {
                 Ok(joined) => joined,
                 Err(error) => {
                     let _ = this.update(cx, |app, cx| {
-                        if let Some(dialog) = app.create_user_dialog.as_mut() {
+                        if let Some(dialog) = app.create_user_dialog.as_mut()
+                            && dialog.operation_generation == generation
+                        {
                             dialog.loading = false;
                             dialog.error = Some(error.to_string());
                         }
@@ -1645,6 +1652,9 @@ impl AppView {
                 let Some(dialog) = app.create_user_dialog.as_mut() else {
                     return;
                 };
+                if dialog.operation_generation != generation {
+                    return;
+                }
                 dialog.loading = false;
                 match details {
                     Ok(details) => dialog.apply_details(details),
@@ -1699,6 +1709,7 @@ impl AppView {
         let want_mappings = dialog.spec.user_mapping;
         let want_securables = dialog.spec.endpoint_permissions || dialog.spec.login_permissions;
         let user = dialog.editor.account.user.clone();
+        let generation = dialog.operation_generation;
         cx.spawn(async move |this, cx| {
             let joined = {
                 let connection = connection.clone();
@@ -1729,6 +1740,9 @@ impl AppView {
                 let Some(dialog) = app.create_user_dialog.as_mut() else {
                     return;
                 };
+                if dialog.operation_generation != generation {
+                    return;
+                }
                 match joined {
                     Ok((databases, accounts, schemas, mappings, securables)) => {
                         match databases {
@@ -1783,6 +1797,11 @@ impl AppView {
         if let Some(dialog) = self.create_user_dialog.as_mut() {
             dialog.loading_tables.insert(database.clone());
         }
+        let generation = self
+            .create_user_dialog
+            .as_ref()
+            .map(|dialog| dialog.operation_generation)
+            .unwrap_or(0);
         let runtime = self.runtime.clone();
         let query = database.clone();
         cx.spawn(async move |this, cx| {
@@ -1793,6 +1812,9 @@ impl AppView {
                 let Some(dialog) = app.create_user_dialog.as_mut() else {
                     return;
                 };
+                if dialog.operation_generation != generation {
+                    return;
+                }
                 dialog.loading_tables.remove(&database);
                 match result {
                     Ok(Ok(tables)) => {
@@ -2950,6 +2972,7 @@ impl AppView {
         let runtime = self.runtime.clone();
         let want_mappings = dialog.spec.user_mapping;
         let want_securables = dialog.spec.endpoint_permissions || dialog.spec.login_permissions;
+        let generation = dialog.operation_generation;
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move {
@@ -2971,6 +2994,9 @@ impl AppView {
                 let Some(dialog) = app.create_user_dialog.as_mut() else {
                     return;
                 };
+                if dialog.operation_generation != generation {
+                    return;
+                }
                 dialog.loading = false;
                 match result {
                     Ok((Ok(details), mappings, securables)) => {
@@ -3170,6 +3196,7 @@ impl AppView {
             return;
         };
         let connection_index = dialog.connection_index;
+        let generation = dialog.operation_generation;
         if let Some(dialog) = self.create_user_dialog.as_mut() {
             dialog.saving = true;
             dialog.saved = false;
@@ -3190,6 +3217,13 @@ impl AppView {
                 .spawn(async move { connection.save_user(&edit).await })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app
+                    .create_user_dialog
+                    .as_ref()
+                    .is_none_or(|dialog| dialog.operation_generation != generation)
+                {
+                    return;
+                }
                 let succeeded = matches!(result, Ok(Ok(())));
                 match result {
                     Ok(Ok(())) => {}
@@ -3232,7 +3266,9 @@ impl AppView {
                     cx.spawn(async move |this, cx| {
                         executor.timer(std::time::Duration::from_millis(2500)).await;
                         let _ = this.update(cx, |app, cx| {
-                            if let Some(dialog) = app.create_user_dialog.as_mut() {
+                            if let Some(dialog) = app.create_user_dialog.as_mut()
+                                && dialog.operation_generation == generation
+                            {
                                 dialog.saved = false;
                                 cx.notify();
                             }

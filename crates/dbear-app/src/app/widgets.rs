@@ -914,8 +914,9 @@ impl AppView {
                                 cx.listener(move |this, _event, _window, cx| {
                                     this.context_menu = None;
                                     // Drop every selected table, not just the right-clicked one (when
-                                    // the clicked row is part of the multi-selection).
-                                    let selected = this.objects_selection.contains(&drop_name);
+                                    // the clicked row is part of the object-list multi-selection).
+                                    let selected = pane == RowPane::Objects
+                                        && this.objects_selection.contains(&drop_name);
                                     let mut names = if selected {
                                         this.objects_selection.items()
                                     } else {

@@ -161,6 +161,7 @@ impl AppView {
         let Some(tab) = self.queries.get(index) else {
             return;
         };
+        let tab_id = tab.id;
         let Some(routine) = tab.routine.as_ref() else {
             return;
         };
@@ -182,6 +183,10 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |app, cx| {
+                // Resolve the tab by its stable id: closing an earlier tab shifts indices.
+                let Some(index) = app.query_index_by_id(tab_id) else {
+                    return;
+                };
                 match result {
                     Ok(details) => {
                         if let Some(tab) = app.queries.get_mut(index) {
@@ -293,19 +298,14 @@ impl AppView {
         if needle.is_empty() {
             return;
         }
-        let haystack = tab.sql.to_lowercase();
-        let needle_lower = needle.to_lowercase();
-        let start = tab.caret.min(tab.sql.len());
-        let found = haystack[start..]
-            .find(&needle_lower)
-            .map(|offset| start + offset)
-            .or_else(|| haystack.find(&needle_lower));
-        let Some(found) = found else {
+        let found = find_case_insensitive_from(&tab.sql, &needle, tab.caret)
+            .or_else(|| find_case_insensitive_from(&tab.sql, &needle, 0));
+        let Some((start, end)) = found else {
             return;
         };
         if let Some(tab) = self.queries.get_mut(index) {
-            tab.anchor = found;
-            tab.caret = found + needle.len();
+            tab.anchor = start;
+            tab.caret = end;
             tab.selecting = false;
         }
         self.caret_visible = true;
@@ -344,6 +344,7 @@ impl AppView {
         let Some(tab) = self.queries.get(index) else {
             return;
         };
+        let tab_id = tab.id;
         let Some(routine) = tab.routine.as_ref() else {
             return;
         };
@@ -391,10 +392,13 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |app, cx| {
+                let index = app.query_index_by_id(tab_id);
                 match result {
                     Ok(()) => {
                         let mut notify: Option<String> = None;
-                        if let Some(tab) = app.queries.get_mut(index) {
+                        if let Some(index) = index
+                            && let Some(tab) = app.queries.get_mut(index)
+                        {
                             tab.name = Some(name.clone());
                             tab.baseline = tab.sql.clone();
                             if let Some(routine) = tab.routine.as_mut() {
@@ -407,16 +411,19 @@ impl AppView {
                             notify = Some(t!("routine.saved", name = name.clone()).to_string());
                         }
                         app.reload_routines(&list_connection, &list_database, cx);
-                        app.refresh_routine_details(index, cx);
+                        if let Some(index) = index {
+                            app.refresh_routine_details(index, cx);
+                        }
                         if let Some(message) = notify {
                             app.toast(ToastKind::Success, message, cx);
                         }
                     }
                     Err(error) => {
-                        if let Some(routine) = app
-                            .queries
-                            .get_mut(index)
-                            .and_then(|tab| tab.routine.as_mut())
+                        if let Some(index) = index
+                            && let Some(routine) = app
+                                .queries
+                                .get_mut(index)
+                                .and_then(|tab| tab.routine.as_mut())
                         {
                             routine.saving = false;
                         }
@@ -684,4 +691,59 @@ fn routine_pg_name(name: &str) -> String {
 
 fn quote_identifier(identifier: &str) -> String {
     format!("`{}`", identifier.replace('`', "``"))
+}
+
+/// Case-insensitive search that returns byte offsets into `haystack`. Folding runs per source
+/// char, so a lowercase mapping that changes byte length (`İ` → `i̇`) never produces a mid-char
+/// index or a panic.
+fn find_case_insensitive_from(haystack: &str, needle: &str, from: usize) -> Option<(usize, usize)> {
+    let needle_folded: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle_folded.is_empty() {
+        return None;
+    }
+    let source: Vec<(usize, char)> = haystack.char_indices().collect();
+    let first = source
+        .iter()
+        .position(|(index, _)| *index >= from)
+        .unwrap_or(source.len());
+    for start in first..source.len() {
+        let mut matched = 0usize;
+        for &(index, character) in &source[start..] {
+            let mut ok = true;
+            for lower in character.to_lowercase() {
+                if matched >= needle_folded.len() || needle_folded[matched] != lower {
+                    ok = false;
+                    break;
+                }
+                matched += 1;
+            }
+            if !ok {
+                break;
+            }
+            if matched == needle_folded.len() {
+                return Some((source[start].0, index + character.len_utf8()));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::find_case_insensitive_from;
+
+    #[test]
+    fn finds_unicode_case_insensitively_without_slicing_mid_char() {
+        let text = "SELECT İd FROM 表; -- 表";
+        // `İ` lowercases to two chars; the match offsets still point into the original string.
+        let (start, end) = find_case_insensitive_from(text, "i\u{307}d", 0).expect("folded match");
+        assert_eq!(&text[start..end], "İd");
+        let (start, end) = find_case_insensitive_from(text, "select", 0).expect("ascii match");
+        assert_eq!(&text[start..end], "SELECT");
+        let (start, end) = find_case_insensitive_from(text, "表", text.find(';').unwrap()).unwrap();
+        assert_eq!(&text[start..end], "表");
+        // A caret in the middle of a multi-byte char starts at the next char boundary instead of
+        // panicking.
+        assert_eq!(find_case_insensitive_from("表", "表", 1), None);
+    }
 }

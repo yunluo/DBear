@@ -361,6 +361,9 @@ pub(super) struct PropsCellEdit {
     pub(super) grid_id: u64,
     pub(super) row: usize,
     pub(super) field: props_edit::PropsCellField,
+    /// The cell's text when the editor opened, so Esc restores it even if rows were reordered or
+    /// added while the editor was open.
+    pub(super) original: String,
     pub(super) input: Entity<TextInput>,
 }
 
@@ -975,8 +978,9 @@ struct NewBackupDialog {
 
 /// State of the "Restore Backup" dialog.
 struct RestoreBackupDialog {
-    /// Index into `AppView::backup_files`.
-    file_index: usize,
+    /// The archive's path (stable across `backup_files` refreshes and re-sorts).
+    archive_path: std::path::PathBuf,
+    archive_name: String,
     connection_index: Option<usize>,
     database: String,
     tab: BackupDialogTab,
@@ -1005,8 +1009,9 @@ struct RestoreBackupDialog {
 
 /// State of the "Extract SQL" dialog (mirrors the restore dialog, plus the chosen output file).
 struct ExtractSqlDialog {
-    /// Index into `AppView::backup_files`.
-    file_index: usize,
+    /// The archive's path (stable across `backup_files` refreshes and re-sorts).
+    archive_path: std::path::PathBuf,
+    archive_name: String,
     tab: BackupDialogTab,
     objects: Vec<BackupObjectEntry>,
     /// The object list's search text and its box in the picker's toolbar.
@@ -1072,6 +1077,8 @@ struct DumpSqlDialog {
     object_search_input: Option<Entity<TextInput>>,
     /// Whether the object list is still being read from the server.
     loading: bool,
+    /// Token of this dialog's object-list request, so a late list from a replaced dialog is dropped.
+    load_generation: u64,
     tab: BackupDialogTab,
     /// The `.sql` file the dump writes to, chosen when the dump starts.
     output_path: Option<std::path::PathBuf>,
@@ -2926,8 +2933,12 @@ enum PendingAction {
     Disconnect { index: usize },
     /// Disconnect several connections at once (the tree's multi-selection).
     DisconnectMany { indexes: Vec<usize> },
+    /// Flip the connection's read-only mode and reset its session.
+    ToggleReadOnly { index: usize },
     /// Close the query tab at `index`.
     CloseQuery { index: usize },
+    /// Close the data-grid tab with this id.
+    CloseGrid { grid_id: u64 },
     /// Close the table designer at `index`.
     CloseDesign { index: usize },
     /// Close every query/design tab (the tab menu's Close All).
@@ -3496,6 +3507,9 @@ pub struct AppView {
     form_inputs: Option<FormInputs>,
     /// The ODBC driver dropdown, built when the form opens for an ODBC connection.
     form_odbc_driver: Option<Entity<ComboBox>>,
+    /// Bumped whenever the connection form opens, resets or closes, so an async test/save result
+    /// from an older form session is ignored instead of touching the current one.
+    form_generation: u64,
     /// The required general-page fields that were empty the last time 测试连接 / 保存并连接 ran, so
     /// the form can flag them inline. Cleared as soon as the user edits the offending field.
     form_errors: BTreeSet<FormField>,
@@ -3695,6 +3709,7 @@ pub struct AppView {
     /// log. Cleared by a plain click in the log.
     log_select_all: bool,
     window_bounds_subscription: Option<Subscription>,
+    window_appearance_subscription: Option<Subscription>,
     theme_setting: ThemeSetting,
     /// The theme used while the effective appearance is light (参考 Winc: each appearance has
     /// its own pick from the theme list).
@@ -3978,6 +3993,8 @@ pub struct AppView {
     users: Loadable<Vec<UserAccount>>,
     /// The connection whose users the Users tab shows.
     users_connection: Option<usize>,
+    /// Token of the in-flight users list request; a late list from another connection is dropped.
+    users_refresh_generation: u64,
     /// The Users-list search text.
     user_search: String,
     user_search_input: Entity<TextInput>,
@@ -4347,6 +4364,7 @@ impl AppView {
                     password,
                     password_saved,
                     status: ConnectionStatus::Disconnected,
+                    connect_attempt: 0,
                     databases: Loadable::Idle,
                     expanded,
                 }
@@ -4798,6 +4816,7 @@ impl AppView {
             db_sql_selecting: false,
             form_inputs: None,
             form_odbc_driver: None,
+            form_generation: 0,
             form_errors: BTreeSet::new(),
             form_tunnel_errors: BTreeSet::new(),
             form_extra_inputs: BTreeMap::new(),
@@ -4968,6 +4987,7 @@ impl AppView {
             log_menu: None,
             log_select_all: false,
             window_bounds_subscription: None,
+            window_appearance_subscription: None,
             theme_setting,
             theme_scheme_light,
             theme_scheme_dark,
@@ -5118,6 +5138,7 @@ impl AppView {
             info_routine: Loadable::Idle,
             users: Loadable::Idle,
             users_connection: None,
+            users_refresh_generation: 0,
             user_search: String::new(),
             user_search_input: {
                 let weak = app.clone();
@@ -7214,6 +7235,18 @@ impl Render for AppView {
         // gpui does not re-run `render` when the window is resized, so the object list would
         // keep its initial rows-per-column. Observe bounds and force a follow-up frame so the
         // count is recomputed from the freshly measured scroll viewport.
+        // 跟随系统: Windows may flip light/dark while the app is open; repaint the main window
+        // so `render` resolves the new palette instead of waiting for an unrelated interaction.
+        if self.window_appearance_subscription.is_none() {
+            let weak = cx.weak_entity();
+            self.window_appearance_subscription =
+                Some(window.observe_window_appearance(move |window, cx| {
+                    if let Some(app) = weak.upgrade() {
+                        let _ = app.update(cx, |_this, cx| cx.notify());
+                    }
+                    window.refresh();
+                }));
+        }
         if self.window_bounds_subscription.is_none() {
             self.window_bounds_subscription =
                 Some(cx.observe_window_bounds(window, |this, window, cx| {

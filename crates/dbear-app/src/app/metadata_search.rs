@@ -23,6 +23,8 @@ pub(super) struct MetadataSearchDialog {
     pub(super) columns: bool,
     pub(super) routines: bool,
     pub(super) running: bool,
+    /// Token of the in-flight search; a response is applied only when it still matches.
+    pub(super) generation: u64,
     /// Whether a search has finished, so the empty list shows「没有匹配」instead of a blank pane.
     pub(super) searched: bool,
     pub(super) results: Vec<MetadataHit>,
@@ -44,6 +46,7 @@ impl AppView {
             columns: true,
             routines: true,
             running: false,
+            generation: 0,
             searched: false,
             results: Vec::new(),
             error: None,
@@ -207,6 +210,8 @@ impl AppView {
         }
         dialog.connection_index = index;
         dialog.database = None;
+        dialog.running = false;
+        dialog.generation = 0;
         dialog.results.clear();
         dialog.searched = false;
         dialog.error = None;
@@ -219,6 +224,8 @@ impl AppView {
             return;
         };
         dialog.database = (!value.is_empty()).then(|| value.to_string());
+        dialog.running = false;
+        dialog.generation = 0;
         dialog.results.clear();
         dialog.searched = false;
         dialog.error = None;
@@ -277,8 +284,10 @@ impl AppView {
             .clone()
             .filter(|database| !database.is_empty());
         let runtime = self.runtime.clone();
+        let generation = Self::next_run_generation_token();
         let dialog = self.metadata_search.as_mut().unwrap();
         dialog.running = true;
+        dialog.generation = generation;
         dialog.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -295,7 +304,9 @@ impl AppView {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(dialog) = app.metadata_search.as_mut() {
+                if let Some(dialog) = app.metadata_search.as_mut()
+                    && dialog.generation == generation
+                {
                     dialog.running = false;
                     dialog.searched = true;
                     match result {

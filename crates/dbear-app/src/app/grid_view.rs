@@ -208,11 +208,94 @@ fn ascii_lower_hash(name: &str) -> u64 {
     hash
 }
 
+/// Map each old display column position to its position in the new display order (both orders
+/// index the table's natural columns). `None` when the two orders do not describe the same set.
+fn column_position_remap(old_order: &[usize], new_order: &[usize]) -> Option<Vec<usize>> {
+    if old_order.len() != new_order.len() {
+        return None;
+    }
+    old_order
+        .iter()
+        .map(|source| new_order.iter().position(|candidate| candidate == source))
+        .collect()
+}
+
 impl GridView {
     /// Re-project the field layout and drop the render derivative cache, which is keyed on the
     /// previous display column order.
+    ///
+    /// Column-indexed state (staged edits, pending inserts, undo/redo, selection, expanded complex
+    /// cells) follows the old display column through the permutation, so freezing, hiding or
+    /// reordering columns can never make Save write an edit into a different field.
     pub(super) fn reproject_fields(&mut self) {
+        let old_order = self.state.column_order.clone();
         self.state.reproject_fields();
+        let remap = column_position_remap(&old_order, &self.state.column_order);
+        if let Some(remap) = remap
+            && remap.iter().enumerate().any(|(old, &new)| old != new)
+        {
+            let map_col = |col: usize| remap.get(col).copied().unwrap_or(col);
+            let visible = self.state.visible_columns.min(self.state.columns.len());
+            let map_display = |col: usize| map_col(col).min(visible.saturating_sub(1));
+            let old_edits = std::mem::take(&mut self.state.edits);
+            self.state.edits = old_edits
+                .into_iter()
+                .map(|((row, col), value)| ((row, map_col(col)), value))
+                .collect();
+            for action in self.state.undo.iter_mut().chain(self.state.redo.iter_mut()) {
+                for ((_, col), _) in action.iter_mut() {
+                    *col = map_col(*col);
+                }
+            }
+            if let Some(selection) = self.state.selection.as_mut() {
+                for range in &mut selection.ranges {
+                    range.anchor.1 = map_display(range.anchor.1);
+                    range.cursor.1 = map_display(range.cursor.1);
+                }
+            }
+            for insert in &mut self.inserts {
+                let old_values = std::mem::take(&mut insert.values);
+                insert.values = old_values
+                    .into_iter()
+                    .map(|(col, value)| (map_col(col), value))
+                    .collect();
+            }
+            let old_expanded = std::mem::take(&mut self.complex_expanded);
+            self.complex_expanded = old_expanded
+                .into_iter()
+                .map(|(row, cells)| {
+                    (
+                        row,
+                        cells
+                            .into_iter()
+                            .map(|(col, path)| (map_col(col), path))
+                            .collect(),
+                    )
+                })
+                .collect();
+            self.open_row_after_save = self.open_row_after_save.map(map_display);
+            self.hover_cell = self.hover_cell.map(|(row, col)| (row, map_display(col)));
+            self.sort_hover = self.sort_hover.map(map_display);
+            self.column_menu_index = self.column_menu_index.map(map_display);
+            self.value_filter_column_index = self.value_filter_column_index.map(map_display);
+            self.cell_click_cell = self
+                .cell_click_cell
+                .map(|(row, col)| (row, map_display(col)));
+            self.find_scoped = self.find_scoped.map(|(row, col)| (row, map_display(col)));
+            self.find_origin = self.find_origin.map(|(row, col)| (row, map_display(col)));
+            self.find_original_selection = None;
+            // Editors hold their own row/column addresses; close them rather than retargeting a
+            // partially typed value onto another field.
+            self.cell_editor = None;
+            self.cell_editor_blur_subscription = None;
+            self.date_picker = None;
+            self.enum_menu = None;
+            self.fill_drag = None;
+            self.column_resize = None;
+            self.value_editor = None;
+            self.cell_press = None;
+            self.complex_cache.borrow_mut().clear();
+        }
         self.column_derivatives = None;
     }
 
@@ -4134,5 +4217,20 @@ mod tests {
         assert_eq!(parse_boolean_style_color("#12AB34"), Some(0x12ab34));
         assert_eq!(parse_boolean_style_color("12ab34"), Some(0x12ab34));
         assert_eq!(parse_boolean_style_color("bad"), None);
+    }
+
+    #[test]
+    fn column_remap_follows_freeze_and_reorder() {
+        // Freezing natural column 2 moves it to the front: old display 2 -> new display 0.
+        assert_eq!(
+            super::column_position_remap(&[0, 1, 2, 3], &[2, 0, 1, 3]),
+            Some(vec![1, 2, 0, 3])
+        );
+        // Hiding moves the hidden column to the tail; its index still follows.
+        assert_eq!(
+            super::column_position_remap(&[0, 1, 2], &[0, 2, 1]),
+            Some(vec![0, 2, 1])
+        );
+        assert_eq!(super::column_position_remap(&[0, 1], &[0]), None);
     }
 }

@@ -883,9 +883,7 @@ fn write_xlsx_cell(
                 Some(XlsxColumnKind::Numeric) => {
                     // A text-encoded number (arbitrary-precision decimal) becomes a number when
                     // it round-trips cleanly; exponential or non-finite spellings stay text.
-                    if let Ok(number) = value.trim().parse::<f64>()
-                        && number.is_finite()
-                    {
+                    if let Some(number) = xlsx_numeric_text(value) {
                         worksheet.write_number(row, col, number)?;
                         return Ok(());
                     }
@@ -899,6 +897,14 @@ fn write_xlsx_cell(
         }
     }
     Ok(())
+}
+
+/// The `f64` a numeric-typed text cell should be written as, or `None` when parsing would change
+/// the value (arbitrary-precision decimals, exponential spellings) and it must stay text.
+fn xlsx_numeric_text(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    let number = trimmed.parse::<f64>().ok()?;
+    (number.is_finite() && number.to_string() == trimmed).then_some(number)
 }
 
 /// The display width of a non-NULL [`CellValue`] without materializing its display string.
@@ -2028,6 +2034,14 @@ mod tests {
             cell(1, 4)
         );
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn xlsx_numeric_text_keeps_values_that_would_round() {
+        assert_eq!(xlsx_numeric_text("123.45"), Some(123.45));
+        assert_eq!(xlsx_numeric_text("-42"), Some(-42.0));
+        assert_eq!(xlsx_numeric_text("12345678901234567890.1234567890"), None);
+        assert_eq!(xlsx_numeric_text("1E+10"), None);
     }
 
     #[test]

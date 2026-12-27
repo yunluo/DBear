@@ -2009,7 +2009,7 @@ impl AppView {
         if self.info_loaded_for.as_deref() == Some(key.as_str()) {
             return;
         }
-        self.info_loaded_for = Some(key);
+        self.info_loaded_for = Some(key.clone());
         self.info_server = Loadable::Idle;
         self.info_database = Loadable::Idle;
         self.info_table_status = Loadable::Idle;
@@ -2041,6 +2041,7 @@ impl AppView {
                     return;
                 };
                 let runtime = self.runtime.clone();
+                let guard_key = key.clone();
                 cx.spawn(async move |this, cx| {
                     let version = {
                         let connection = connection.clone();
@@ -2055,6 +2056,9 @@ impl AppView {
                             .await
                     };
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_loaded_for.as_deref() != Some(guard_key.as_str()) {
+                            return;
+                        }
                         app.info_server = combine_server_info(
                             version.map_err(Error::other),
                             sessions.map_err(Error::other),
@@ -2073,11 +2077,15 @@ impl AppView {
                     return;
                 };
                 let runtime = self.runtime.clone();
+                let guard_key = key.clone();
                 cx.spawn(async move |this, cx| {
                     let result = runtime
                         .spawn(async move { connection.database_options(&database).await })
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_loaded_for.as_deref() != Some(guard_key.as_str()) {
+                            return;
+                        }
                         app.info_database = match result {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
@@ -2099,6 +2107,7 @@ impl AppView {
                     return;
                 };
                 let runtime = self.runtime.clone();
+                let guard_key = key.clone();
                 cx.spawn(async move |this, cx| {
                     let result = runtime
                         .spawn(
@@ -2106,6 +2115,9 @@ impl AppView {
                         )
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_loaded_for.as_deref() != Some(guard_key.as_str()) {
+                            return;
+                        }
                         app.info_routine = match result {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
@@ -2128,6 +2140,7 @@ impl AppView {
                     return;
                 };
                 let runtime = self.runtime.clone();
+                let guard_key = key.clone();
                 cx.spawn(async move |this, cx| {
                     let result = runtime
                         .spawn(async move {
@@ -2135,6 +2148,9 @@ impl AppView {
                         })
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_loaded_for.as_deref() != Some(guard_key.as_str()) {
+                            return;
+                        }
                         app.info_user = match result {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
@@ -2995,6 +3011,7 @@ impl AppView {
         };
         // A view is scripted with the view verb; a table with the table verb.
         let is_view = self.table_is_view(connection_index, database_index, &name);
+        let guard_key = InfoTarget::Table(connection_index, database_index, name.clone()).key();
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             if let Some(grid) = wait_grid {
@@ -3025,6 +3042,9 @@ impl AppView {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.info_loaded_for.as_deref() != Some(guard_key.as_str()) {
+                    return;
+                }
                 app.info_table_status = match status {
                     Ok(inner) => loadable(inner),
                     Err(error) => Loadable::Failed(error.to_string()),

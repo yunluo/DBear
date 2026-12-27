@@ -1521,6 +1521,9 @@ impl AppView {
     /// Open the "Extract SQL" dialog for a backup file. Mirrors the Restore window: pick the
     /// objects, choose an output file, then watch the extraction log and progress.
     pub(super) fn open_extract_sql(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if self.backup_operation_running() {
+            return;
+        }
         let Some(file) = self.backup_files.get(index) else {
             return;
         };
@@ -1538,7 +1541,8 @@ impl AppView {
         self.restore_dialog = None;
         let weak = cx.weak_entity();
         self.extract_dialog = Some(ExtractSqlDialog {
-            file_index: index,
+            archive_path: file.path.clone(),
+            archive_name: file.name.clone(),
             tab: BackupDialogTab::Objects,
             objects,
             object_search: String::new(),
@@ -1613,7 +1617,7 @@ impl AppView {
             .filter(|entry| entry.selected)
             .map(|entry| (entry.kind, entry.name.clone()))
             .collect();
-        let file_index = dialog.file_index;
+        let archive_path = dialog.archive_path.clone();
         if selected.is_empty() {
             if let Some(dialog) = self.extract_dialog.as_mut() {
                 dialog.error = Some(t!("backup.no_objects").to_string());
@@ -1621,7 +1625,15 @@ impl AppView {
             cx.notify();
             return;
         }
-        let Some(file) = self.backup_files.get(file_index) else {
+        let Some(file) = self
+            .backup_files
+            .iter()
+            .find(|file| file.path == archive_path)
+        else {
+            if let Some(dialog) = self.extract_dialog.as_mut() {
+                dialog.error = Some(t!("backup.archive_missing").to_string());
+            }
+            cx.notify();
             return;
         };
         let path = file.path.clone();
@@ -1795,7 +1807,7 @@ impl AppView {
                         continue;
                     }
                 };
-                let rows = object.data.lines().count();
+                let rows = object.rows.len();
                 if let Err(error) = dbear_backup::write_object_sql(&object, dialect, &mut output) {
                     let _ = this.update(cx, |app, cx| {
                         app.finish_extract(Some(error.to_string()), cx)
@@ -1949,6 +1961,9 @@ impl AppView {
         schema: Option<String>,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.backup_operation_running() {
+            return;
+        }
         let Some(connection_index) = connection_index.or_else(|| self.default_query_connection(cx))
         else {
             self.error_dialog = Some(t!("backup.no_connection").to_string());
@@ -2389,6 +2404,14 @@ impl AppView {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        // Write to a sibling `.part` file and rename only after every selected object finished
+        // without cancellation or error, so a stopped/failed run never leaves a partial archive.
+        let temp_path = path.with_file_name(format!(
+            "{}.part",
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "backup.dbbak".to_string())
+        ));
 
         if let Some(dialog) = self.new_backup_dialog.as_mut() {
             dialog.running = true;
@@ -2437,20 +2460,21 @@ impl AppView {
             .map(|dialog| dialog.pause.clone())
             .unwrap_or_default();
         let dialect = self.driver_dialect(connection_index);
-        let writer = match dbear_backup::BackupWriter::create(&path, &schema, dialect, &comment) {
-            Ok(writer) => Arc::new(Mutex::new(writer)),
-            Err(error) => {
-                if let Some(dialog) = self.new_backup_dialog.as_mut() {
-                    dialog.running = false;
-                    dialog.error = Some(error.to_string());
+        let writer =
+            match dbear_backup::BackupWriter::create(&temp_path, &schema, dialect, &comment) {
+                Ok(writer) => Arc::new(Mutex::new(writer)),
+                Err(error) => {
+                    let _ = std::fs::remove_file(&temp_path);
+                    if let Some(dialog) = self.new_backup_dialog.as_mut() {
+                        dialog.running = false;
+                        dialog.error = Some(error.to_string());
+                    }
+                    cx.notify();
+                    return;
                 }
-                cx.notify();
-                return;
-            }
-        };
+            };
 
         let executor = cx.background_executor().clone();
-        let created_path = path.clone();
         cx.spawn(async move |this, cx| {
             let mut fatal: Option<String> = None;
             for (kind, name) in selected {
@@ -2539,43 +2563,69 @@ impl AppView {
                     }
                 }
 
+                if let Some(error) = row_error {
+                    // The table failed mid-stream: never commit its partial rows. Abort the run
+                    // and discard the temporary archive instead.
+                    let message = t!(
+                        "backup.log.object_failed",
+                        name = name.clone(),
+                        error = error.clone()
+                    )
+                    .to_string();
+                    let _ = this.update(cx, |app, cx| {
+                        app.record_backup_result(false, message, 0, cx)
+                    });
+                    fatal = Some(error);
+                    break;
+                }
                 if let Err(error) = writer.lock().unwrap().end_object() {
                     fatal = Some(error.to_string());
                     break;
                 }
-                let _ = this.update(cx, |app, cx| match &row_error {
-                    Some(error) => {
-                        let message = t!(
-                            "backup.log.object_failed",
-                            name = name.clone(),
-                            error = error.clone()
-                        )
-                        .to_string();
-                        app.record_backup_result(false, message, 0, cx);
-                    }
-                    None => {
-                        let message =
-                            t!("backup.log.object", name = name.clone(), rows = rows).to_string();
-                        app.record_backup_result(true, message, rows as usize, cx);
-                    }
+                let message = t!("backup.log.object", name = name.clone(), rows = rows).to_string();
+                let _ = this.update(cx, |app, cx| {
+                    app.record_backup_result(true, message, rows as usize, cx)
                 });
             }
 
-            if fatal.is_none()
+            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
+            if !cancelled
+                && fatal.is_none()
                 && let Err(error) = writer.lock().unwrap().finish()
             {
                 fatal = Some(error.to_string());
             }
-
-            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
+            // Close the file before renaming the temporary archive into place.
+            drop(writer);
+            let mut created: Option<PathBuf> = None;
+            if !cancelled && fatal.is_none() {
+                match std::fs::rename(&temp_path, &path) {
+                    Ok(()) => created = Some(path.clone()),
+                    Err(error) => fatal = Some(error.to_string()),
+                }
+            }
+            if created.is_none() {
+                let _ = std::fs::remove_file(&temp_path);
+            }
             let _ = this.update(cx, |app, cx| {
                 if cancelled {
                     app.backup_log(t!("backup.log.cancelled").to_string(), cx);
                 }
-                app.finish_backup(fatal, Some(created_path.clone()), cx)
+                app.finish_backup(fatal, created, cx)
             });
         })
         .detach();
+    }
+
+    /// Whether a backup-window operation is still running. The window hosts one dialog at a time,
+    /// so opening another replaces it under the running task and lets stale callbacks mutate the
+    /// new dialog; callers refuse to open a second operation until the first finishes.
+    pub(super) fn backup_operation_running(&self) -> bool {
+        self.new_backup_dialog.as_ref().is_some_and(|d| d.running)
+            || self.restore_dialog.as_ref().is_some_and(|d| d.running)
+            || self.extract_dialog.as_ref().is_some_and(|d| d.running)
+            || self.dump_dialog.as_ref().is_some_and(|d| d.running)
+            || self.run_sql_dialog.as_ref().is_some_and(|d| d.running)
     }
 
     /// Append a line to whichever backup/restore/extract/dump/run-SQL dialog is open, keeping it
@@ -2708,13 +2758,14 @@ impl AppView {
             .as_ref()
             .map(|dialog| dialog.success)
             .unwrap_or(0);
-        if fatal.is_none() && success > 0 {
+        if fatal.is_none()
+            && success > 0
+            && let Some(created) = created
+        {
             self.refresh_backups(cx);
             // Select the file this run wrote. Picking index 0 (the oldest backup on disk) left the
             // info pane on a different backup than the one just created.
-            if let Some(created) = created {
-                self.select_backup_file(&created, cx);
-            }
+            self.select_backup_file(&created, cx);
         }
         cx.notify();
     }
@@ -2739,6 +2790,9 @@ impl AppView {
     // ----- Restore dialog ---------------------------------------------------------------------
 
     pub(super) fn open_restore_backup(&mut self, file_index: usize, cx: &mut Context<'_, Self>) {
+        if self.backup_operation_running() {
+            return;
+        }
         let Some(file) = self.backup_files.get(file_index) else {
             return;
         };
@@ -2767,7 +2821,8 @@ impl AppView {
             .collect();
         let weak = cx.weak_entity();
         self.restore_dialog = Some(RestoreBackupDialog {
-            file_index,
+            archive_path: file.path.clone(),
+            archive_name: file.name.clone(),
             connection_index,
             database,
             tab: BackupDialogTab::Objects,
@@ -2841,7 +2896,7 @@ impl AppView {
             .filter(|entry| entry.selected)
             .map(|entry| (entry.kind, entry.name.clone()))
             .collect();
-        let file_index = dialog.file_index;
+        let archive_path = dialog.archive_path.clone();
         let connection_index = dialog.connection_index;
         let database = dialog.database.clone();
         if selected.is_empty() {
@@ -2865,7 +2920,15 @@ impl AppView {
             cx.notify();
             return;
         };
-        let Some(file) = self.backup_files.get(file_index) else {
+        let Some(file) = self
+            .backup_files
+            .iter()
+            .find(|file| file.path == archive_path)
+        else {
+            if let Some(dialog) = self.restore_dialog.as_mut() {
+                dialog.error = Some(t!("backup.archive_missing").to_string());
+            }
+            cx.notify();
             return;
         };
         // Restore referenced tables before the tables whose foreign keys point at them, so the
@@ -3134,15 +3197,13 @@ impl AppView {
         } else if let Some(name) = self
             .restore_dialog
             .as_ref()
-            .and_then(|dialog| self.backup_files.get(dialog.file_index))
-            .map(|file| file.name.clone())
+            .map(|dialog| dialog.archive_name.clone())
         {
             format!("{} - {}", name, t!("backup.restore_title"))
         } else if let Some(name) = self
             .extract_dialog
             .as_ref()
-            .and_then(|dialog| self.backup_files.get(dialog.file_index))
-            .map(|file| file.name.clone())
+            .map(|dialog| dialog.archive_name.clone())
         {
             format!("{} - {}", name, t!("backup.extract_sql"))
         } else if let Some(dialog) = self.dump_dialog.as_ref() {

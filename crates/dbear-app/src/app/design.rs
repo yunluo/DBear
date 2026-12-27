@@ -1699,6 +1699,7 @@ impl TableDesignView {
 
     /// Take one of the engine's common default expressions from the 默认 suggestions.
     pub(super) fn select_default_suggestion(&mut self, value: &str, cx: &mut Context<'_, Self>) {
+        self.remember_undo();
         if let Some(index) = self.selected_field
             && let Some(column) = self.schema.columns.get_mut(index)
         {
@@ -3116,8 +3117,25 @@ impl TableDesignView {
     pub(super) fn cancel_field_edit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.edit_blur = None;
         if let Some(edit) = self.edit.take() {
+            let undo_saved = edit.undo_saved;
             for ((row, column), original) in edit.cells.iter().zip(edit.originals.iter()) {
                 self.set_field_value(*row, *column, original, cx);
+            }
+            // Restoring via `write_field_value` marks the design dirty; recompute from the
+            // original schema so cancelling an unedited/unchanged edit doesn't prompt on close.
+            self.dirty = self
+                .original
+                .as_ref()
+                .is_none_or(|original| *original != self.schema);
+            // The edit's own undo snapshot now equals the restored design; drop it so Ctrl+Z
+            // does not consume a no-op step.
+            if undo_saved
+                && self
+                    .undo_stack
+                    .last()
+                    .is_some_and(|last| *last == self.schema)
+            {
+                self.undo_stack.pop();
             }
             window.focus(&self.focus, cx);
             cx.notify();
@@ -4544,6 +4562,9 @@ impl TableDesignView {
             self.rule_rows.rows.insert(active);
             self.rule_rows.anchor = Some(active);
         }
+        // The selected row index can stay the same after a delete; force the shared rule editor
+        // to reload the newly selected rule's definition instead of keeping the deleted one.
+        self.rule_editor_row = None;
         self.mark_dirty(cx);
     }
 

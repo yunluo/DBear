@@ -231,7 +231,9 @@ async fn ssh_handshake(
     target: (&str, u16),
 ) -> Result<Stream, String> {
     let config = Arc::new(russh::client::Config {
-        inactivity_timeout: Some(Duration::from_secs(30)),
+        // Keep the tunnel alive across idle periods; a hard inactivity timeout kills healthy
+        // long-running queries/transactions after 30s. Keepalives still detect a dead peer.
+        keepalive_interval: Some(Duration::from_secs(30)),
         ..Default::default()
     });
     // known_hosts entries use the SSH port; a profile that left it at zero means the default.

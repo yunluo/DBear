@@ -40,10 +40,10 @@ pub use model::{
     ObjectKind, ObjectNamespace, OptimizationForeignKeyStats, OptimizationIndexColumn,
     OptimizationIndexStats, OptimizationSnapshot, OptimizationTableStats, OracleCatalog,
     PageRequest, QueryResult, RowInsert, RowUpdate, RuleDef, SECRET_ODBC_CONNECTION_STRING,
-    SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection, SavedQuery, SessionInfo, SortColumn,
-    TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UniqueKeyDef,
-    filter_is_effective, like_pattern, profile_secret_fields, reference_order,
-    set_profile_secret_field, strip_odbc_password,
+    SECRET_REDIS_SENTINEL_PASSWORD, SECRET_WALLET_PASSWORD, SavedBackup, SavedBackupSelection,
+    SavedQuery, SessionInfo, SortColumn, TableInfo, TableOptions, TablePage, TableSchema,
+    TableStatus, TriggerDef, UniqueKeyDef, filter_is_effective, like_pattern,
+    profile_secret_fields, reference_order, set_profile_secret_field, strip_odbc_password,
 };
 pub use model::{query_row_limit, set_query_row_limit};
 pub use options::{

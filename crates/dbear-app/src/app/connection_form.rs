@@ -194,6 +194,7 @@ impl AppView {
 
     /// Drop the form state (the window, if any, is handled by the caller).
     pub(super) fn clear_form_state(&mut self) {
+        self.form_generation = self.form_generation.wrapping_add(1);
         self.form = None;
         self.form_initial = None;
         self.form_inputs = None;
@@ -498,10 +499,20 @@ impl AppView {
         // normal hint, matching the reference design.
         let error_hint = |field: FormField| -> Option<AnyElement> {
             self.form_errors.contains(&field).then(|| {
+                let invalid_port = field == FormField::Port
+                    && self.form.as_ref().is_some_and(|form| {
+                        let port = form.port.trim();
+                        !port.is_empty() && port.parse::<u16>().ok().is_none_or(|port| port == 0)
+                    });
+                let message = if invalid_port {
+                    t!("form.invalid_port")
+                } else {
+                    t!("form.required")
+                };
                 div()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.danger))
-                    .child(t!("form.required").to_string())
+                    .child(message.to_string())
                     .into_any_element()
             })
         };
@@ -2882,6 +2893,7 @@ impl AppView {
         let Some(initial) = self.form_initial.clone() else {
             return;
         };
+        self.form_generation = self.form_generation.wrapping_add(1);
         self.form = Some(initial);
         self.test_status = TestStatus::Idle;
         self.form_errors.clear();

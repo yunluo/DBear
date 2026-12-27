@@ -473,7 +473,8 @@ impl GridView {
 
     /// The header name of display column `col`, real or virtual (empty for an unknown index).
     pub(super) fn display_column_name(&self, col: usize) -> String {
-        if let Some(column) = self.state.columns.get(col) {
+        let visible = self.state.visible_columns.min(self.state.columns.len());
+        if let Some(column) = self.state.columns.get(col).filter(|_| col < visible) {
             return column.name.clone();
         }
         self.virtual_column_at(col)
@@ -483,9 +484,11 @@ impl GridView {
 
     /// The engine type of display column `col` (virtual columns have no engine type).
     pub(super) fn display_column_type(&self, col: usize) -> &str {
+        let visible = self.state.visible_columns.min(self.state.columns.len());
         self.state
             .columns
             .get(col)
+            .filter(|_| col < visible)
             .map(|column| column.data_type.as_str())
             .unwrap_or("")
     }

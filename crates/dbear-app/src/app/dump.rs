@@ -89,6 +89,9 @@ impl AppView {
         mode: DumpMode,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.backup_operation_running() {
+            return;
+        }
         let Some(database) = self.database_name(connection_index, database_index) else {
             return;
         };
@@ -104,6 +107,7 @@ impl AppView {
         self.extract_dialog = None;
         self.run_sql_dialog = None;
         let weak = cx.weak_entity();
+        let load_generation = Self::next_run_generation_token();
         self.dump_dialog = Some(DumpSqlDialog {
             connection_index,
             database_index,
@@ -119,6 +123,7 @@ impl AppView {
                 cx,
             )),
             loading: true,
+            load_generation,
             tab: BackupDialogTab::Objects,
             output_path: None,
             running: false,
@@ -188,7 +193,9 @@ impl AppView {
                 }
             };
             let _ = this.update(cx, |app, cx| {
-                if let Some(dialog) = app.dump_dialog.as_mut() {
+                if let Some(dialog) = app.dump_dialog.as_mut()
+                    && dialog.load_generation == load_generation
+                {
                     dialog.loading = false;
                     match objects {
                         Ok(objects) => {

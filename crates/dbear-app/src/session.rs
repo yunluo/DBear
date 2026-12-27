@@ -32,6 +32,9 @@ pub struct ConnectionNode {
     pub password: Option<String>,
     pub password_saved: bool,
     pub status: ConnectionStatus,
+    /// Bumped by every connect attempt, so a late result from a superseded attempt (closed or
+    /// reconnected meanwhile, possibly after the connection list shifted) is ignored.
+    pub connect_attempt: u64,
     pub databases: Loadable<Vec<DatabaseNode>>,
     pub expanded: bool,
 }
@@ -1599,8 +1602,14 @@ pub(crate) fn display_width(text: &str) -> usize {
         .sum()
 }
 
-fn quote_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+fn quote_literal(value: &str, dialect: DriverDialect) -> String {
+    match dialect {
+        // MySQL strings honour backslash escapes unless NO_BACKSLASH_ESCAPES is set.
+        DriverDialect::Mysql => {
+            format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+        }
+        _ => format!("'{}'", value.replace('\'', "''")),
+    }
 }
 
 /// The unquoted relation a table page addresses, in `dialect`'s own naming.
@@ -1934,7 +1943,7 @@ fn condition_display(
         {
             literal
         } else {
-            quote_literal(value)
+            quote_literal(value, dialect)
         }
     };
     let value = literal(&condition.value);
@@ -1948,32 +1957,32 @@ fn condition_display(
         FilterOperator::Contains => {
             format!(
                 "{column} LIKE {}",
-                quote_literal(&format!("%{}%", condition.value))
+                quote_literal(&format!("%{}%", condition.value), dialect)
             )
         }
         FilterOperator::NotContains => format!(
             "{column} NOT LIKE {}",
-            quote_literal(&format!("%{}%", condition.value))
+            quote_literal(&format!("%{}%", condition.value), dialect)
         ),
         FilterOperator::StartsWith => {
             format!(
                 "{column} LIKE {}",
-                quote_literal(&format!("{}%", condition.value))
+                quote_literal(&format!("{}%", condition.value), dialect)
             )
         }
         FilterOperator::NotStartsWith => format!(
             "{column} NOT LIKE {}",
-            quote_literal(&format!("{}%", condition.value))
+            quote_literal(&format!("{}%", condition.value), dialect)
         ),
         FilterOperator::EndsWith => {
             format!(
                 "{column} LIKE {}",
-                quote_literal(&format!("%{}", condition.value))
+                quote_literal(&format!("%{}", condition.value), dialect)
             )
         }
         FilterOperator::NotEndsWith => format!(
             "{column} NOT LIKE {}",
-            quote_literal(&format!("%{}", condition.value))
+            quote_literal(&format!("%{}", condition.value), dialect)
         ),
         FilterOperator::IsNull => format!("{column} IS NULL"),
         FilterOperator::IsNotNull => format!("{column} IS NOT NULL"),

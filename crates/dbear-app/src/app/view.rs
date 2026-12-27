@@ -119,6 +119,7 @@ impl AppView {
         let Some(tab) = self.queries.get(index) else {
             return;
         };
+        let tab_id = tab.id;
         let Some(view) = tab.view.as_ref() else {
             return;
         };
@@ -139,6 +140,9 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |app, cx| {
+                let Some(index) = app.query_index_by_id(tab_id) else {
+                    return;
+                };
                 match result {
                     Ok(details) => {
                         if let Some(tab) = app.queries.get_mut(index) {
@@ -329,6 +333,7 @@ impl AppView {
         let Some(tab) = self.queries.get(index) else {
             return;
         };
+        let tab_id = tab.id;
         let Some(view) = tab.view.as_ref() else {
             return;
         };
@@ -400,7 +405,7 @@ impl AppView {
             let elapsed = started.elapsed();
             let _ = this.update(cx, |app, cx| {
                 app.apply_view_explain_result(
-                    index,
+                    tab_id,
                     connection_name,
                     database,
                     explain_sql,
@@ -417,7 +422,7 @@ impl AppView {
     #[allow(clippy::too_many_arguments)]
     fn apply_view_explain_result(
         &mut self,
-        index: usize,
+        tab_id: u64,
         connection_name: String,
         database: String,
         sql: String,
@@ -425,6 +430,9 @@ impl AppView {
         result: Result<QueryResult, Error>,
         cx: &mut Context<'_, Self>,
     ) {
+        let Some(index) = self.query_index_by_id(tab_id) else {
+            return;
+        };
         self.remove_view_explain_grid(index, cx);
 
         // The same dialect formatting as the query editor's plan run: PostgreSQL/Oracle/SQL

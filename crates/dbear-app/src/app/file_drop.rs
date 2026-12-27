@@ -303,6 +303,7 @@ impl AppView {
                         password: None,
                         password_saved: false,
                         status: ConnectionStatus::Connected(Arc::from(connection)),
+                        connect_attempt: 0,
                         databases: Loadable::Idle,
                         expanded: true,
                     });

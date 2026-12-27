@@ -2064,7 +2064,7 @@ fn fragment_check(fragment: &str) -> Option<(Option<String>, String)> {
             if depth == 0
                 && b == b'C'
                 && i + 5 <= bytes.len()
-                && search[i..i + 5].eq_ignore_ascii_case("CHECK")
+                && bytes[i..i + 5].eq_ignore_ascii_case(b"CHECK")
                 && (i == 0 || !is_ident_byte(bytes[i - 1]))
                 && (i + 5 >= bytes.len() || !is_ident_byte(bytes[i + 5]))
                 && let Some(body) = paren_body(&search[i + 5..])
@@ -2443,8 +2443,8 @@ fn map_query_error(error: sqlx::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_table_statement, filter_clause, order_clause, parse_declared_type, quote_identifier,
-        returns_result_set, split_statements, trigger_sql,
+        create_table_statement, filter_clause, order_clause, parse_declared_type,
+        parse_sqlite_checks, quote_identifier, returns_result_set, split_statements, trigger_sql,
     };
     use dbear_core::{
         ColumnDef, FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator,
@@ -2714,5 +2714,12 @@ mod tests {
             split_statements("BEGIN; SELECT 1; COMMIT;"),
             vec!["BEGIN", "SELECT 1", "COMMIT"]
         );
+    }
+
+    #[test]
+    fn check_parsing_survives_a_non_ascii_identifier() {
+        let checks = parse_sqlite_checks("CREATE TABLE t (C名称 TEXT CHECK (C名称 <> ''))");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].expression, "C名称 <> ''");
     }
 }

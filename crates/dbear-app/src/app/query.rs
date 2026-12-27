@@ -572,7 +572,7 @@ impl AppView {
                 while index > 0 {
                     index -= 1;
                     if Some(self.grids[index].read(cx).state.id) != keep_id {
-                        self.close_grid(index, cx);
+                        self.close_grid_now(index, cx);
                     }
                 }
                 if let Some(id) = keep_id
@@ -587,7 +587,7 @@ impl AppView {
             TabTarget::Query(keep) => {
                 let keep_id = self.queries.get(keep).map(|query| query.id);
                 while !self.grids.is_empty() {
-                    self.close_grid(self.grids.len() - 1, cx);
+                    self.close_grid_now(self.grids.len() - 1, cx);
                 }
                 while !self.designs.is_empty() {
                     self.close_design_now(self.designs.len() - 1, cx);
@@ -611,7 +611,7 @@ impl AppView {
                     self.close_query_now(self.queries.len() - 1, cx);
                 }
                 while !self.grids.is_empty() {
-                    self.close_grid(self.grids.len() - 1, cx);
+                    self.close_grid_now(self.grids.len() - 1, cx);
                 }
                 let mut index = self.designs.len();
                 while index > 0 {
@@ -647,7 +647,7 @@ impl AppView {
             self.close_query_now(self.queries.len() - 1, cx);
         }
         while !self.grids.is_empty() {
-            self.close_grid(self.grids.len() - 1, cx);
+            self.close_grid_now(self.grids.len() - 1, cx);
         }
         while !self.designs.is_empty() {
             self.close_design_now(self.designs.len() - 1, cx);
@@ -1285,6 +1285,7 @@ impl AppView {
         let Some(tab) = self.queries.get(index) else {
             return;
         };
+        let tab_id = tab.id;
         let database = tab.database.clone();
         let tab_schema = tab.schema.clone();
         let supports_schemas = tab
@@ -1345,6 +1346,10 @@ impl AppView {
                 self.driver_supports(connection, DriverCapability::Transactions)
             })
             && self.queries.get(index).is_some_and(|tab| tab.tx_manual);
+        if manual && self.tx_session_blocked(index) {
+            self.toast(ToastKind::Info, t!("tx.busy").to_string(), cx);
+            return;
+        }
         let tx_session = if manual {
             self.tx_take_session(index)
         } else {
@@ -1353,7 +1358,7 @@ impl AppView {
 
         if let Some(tab) = self.queries.get_mut(index) {
             tab.running = true;
-            tab.run_generation = tab.run_generation.wrapping_add(1);
+            tab.run_generation = Self::next_run_generation_token();
             tab.result_error = None;
             tab.last_sql = executable.clone();
             tab.last_elapsed = None;
@@ -1447,6 +1452,9 @@ impl AppView {
                                 session.restore(returned);
                                 outcomes.push((begin.to_string(), begun.elapsed(), Err(error)));
                                 transactional = false;
+                                // Nothing after a failed BEGIN may run outside the transaction
+                                // the manual-commit mode promised.
+                                statements = Vec::new().into_iter();
                             }
                             Err(error) => {
                                 outcomes.push((
@@ -1455,6 +1463,7 @@ impl AppView {
                                     Err(Error::other(error)),
                                 ));
                                 transactional = false;
+                                statements = Vec::new().into_iter();
                             }
                         }
                     }
@@ -1555,10 +1564,10 @@ impl AppView {
                         .filter(|(_, _, result)| result.is_ok())
                         .count() as u32;
                     let _ = this.update(cx, |app, cx| {
-                        app.tx_reattach(index, active, executed, succeeded, cx)
+                        app.tx_reattach(tab_id, active, executed, succeeded, cx)
                     });
                 } else {
-                    let _ = this.update(cx, |app, cx| app.tx_detach(index, taken, cx));
+                    let _ = this.update(cx, |app, cx| app.tx_detach(tab_id, taken, cx));
                 }
             } else {
                 drop(session);
@@ -2068,7 +2077,7 @@ impl AppView {
 
         if let Some(tab) = self.queries.get_mut(index) {
             tab.running = true;
-            tab.run_generation = tab.run_generation.wrapping_add(1);
+            tab.run_generation = Self::next_run_generation_token();
             tab.result_error = None;
             tab.last_sql = original.clone();
             tab.last_elapsed = None;
@@ -2791,6 +2800,20 @@ impl AppView {
         cx.notify();
     }
 
+    /// Resolve a query tab's stable id back to its current position (for async callbacks that
+    /// must not touch whichever tab shifted into the old index).
+    pub(super) fn query_index_by_id(&self, tab_id: u64) -> Option<usize> {
+        self.queries.iter().position(|tab| tab.id == tab_id)
+    }
+
+    /// A process-wide monotonic run token. It is unique across tabs and index reuse, so a late
+    /// result from a closed tab can never match a different tab that shifted into its position.
+    pub(super) fn next_run_generation_token() -> u64 {
+        static NEXT_RUN_GENERATION: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        NEXT_RUN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Install the result sets of a query run: one grid per result set, plus the per-entry state
     /// that drives the bottom result tabs and the 统计 panel. `options.new_tab` (DBeaver's 在新
     /// 标签页中执行 SQL) keeps the previous run's result tabs and appends the new ones.
@@ -3126,7 +3149,7 @@ impl AppView {
             }
             // Invalidate the in-flight run so its late result is discarded (drivers have no
             // server-side cancel); the 信息 tab reports that the run was stopped.
-            tab.run_generation = tab.run_generation.wrapping_add(1);
+            tab.run_generation = Self::next_run_generation_token();
             tab.running = false;
             if let Some(cancel) = tab.run_cancel.take() {
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);

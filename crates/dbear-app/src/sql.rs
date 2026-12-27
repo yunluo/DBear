@@ -495,7 +495,7 @@ pub fn completion_context(sql: &str, caret: usize, dialect: DriverDialect) -> Sq
         qualifier,
         kind,
         tables,
-        suppress: in_string_or_comment(sql, end),
+        suppress: in_string_or_comment(sql, end, dialect),
     }
 }
 
@@ -746,6 +746,7 @@ fn is_sql_word_char(byte: u8) -> bool {
 /// wrongly merge every following statement into one.
 pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> String {
     let oracle_plsql = dialect == DriverDialect::Oracle;
+    let mysql = dialect == DriverDialect::Mysql;
     let bytes = sql.as_bytes();
     let mut start = 0usize;
     let mut index = 0usize;
@@ -755,10 +756,18 @@ pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> Str
         let byte = bytes[index];
         match state {
             ScanState::Normal => match byte {
-                b'\'' => state = ScanState::Single,
+                b'\'' => {
+                    state = if mysql
+                        || (dialect == DriverDialect::Postgres && is_e_string_prefix(bytes, index))
+                    {
+                        ScanState::EscapeSingle
+                    } else {
+                        ScanState::Single
+                    };
+                }
                 b'"' => state = ScanState::Double,
                 b'`' => state = ScanState::Backtick,
-                b'#' => state = ScanState::LineComment,
+                b'#' if mysql => state = ScanState::LineComment,
                 b'-' if bytes.get(index + 1) == Some(&b'-') => {
                     state = ScanState::LineComment;
                     index += 1;
@@ -792,36 +801,50 @@ pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> Str
                 {
                     // A standalone keyword adjusts the Oracle PL/SQL nesting depth; only a
                     // top-level `;` ends the statement.
-                    let mut end = index;
-                    while end < bytes.len() && is_sql_word_char(bytes[end]) {
-                        end += 1;
-                    }
-                    match sql[index..end].to_ascii_uppercase().as_str() {
-                        "BEGIN" | "CASE" | "LOOP" | "IF" => depth += 1,
-                        "END" => depth = (depth - 1).max(0),
-                        _ => {}
-                    }
+                    let (change, end) = plsql_depth_at(sql, bytes, index);
+                    depth = (depth + change).max(0);
                     index = end.saturating_sub(1);
                 }
                 _ => {}
             },
             ScanState::Single => {
+                if byte == b'\'' {
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
+                }
+            }
+            ScanState::EscapeSingle => {
                 if byte == b'\\' {
                     index += 1;
                 } else if byte == b'\'' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::Double => {
-                if byte == b'\\' {
+                if byte == b'"' {
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
+                } else if mysql && byte == b'\\' {
                     index += 1;
-                } else if byte == b'"' {
-                    state = ScanState::Normal;
                 }
             }
             ScanState::Backtick => {
                 if byte == b'`' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'`') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::LineComment => {
@@ -841,11 +864,52 @@ pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> Str
     sql[start..].to_string()
 }
 
+/// The Oracle PL/SQL nesting adjustment for the word at `start`, plus the byte after whatever
+/// keywords it consumes (`END IF` / `END LOOP` / `END CASE` close a single block).
+fn plsql_depth_at(sql: &str, bytes: &[u8], start: usize) -> (i32, usize) {
+    let mut end = start;
+    while end < bytes.len() && is_sql_word_char(bytes[end]) {
+        end += 1;
+    }
+    let word = sql[start..end].to_ascii_uppercase();
+    let change = match word.as_str() {
+        "BEGIN" | "CASE" | "LOOP" | "IF" => 1,
+        "END" => -1,
+        _ => 0,
+    };
+    let mut consumed = end;
+    if word == "END" {
+        let mut next = end;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        let next_start = next;
+        while next < bytes.len() && is_sql_word_char(bytes[next]) {
+            next += 1;
+        }
+        if matches!(
+            sql[next_start..next].to_ascii_uppercase().as_str(),
+            "IF" | "LOOP" | "CASE" | "WHILE" | "REPEAT"
+        ) {
+            consumed = next;
+        }
+    }
+    (change, consumed)
+}
+
+/// Whether the quote at `index` is prefixed by PostgreSQL's `E`/`e` escape-string marker.
+fn is_e_string_prefix(bytes: &[u8], index: usize) -> bool {
+    index > 0
+        && matches!(bytes[index - 1], b'e' | b'E')
+        && (index < 2 || !is_sql_word_char(bytes[index - 2]))
+}
+
 /// The byte ranges of the top-level statements in `sql` (untrimmed, delimiters excluded),
 /// using the same quotation, comment and Oracle PL/SQL block rules as [`current_statement`].
 /// Empty or comment-only entries are left for the caller to trim/filter.
 pub fn statement_spans(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Range<usize>> {
     let oracle_plsql = dialect == DriverDialect::Oracle;
+    let mysql = dialect == DriverDialect::Mysql;
     let bytes = sql.as_bytes();
     let mut spans = Vec::new();
     let mut start = 0usize;
@@ -856,10 +920,18 @@ pub fn statement_spans(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Range
         let byte = bytes[index];
         match state {
             ScanState::Normal => match byte {
-                b'\'' => state = ScanState::Single,
+                b'\'' => {
+                    state = if mysql
+                        || (dialect == DriverDialect::Postgres && is_e_string_prefix(bytes, index))
+                    {
+                        ScanState::EscapeSingle
+                    } else {
+                        ScanState::Single
+                    };
+                }
                 b'"' => state = ScanState::Double,
                 b'`' => state = ScanState::Backtick,
-                b'#' => state = ScanState::LineComment,
+                b'#' if mysql => state = ScanState::LineComment,
                 b'-' if bytes.get(index + 1) == Some(&b'-') => {
                     state = ScanState::LineComment;
                     index += 1;
@@ -888,36 +960,50 @@ pub fn statement_spans(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Range
                     && (byte.is_ascii_alphabetic() || byte == b'_')
                     && (index == 0 || !is_sql_word_char(bytes[index - 1])) =>
                 {
-                    let mut end = index;
-                    while end < bytes.len() && is_sql_word_char(bytes[end]) {
-                        end += 1;
-                    }
-                    match sql[index..end].to_ascii_uppercase().as_str() {
-                        "BEGIN" | "CASE" | "LOOP" | "IF" => depth += 1,
-                        "END" => depth = (depth - 1).max(0),
-                        _ => {}
-                    }
+                    let (change, end) = plsql_depth_at(sql, bytes, index);
+                    depth = (depth + change).max(0);
                     index = end.saturating_sub(1);
                 }
                 _ => {}
             },
             ScanState::Single => {
+                if byte == b'\'' {
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
+                }
+            }
+            ScanState::EscapeSingle => {
                 if byte == b'\\' {
                     index += 1;
                 } else if byte == b'\'' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::Double => {
-                if byte == b'\\' {
+                if byte == b'"' {
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
+                } else if mysql && byte == b'\\' {
                     index += 1;
-                } else if byte == b'"' {
-                    state = ScanState::Normal;
                 }
             }
             ScanState::Backtick => {
                 if byte == b'`' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'`') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::LineComment => {
@@ -944,6 +1030,7 @@ pub fn statement_spans(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Range
 enum ScanState {
     Normal,
     Single,
+    EscapeSingle,
     Double,
     Backtick,
     LineComment,
@@ -952,7 +1039,8 @@ enum ScanState {
 
 /// Whether byte offset `caret` sits inside a string literal or comment — a context where the
 /// editor must not offer completion.
-fn in_string_or_comment(sql: &str, caret: usize) -> bool {
+fn in_string_or_comment(sql: &str, caret: usize, dialect: DriverDialect) -> bool {
+    let mysql = dialect == DriverDialect::Mysql;
     let bytes = sql.as_bytes();
     let end = caret.min(bytes.len());
     let mut index = 0usize;
@@ -961,10 +1049,18 @@ fn in_string_or_comment(sql: &str, caret: usize) -> bool {
         let byte = bytes[index];
         match state {
             ScanState::Normal => match byte {
-                b'\'' => state = ScanState::Single,
+                b'\'' => {
+                    state = if mysql
+                        || (dialect == DriverDialect::Postgres && is_e_string_prefix(bytes, index))
+                    {
+                        ScanState::EscapeSingle
+                    } else {
+                        ScanState::Single
+                    };
+                }
                 b'"' => state = ScanState::Double,
                 b'`' => state = ScanState::Backtick,
-                b'#' => state = ScanState::LineComment,
+                b'#' if mysql => state = ScanState::LineComment,
                 b'-' if bytes.get(index + 1) == Some(&b'-') => {
                     state = ScanState::LineComment;
                     index += 1;
@@ -994,22 +1090,43 @@ fn in_string_or_comment(sql: &str, caret: usize) -> bool {
                 _ => {}
             },
             ScanState::Single => {
+                if byte == b'\'' {
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
+                }
+            }
+            ScanState::EscapeSingle => {
                 if byte == b'\\' {
                     index += 1;
                 } else if byte == b'\'' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::Double => {
-                if byte == b'\\' {
+                if byte == b'"' {
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
+                } else if mysql && byte == b'\\' {
                     index += 1;
-                } else if byte == b'"' {
-                    state = ScanState::Normal;
                 }
             }
             ScanState::Backtick => {
                 if byte == b'`' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'`') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::LineComment => {
@@ -1028,7 +1145,11 @@ fn in_string_or_comment(sql: &str, caret: usize) -> bool {
     }
     matches!(
         state,
-        ScanState::Single | ScanState::Double | ScanState::LineComment | ScanState::BlockComment
+        ScanState::Single
+            | ScanState::EscapeSingle
+            | ScanState::Double
+            | ScanState::LineComment
+            | ScanState::BlockComment
     )
 }
 
@@ -1364,6 +1485,42 @@ mod tests {
         assert_eq!(
             current_statement(block, caret, DriverDialect::Oracle),
             block.trim_end_matches(';')
+        );
+    }
+
+    #[test]
+    fn plsql_end_if_returns_the_depth_to_zero() {
+        let script = "BEGIN IF 1=1 THEN NULL; END IF; END;\nDELETE FROM t;";
+        let delete_at = script.find("DELETE").unwrap();
+        assert_eq!(
+            current_statement(script, delete_at, DriverDialect::Oracle),
+            "\nDELETE FROM t"
+        );
+        let spans = statement_spans(script, DriverDialect::Oracle);
+        assert_eq!(spans.len(), 2);
+        assert!(script[spans[1].clone()].trim().starts_with("DELETE"));
+    }
+
+    #[test]
+    fn hash_and_backslash_rules_follow_the_dialect() {
+        let pg = "SELECT 'C:\\'; DELETE FROM t;";
+        let delete_at = pg.find("DELETE").unwrap();
+        assert_eq!(
+            current_statement(pg, delete_at, DriverDialect::Postgres),
+            " DELETE FROM t"
+        );
+        let mssql = "SELECT * FROM #temp; DELETE FROM t;";
+        let delete_at = mssql.find("DELETE").unwrap();
+        assert_eq!(
+            current_statement(mssql, delete_at, DriverDialect::SqlServer),
+            " DELETE FROM t"
+        );
+        // MySQL keeps backslash escapes and # comments.
+        let mysql = "SELECT 'C:\\'; DELETE FROM t;";
+        let delete_at = mysql.find("DELETE").unwrap();
+        assert_eq!(
+            current_statement(mysql, delete_at, DriverDialect::Mysql),
+            mysql
         );
     }
 

@@ -1917,12 +1917,14 @@ impl RedisConnection {
         }
         if name == "client"
             && let Some(subcommand) = parsed.args.first()
-            && command::stateful_client_subcommand(&subcommand.to_ascii_lowercase())
         {
-            return Err(Error::Query(format!(
-                "CLIENT {subcommand} changes the shared connection state and is not available in \
-                 the query editor"
-            )));
+            let subcommand_text = String::from_utf8_lossy(subcommand);
+            if command::stateful_client_subcommand(&subcommand_text.to_ascii_lowercase()) {
+                return Err(Error::Query(format!(
+                    "CLIENT {subcommand_text} changes the shared connection state and is not \
+                     available in the query editor"
+                )));
+            }
         }
         if command::blocking_command_with_args(&name, &parsed.args) {
             return Err(Error::Query(format!(
@@ -1949,20 +1951,20 @@ impl RedisConnection {
         let mut cmd = Cmd::new();
         cmd.arg(&parsed.name);
         for argument in &parsed.args {
-            cmd.arg(argument);
+            cmd.arg(argument.as_slice());
         }
         let value = self.run(db, &cmd).await?;
         let pairs = name == "hgetall"
             || name == "pubsub"
                 && parsed.args.first().is_some_and(|argument| {
-                    argument.eq_ignore_ascii_case("numsub")
-                        || argument.eq_ignore_ascii_case("shardnumsub")
+                    argument.eq_ignore_ascii_case(b"numsub")
+                        || argument.eq_ignore_ascii_case(b"shardnumsub")
                 })
             || name == "config"
                 && parsed
                     .args
                     .first()
-                    .is_some_and(|argument| argument.eq_ignore_ascii_case("get"));
+                    .is_some_and(|argument| argument.eq_ignore_ascii_case(b"get"));
         // The query editor's row cap applies to Redis replies too, so a large array reply cannot
         // grow the grid without bound (the reply itself is still read to keep the connection in
         // sync, but only the kept cells are materialized).

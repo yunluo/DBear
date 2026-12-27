@@ -177,7 +177,7 @@ impl ConfigStore {
     pub fn save_resources(&self, file: &ResourcesFile) -> ConfigResult<()> {
         fs::create_dir_all(&self.root)?;
         let contents = serde_json::to_string_pretty(file)?;
-        fs::write(self.resources_path(), contents)?;
+        crate::write_atomic(&self.resources_path(), contents.as_bytes())?;
         Ok(())
     }
 
@@ -223,11 +223,12 @@ impl ConfigStore {
     /// Rename a script file (without extension) or folder in place.
     pub fn rename_script_entry(&self, rel_path: &str, new_name: &str) -> ConfigResult<PathBuf> {
         let source = self.script_dir_path(rel_path);
-        let target = match source.extension().and_then(|ext| ext.to_str()) {
-            Some("sql") => source
-                .with_file_name(safe_component(new_name))
-                .with_extension("sql"),
-            _ => source.with_file_name(safe_component(new_name)),
+        let target = if source.is_dir() {
+            source.with_file_name(safe_component(new_name))
+        } else {
+            // Build the whole file name at once: `with_extension("sql")` would truncate a
+            // renamed name that itself contains a dot (`v1.2` → `v1.sql`).
+            source.with_file_name(format!("{}.sql", safe_component(new_name)))
         };
         self.ensure_unique(&target)?;
         fs::rename(&source, &target)?;
@@ -367,5 +368,23 @@ mod tests {
         // traversal is neutralized
         let escaped = store.create_script_folder("", "..").expect("safe name");
         assert_eq!(escaped.file_name().and_then(|n| n.to_str()), Some("_"));
+    }
+
+    #[test]
+    fn renaming_a_script_keeps_dots_in_the_new_name() {
+        let (store, root) = store_in("scripts-dotted");
+        store.create_script("", "old").expect("script");
+        let moved = store
+            .rename_script_entry("old.sql", "v1.2 日报")
+            .expect("rename");
+        assert_eq!(moved, root.join("scripts").join("v1.2 日报.sql"));
+        assert!(moved.exists());
+        // A folder whose name ends in `.sql` is still renamed as a folder.
+        store.create_script_folder("", "notes.sql").expect("folder");
+        let renamed = store
+            .rename_script_entry("notes.sql", "archive")
+            .expect("rename folder");
+        assert!(renamed.is_dir());
+        assert_eq!(renamed, root.join("scripts").join("archive"));
     }
 }

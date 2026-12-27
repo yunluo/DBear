@@ -1023,6 +1023,14 @@ impl Connection for PostgresConnection {
     async fn list_catalog(&self, database: Option<&str>, kind: CatalogKind) -> Result<CatalogList> {
         // Every listing casts its cells to text (booleans pre-rendered as `✓`/`—`), so one
         // generic reader covers them all; the page layer owns the localized headers.
+        let collations_sql = if self.catalog_features().collation_provider {
+            "SELECT collname, collprovider::text FROM pg_collation ORDER BY 1"
+        } else {
+            // PostgreSQL 9.x has no `collprovider`; ICU entries are marked by `collencoding = -1`
+            // (the same fallback `collations()` uses).
+            "SELECT collname, CASE collencoding WHEN -1 THEN 'i' ELSE 'c' END \
+             FROM pg_collation ORDER BY 1"
+        };
         let (sql, columns) = match kind {
             CatalogKind::EventTriggers => (
                 "SELECT evtname, evtevent, \
@@ -1045,7 +1053,7 @@ impl Connection for PostgresConnection {
                  FROM pg_tablespace ORDER BY 1",
                 3,
             ),
-            CatalogKind::AccessMethods => ("SELECT amname, amtype FROM pg_am ORDER BY 1", 2),
+            CatalogKind::AccessMethods => ("SELECT amname, amtype::text FROM pg_am ORDER BY 1", 2),
             // `pg_encoding` is not a queryable table on modern servers; the conversion catalog
             // enumerates every encoding the server knows (41 entries on 16).
             CatalogKind::Encodings => (
@@ -1053,10 +1061,7 @@ impl Connection for PostgresConnection {
                  FROM pg_conversion ORDER BY 1",
                 1,
             ),
-            CatalogKind::Collations => (
-                "SELECT collname, collprovider::text FROM pg_collation ORDER BY 1",
-                2,
-            ),
+            CatalogKind::Collations => (collations_sql, 2),
             CatalogKind::Languages => (
                 "SELECT lanname, CASE lanpltrusted WHEN true THEN '✓' ELSE '—' END \
                  FROM pg_language WHERE lanispl OR lanname IN ('sql', 'internal', 'c') \

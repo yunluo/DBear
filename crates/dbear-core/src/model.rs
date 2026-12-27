@@ -64,11 +64,13 @@ pub struct ConnectionConfig {
 pub const SECRET_WALLET_PASSWORD: &str = "oracle.wallet_password";
 /// The profile option holding a raw ODBC connection string, which may embed `PWD=`.
 pub const SECRET_ODBC_CONNECTION_STRING: &str = "odbc.connection_string";
+/// The profile option holding the Redis Sentinel password.
+pub const SECRET_REDIS_SENTINEL_PASSWORD: &str = "redis.sentinel_password";
 
 /// Every value in `profile` that must not be written to `connections.json` in plain text: tunnel
-/// and proxy passwords, the Oracle wallet password, and the ODBC connection string (it may embed
-/// `PWD=`). The keys are stable; the at-rest encryption and the export format address fields by
-/// them.
+/// and proxy passwords, the Oracle wallet password, the Redis Sentinel password, and the ODBC
+/// connection string (it may embed `PWD=`). The keys are stable; the at-rest encryption and the
+/// export format address fields by them.
 pub fn profile_secret_fields(profile: &ConnectionProfile) -> Vec<(String, String)> {
     let mut fields = Vec::new();
     for (index, layer) in profile.settings.tunnel.iter().enumerate() {
@@ -76,7 +78,11 @@ pub fn profile_secret_fields(profile: &ConnectionProfile) -> Vec<(String, String
             fields.push((format!("tunnel.{index}.password"), layer.password.clone()));
         }
     }
-    for key in [SECRET_WALLET_PASSWORD, SECRET_ODBC_CONNECTION_STRING] {
+    for key in [
+        SECRET_WALLET_PASSWORD,
+        SECRET_ODBC_CONNECTION_STRING,
+        SECRET_REDIS_SENTINEL_PASSWORD,
+    ] {
         if let Some(value) = profile.options.get(key).filter(|value| !value.is_empty()) {
             fields.push((key.to_string(), value.clone()));
         }
@@ -96,7 +102,10 @@ pub fn set_profile_secret_field(profile: &mut ConnectionProfile, key: &str, valu
         }
         return;
     }
-    if key == SECRET_WALLET_PASSWORD || key == SECRET_ODBC_CONNECTION_STRING {
+    if key == SECRET_WALLET_PASSWORD
+        || key == SECRET_ODBC_CONNECTION_STRING
+        || key == SECRET_REDIS_SENTINEL_PASSWORD
+    {
         match value {
             Some(value) if !value.is_empty() => {
                 profile.options.insert(key.to_string(), value);
@@ -1667,9 +1676,16 @@ mod secret_field_tests {
             SECRET_ODBC_CONNECTION_STRING.to_string(),
             "DSN=erp;PWD=x".to_string(),
         );
+        profile.options.insert(
+            SECRET_REDIS_SENTINEL_PASSWORD.to_string(),
+            "sentinel-secret".to_string(),
+        );
 
         let fields = profile_secret_fields(&profile);
-        assert_eq!(fields.len(), 3);
+        assert_eq!(fields.len(), 4);
+        assert!(fields.iter().any(
+            |(key, value)| key == SECRET_REDIS_SENTINEL_PASSWORD && value == "sentinel-secret"
+        ));
         assert!(
             fields
                 .iter()

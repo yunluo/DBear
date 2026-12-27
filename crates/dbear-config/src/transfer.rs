@@ -1011,17 +1011,18 @@ fn parse_jdbc_url(url: &str, driver: &str) -> Option<(String, u16, Option<String
         // jdbc:oracle:thin:@//host:port/service or jdbc:oracle:thin:@host:port:sid — everything
         // before the `@` (`thin:` and friends) is the JDBC driver type, not the host.
         let rest = rest.rsplit_once('@').map(|(_, tail)| tail).unwrap_or(rest);
+        let strip_query = |value: &str| value.split('?').next().unwrap_or(value).to_string();
         if let Some(rest) = rest.strip_prefix("//") {
             let mut parts = rest.splitn(3, ['/', ':']);
             let host = parts.next()?.to_string();
             let port = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1521);
-            let service = parts.next().map(str::to_string);
+            let service = parts.next().map(strip_query);
             return Some((host, port, service));
         }
         let mut parts = rest.splitn(3, ':');
         let host = parts.next()?.to_string();
         let port = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1521);
-        return Some((host, port, parts.next().map(str::to_string)));
+        return Some((host, port, parts.next().map(strip_query)));
     }
     if !rest.starts_with("//") {
         return None;
@@ -1039,6 +1040,8 @@ fn parse_jdbc_url(url: &str, driver: &str) -> Option<(String, u16, Option<String
         Some((host, port)) => (host.to_string(), port.parse().unwrap_or(0)),
         None => (authority.to_string(), 0),
     };
+    // A `?query` suffix belongs to the URL options, not to the database name.
+    let path = path.split('?').next().unwrap_or(path);
     // SQL Server keeps the database in `;databaseName=…`; the other families use the URL's path
     // (percent-escaped, as DBeaver writes it).
     let database = segments
@@ -1058,26 +1061,35 @@ fn parse_jdbc_url(url: &str, driver: &str) -> Option<(String, u16, Option<String
     Some((host, if port == 0 { default_port } else { port }, database))
 }
 
-/// Decode the `%xx` escapes and `+` a JDBC URL may carry in its path part.
+/// Decode the `%xx` escapes a JDBC URL carries in its path part. Percent escapes are UTF-8 byte
+/// sequences, and `+` is a literal plus in a URL path (not a form-space).
 fn urldecode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    while let Some(character) = chars.next() {
-        match character {
-            '+' => out.push(' '),
-            '%' => {
-                let hex = chars.by_ref().take(2).collect::<String>();
-                if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                    out.push(byte as char);
-                } else {
-                    out.push('%');
-                    out.push_str(&hex);
-                }
-            }
-            other => out.push(other),
+    fn hex_digit(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
         }
     }
-    out
+
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+        {
+            out.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1569,5 +1581,24 @@ mod tests {
     fn dbeaver_rejects_a_non_data_sources_file() {
         assert!(parse(r#"{"connections":[]}"#, SourceFormat::DBeaver).is_err());
         assert!(parse("not json", SourceFormat::DBeaver).is_err());
+    }
+
+    #[test]
+    fn jdbc_urls_drop_the_query_and_decode_utf8_paths() {
+        let (_, _, database) = parse_jdbc_url(
+            "jdbc:mysql://db.local:3306/my+db?useSSL=false&serverTimezone=UTC",
+            "mysql",
+        )
+        .unwrap();
+        assert_eq!(database.as_deref(), Some("my+db"));
+        let (_, _, database) = parse_jdbc_url(
+            "jdbc:postgresql://db.local:5432/%E7%94%9F%E4%BA%A7",
+            "postgresql",
+        )
+        .unwrap();
+        assert_eq!(database.as_deref(), Some("生产"));
+        let (_, _, database) =
+            parse_jdbc_url("jdbc:oracle:thin:@//ora:1521/ORCLPDB1?x=1", "oracle").unwrap();
+        assert_eq!(database.as_deref(), Some("ORCLPDB1"));
     }
 }

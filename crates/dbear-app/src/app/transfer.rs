@@ -190,6 +190,7 @@ impl AppView {
                 password,
                 password_saved,
                 status: ConnectionStatus::Disconnected,
+                connect_attempt: 0,
                 databases: Loadable::Idle,
                 expanded: false,
             });

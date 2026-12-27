@@ -71,15 +71,24 @@ impl OracleConnection {
         let query_timeout = self.query_timeout;
         tokio::task::spawn_blocking(move || {
             let connection = pool.acquire().map_err(map_query_error)?;
-            if let Some(timeout) = query_timeout {
-                connection
-                    .set_call_timeout(Some(timeout))
-                    .map_err(map_query_error)?;
+            let result = (|| -> Result<T> {
+                if let Some(timeout) = query_timeout {
+                    connection
+                        .set_call_timeout(Some(timeout))
+                        .map_err(map_query_error)?;
+                }
+                if !init_sql.trim().is_empty() {
+                    run_statements(&connection, &split_statements(&init_sql), true)?;
+                }
+                f(&connection)
+            })();
+            if result.is_err() {
+                // Oracle starts a transaction implicitly and the pool returns connections without
+                // rolling back; an aborted multi-row save or script must not leave partial DML
+                // open for whichever pooled operation acquires this session next.
+                let _ = connection.rollback();
             }
-            if !init_sql.trim().is_empty() {
-                run_statements(&connection, &split_statements(&init_sql), true)?;
-            }
-            f(&connection)
+            result
         })
         .await
         .map_err(|error| Error::Query(format!("oracle worker panicked: {error}")))?
@@ -184,6 +193,21 @@ impl ScriptSession for OracleScriptSession {
 
     async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
         self.run(sql).await
+    }
+}
+
+impl Drop for OracleScriptSession {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            // A pinned session returned to the pool keeps its open transaction; roll it back off
+            // the UI/runtime thread before the connection can be reused by another operation.
+            let _ = std::thread::Builder::new()
+                .name("dbear-oracle-rollback".to_string())
+                .spawn(move || {
+                    let _ = connection.rollback();
+                    drop(connection);
+                });
+        }
     }
 }
 

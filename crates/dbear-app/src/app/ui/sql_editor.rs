@@ -518,6 +518,9 @@ impl SqlEditor {
             {
                 self.suppress_change = true;
                 state.update(cx, |state, cx| state.set_value(pending, window, cx));
+                // `set_value` suppresses the inner change event itself; clear the guard now so
+                // the next genuine edit is not mistaken for an echo and dropped.
+                self.suppress_change = false;
             }
             self.pending_replace = false;
             self.refresh_highlights(cx);

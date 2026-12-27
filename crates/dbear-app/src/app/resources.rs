@@ -745,6 +745,11 @@ impl AppView {
         if dest_folder == Some(id) {
             return;
         }
+        if let Some(root) = self.node_root(id)
+            && root != dest_kind
+        {
+            return;
+        }
         // A folder cannot move into its own subtree.
         if let Some(folder) = self.find_folder(id)
             && dest_folder.is_some_and(|dest| {
@@ -894,19 +899,22 @@ impl AppView {
 
     /// A connection finished connecting: open its parked bookmark, if any.
     pub(super) fn flush_pending_bookmark(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let matches = self.pending_bookmark.as_ref().is_some_and(|bookmark| {
+            self.connections
+                .get(index)
+                .is_some_and(|node| node.profile.id == bookmark.connection_id)
+        });
+        if !matches {
+            // Another connection finished connecting; leave the bookmark parked for its own.
+            return;
+        }
         let Some(bookmark) = self.pending_bookmark.take() else {
             return;
         };
-        let matches = self
-            .connections
-            .get(index)
-            .is_some_and(|node| node.profile.id == bookmark.connection_id);
-        if matches {
-            let database = bookmark.database.clone();
-            let table = bookmark.table.clone();
-            let is_view = bookmark.is_view;
-            self.select_table(index, database, table, is_view, cx);
-        }
+        let database = bookmark.database.clone();
+        let table = bookmark.table.clone();
+        let is_view = bookmark.is_view;
+        self.select_table(index, database, table, is_view, cx);
     }
 
     // -- scripts ------------------------------------------------------------------------------
@@ -1015,6 +1023,8 @@ impl AppView {
                         });
                     }))
             });
+            let initial_sql = self.dashboard_sql_draft.clone();
+            editor.update(cx, |editor, cx| editor.set_text(initial_sql, cx));
             self.dashboard_sql_editor = Some(editor);
         }
         self.dashboard_editing = true;
@@ -1781,16 +1791,22 @@ impl AppView {
         match source {
             ResourceMoveSource::Node(id) => {
                 let own_root = self.node_root(*id);
-                items.push((
-                    t!("resources.root_bookmarks").to_string(),
-                    true,
-                    ResourceMoveDestination::Json(ResourceRootKind::Bookmarks, None),
-                ));
-                items.push((
-                    t!("resources.root_dashboards").to_string(),
-                    true,
-                    ResourceMoveDestination::Json(ResourceRootKind::Dashboards, None),
-                ));
+                // A bookmark and a dashboard live in separate trees; moving across trees would
+                // strand the node where Open/Rename cannot find it.
+                if own_root == Some(ResourceRootKind::Bookmarks) {
+                    items.push((
+                        t!("resources.root_bookmarks").to_string(),
+                        true,
+                        ResourceMoveDestination::Json(ResourceRootKind::Bookmarks, None),
+                    ));
+                }
+                if own_root == Some(ResourceRootKind::Dashboards) {
+                    items.push((
+                        t!("resources.root_dashboards").to_string(),
+                        true,
+                        ResourceMoveDestination::Json(ResourceRootKind::Dashboards, None),
+                    ));
+                }
                 let mut folders = Vec::new();
                 collect_folders(
                     &self.resources.file.bookmarks,

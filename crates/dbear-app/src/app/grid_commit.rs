@@ -2,6 +2,21 @@ use super::*;
 use crate::session::display_table_path;
 use dbear_core::{RowChange, RowChangeKind, render_change_sql};
 
+/// Which write phase failed during a save. Phases before it already committed, so their staged
+/// state is cleared to keep a retry from writing them again.
+#[derive(Clone, Copy)]
+enum WriteStage {
+    Insert,
+    Update,
+    Delete,
+}
+
+enum FlushError {
+    Insert(Error),
+    Update(Error),
+    Delete(Error),
+}
+
 impl GridView {
     pub(super) fn date_picker_today(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let now = chrono::Local::now().naive_local();
@@ -297,23 +312,35 @@ impl GridView {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let result = match runtime
+            let outcome = runtime
                 .spawn(async move {
                     if !inserts.is_empty() {
-                        connection.insert_rows(&database, &table, &inserts).await?;
+                        connection
+                            .insert_rows(&database, &table, &inserts)
+                            .await
+                            .map_err(FlushError::Insert)?;
                     }
                     if !updates.is_empty() {
-                        connection.update_rows(&database, &table, &updates).await?;
+                        connection
+                            .update_rows(&database, &table, &updates)
+                            .await
+                            .map_err(FlushError::Update)?;
                     }
                     if !deletes.is_empty() {
-                        connection.delete_rows(&database, &table, &deletes).await?;
+                        connection
+                            .delete_rows(&database, &table, &deletes)
+                            .await
+                            .map_err(FlushError::Delete)?;
                     }
-                    Ok::<(), Error>(())
+                    Ok::<(), FlushError>(())
                 })
-                .await
-            {
-                Ok(inner) => inner,
-                Err(error) => Err(Error::other(error)),
+                .await;
+            let result = match outcome {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(FlushError::Insert(error))) => Err((WriteStage::Insert, error)),
+                Ok(Err(FlushError::Update(error))) => Err((WriteStage::Update, error)),
+                Ok(Err(FlushError::Delete(error))) => Err((WriteStage::Delete, error)),
+                Err(error) => Err((WriteStage::Insert, Error::other(error))),
             };
 
             let _ = this.update(cx, |grid, cx| {
@@ -326,7 +353,23 @@ impl GridView {
                         }
                         grid.reload_after_write(cx);
                     }
-                    Err(error) => {
+                    Err((stage, error)) => {
+                        // Clear the phases that already committed before the failure; otherwise
+                        // the next Save would insert/update them a second time.
+                        match stage {
+                            WriteStage::Insert => {}
+                            WriteStage::Update => {
+                                grid.inserts.clear();
+                            }
+                            WriteStage::Delete => {
+                                grid.inserts.clear();
+                                grid.state.edits.clear();
+                            }
+                        }
+                        if !matches!(stage, WriteStage::Insert) {
+                            grid.state.undo.clear();
+                            grid.state.redo.clear();
+                        }
                         grid.open_row_after_save = None;
                         let message = match error {
                             Error::Query(text) => text,

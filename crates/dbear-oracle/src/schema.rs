@@ -14,13 +14,17 @@ use crate::helpers::{qualify, quote_identifier, quote_literal};
 /// Split a catalog `data_type` (e.g. `NUMBER`, `VARCHAR2`, `TIMESTAMP(6)`) into a designer base
 /// type. The length/decimals come from the separate precision/scale/length columns.
 fn base_type(data_type: &str) -> String {
-    let upper = data_type.trim().to_ascii_uppercase();
-    if upper.starts_with("TIMESTAMP") {
-        return "TIMESTAMP".to_string();
+    let trimmed = data_type.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    // TIMESTAMP [WITH [LOCAL] TIME ZONE] and INTERVAL spellings carry their precision and
+    // qualifiers in the catalog type itself; splitting at `(` would drop the zone or leave the
+    // invalid `INTERVAL DAY`.
+    if upper.starts_with("TIMESTAMP") || upper.starts_with("INTERVAL") {
+        return trimmed.to_string();
     }
-    match data_type.split_once('(') {
+    match trimmed.split_once('(') {
         Some((head, _)) => head.trim().to_string(),
-        None => data_type.trim().to_string(),
+        None => trimmed.to_string(),
     }
 }
 
@@ -252,7 +256,10 @@ pub(crate) async fn table_schema(
                             .map(|v| v.to_string())
                             .unwrap_or_default(),
                     )
-                } else if data_type == "DATE" || data_type.starts_with("TIMESTAMP") {
+                } else if data_type == "DATE"
+                    || data_type.starts_with("TIMESTAMP")
+                    || data_type.starts_with("INTERVAL")
+                {
                     (String::new(), String::new())
                 } else {
                     (
@@ -1247,5 +1254,27 @@ mod tests {
         let sql = table_schema_sql("APP", "T", Some(&original), &modified);
         assert!(sql.contains("MODIFY (\"A\" VARCHAR2(20)"));
         assert!(sql.contains("ADD (\"B\" DATE"));
+    }
+
+    #[test]
+    fn preserves_timestamp_time_zone_and_interval_types() {
+        let column = |data_type: &str| ColumnDef {
+            name: "TS".to_string(),
+            data_type: base_type(data_type),
+            nullable: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            column_sql(&column("TIMESTAMP(6) WITH TIME ZONE")),
+            "\"TS\" TIMESTAMP(6) WITH TIME ZONE"
+        );
+        assert_eq!(
+            column_sql(&column("TIMESTAMP(6) WITH LOCAL TIME ZONE")),
+            "\"TS\" TIMESTAMP(6) WITH LOCAL TIME ZONE"
+        );
+        assert_eq!(
+            column_sql(&column("INTERVAL DAY(3) TO SECOND(2)")),
+            "\"TS\" INTERVAL DAY(3) TO SECOND(2)"
+        );
     }
 }

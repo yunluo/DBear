@@ -1810,6 +1810,21 @@ impl AppView {
         let Some(index) = self.toolbar_connection_indexes(cx).into_iter().next() else {
             return;
         };
+        if self.connection_has_unsaved(index, cx) {
+            self.unsaved_confirm = Some(PendingAction::ToggleReadOnly { index });
+            cx.notify();
+            return;
+        }
+        self.toggle_connection_readonly_now(index, cx);
+    }
+
+    /// Flip read-only and reset the live session (the deferred half once unsaved changes are
+    /// confirmed discarded).
+    pub(super) fn toggle_connection_readonly_now(
+        &mut self,
+        index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(node) = self.connections.get_mut(index) else {
             return;
         };

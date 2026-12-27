@@ -952,6 +952,7 @@ impl AppView {
         let change_weak = weak.clone();
         let submit_weak = weak.clone();
         let cancel_weak = weak.clone();
+        let original = value.clone();
         let input = cx.new(move |cx| {
             TextInput::new(
                 theme,
@@ -981,6 +982,7 @@ impl AppView {
             grid_id,
             row,
             field,
+            original,
             input: input.clone(),
         });
         self.props_cell_blur = Some(cx.on_blur(&focus, window, |this, _window, cx| {
@@ -1023,11 +1025,10 @@ impl AppView {
         let Some(edit) = self.props_cell_edit.as_ref() else {
             return;
         };
-        let (grid_id, row, field) = (edit.grid_id, edit.row, edit.field);
-        if let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id)
-            && let Some(value) = props_cell_field_value(&ready.original, row, field)
-        {
-            set_props_cell_field_value(&mut ready.working, row, field, &value);
+        let (grid_id, row, field, original) =
+            (edit.grid_id, edit.row, edit.field, edit.original.clone());
+        if let Some(PropsColumnsEdit::Ready(ready)) = self.props_column_edits.get_mut(&grid_id) {
+            set_props_cell_field_value(&mut ready.working, row, field, &original);
         }
         self.close_props_cell_edit();
         cx.notify();
@@ -2218,9 +2219,10 @@ impl AppView {
                 t!("grid.refresh").to_string(),
                 ButtonKind::Normal,
                 theme,
-                move |_event, _window, cx| {
-                    let _ = refresh_weak
-                        .update(cx, |app, cx| app.reload_grid_table_properties(grid_id, cx));
+                move |_event, window, cx| {
+                    let _ = refresh_weak.update(cx, |app, cx| {
+                        app.reload_grid_table_properties(grid_id, window, cx)
+                    });
                 },
             ))
             .child(
@@ -2457,12 +2459,78 @@ impl AppView {
     }
 
     /// Reload the table's 属性 document from the server (the bar's 刷新): the draft is
-    /// dropped and the edit session re-bases on a fresh schema, like DBeaver's refresh.
+    /// dropped and the edit session re-bases on a fresh schema, like DBeaver's refresh. A dirty
+    /// draft asks first, exactly like 撤销.
     pub(super) fn reload_grid_table_properties(
         &mut self,
         grid_id: u64,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let dirty = matches!(
+            self.props_column_edits.get(&grid_id),
+            Some(PropsColumnsEdit::Ready(ready)) if ready.dirty
+        );
+        if !dirty {
+            self.reload_grid_table_properties_now(grid_id, cx);
+            return;
+        }
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = app.read(cx).theme;
+            let discard_app = app.downgrade();
+            dialog
+                .entrance(DialogEntrance::Fade)
+                .title(t!("unsaved.title").to_string())
+                .width(px(420.0))
+                .centered()
+                .content(move |content, _window, _cx| {
+                    content.child(
+                        div()
+                            .flex()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.text))
+                            .child(t!("unsaved.message").to_string()),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "props-refresh-cancel",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, window, cx| {
+                                window.close_dialog(cx);
+                            },
+                        ))
+                        .child(ui::button(
+                            "props-refresh-discard",
+                            t!("unsaved.discard").to_string(),
+                            ButtonKind::Default,
+                            theme,
+                            move |_event, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = discard_app.update(cx, |app, cx| {
+                                    app.reload_grid_table_properties_now(grid_id, cx)
+                                });
+                            },
+                        )),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.cancel").to_string())
+                        .on_ok(|_, _window, _cx| true),
+                )
+        });
+    }
+
+    fn reload_grid_table_properties_now(&mut self, grid_id: u64, cx: &mut Context<'_, Self>) {
         self.props_column_edits.remove(&grid_id);
         self.props_edit_pending.remove(&grid_id);
         if self

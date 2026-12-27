@@ -188,20 +188,119 @@ pub(super) fn column_has_filter(nodes: &[FilterNode], column: &str) -> bool {
     })
 }
 
+/// Format one sort column for the 排序字段 field, quoting names that contain whitespace, commas
+/// or quote characters so the round trip through [`parse_order_by_text`] is lossless.
+fn format_order_column(name: &str) -> String {
+    let needs_quote = name.chars().any(|character| {
+        character.is_whitespace() || matches!(character, ',' | '"' | '`' | '[' | ']')
+    });
+    if needs_quote {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    } else {
+        name.to_string()
+    }
+}
+
 /// The 排序字段 field's text for `rules`: `title DESC, course_id` (ascending is left implicit).
 pub(super) fn order_by_text(rules: &[SortRule]) -> String {
     rules
         .iter()
         .filter(|rule| rule.enabled && !rule.column.is_empty())
         .map(|rule| {
+            let name = format_order_column(&rule.column);
             if rule.descending {
-                format!("{} DESC", rule.column)
+                format!("{name} DESC")
             } else {
-                rule.column.clone()
+                name
             }
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Split the ordering field on top-level commas, keeping quoted identifiers (with doubled quote
+/// escapes) intact.
+fn split_order_entries(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        match quote {
+            Some(close) => {
+                if character == close {
+                    if chars.peek().is_some_and(|(_, next)| *next == close) {
+                        chars.next();
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None => match character {
+                '"' | '`' => quote = Some(character),
+                '[' => quote = Some(']'),
+                ',' => {
+                    parts.push(&text[start..index]);
+                    start = index + character.len_utf8();
+                }
+                _ => {}
+            },
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// Parse one `column [ASC|DESC]` entry. Returns the unquoted column text and its direction.
+fn parse_order_entry(entry: &str) -> Option<(String, bool)> {
+    let trimmed = entry.trim();
+    let (name, rest) = match trimmed.chars().next()? {
+        open @ ('"' | '`' | '[') => {
+            let close = if open == '[' { ']' } else { open };
+            let mut name = String::new();
+            let mut chars = trimmed[open.len_utf8()..].char_indices().peekable();
+            let mut closed_at = None;
+            while let Some((index, character)) = chars.next() {
+                if character == close {
+                    if chars.peek().is_some_and(|(_, next)| *next == close) {
+                        chars.next();
+                        name.push(close);
+                    } else {
+                        closed_at = Some(open.len_utf8() + index + character.len_utf8());
+                        break;
+                    }
+                } else {
+                    name.push(character);
+                }
+            }
+            let end = closed_at?;
+            let after = &trimmed[end..];
+            if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+                return None;
+            }
+            (name, after.trim())
+        }
+        _ => {
+            let split = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+            (
+                trimmed[..split]
+                    .trim_matches(|c: char| matches!(c, '"' | '`' | '[' | ']'))
+                    .to_string(),
+                trimmed[split..].trim(),
+            )
+        }
+    };
+    let mut words = rest.split_whitespace();
+    let descending = match words.next() {
+        None => false,
+        Some(word) if word.eq_ignore_ascii_case("asc") => false,
+        Some(word) if word.eq_ignore_ascii_case("desc") => true,
+        Some(_) => return None,
+    };
+    if words.next().is_some() {
+        return None;
+    }
+    Some((name, descending))
 }
 
 /// Parse the 排序/过滤设置 dialog's ordering field: comma-separated `column [ASC|DESC]`, each name
@@ -213,29 +312,21 @@ pub(super) fn parse_order_by_text(
     columns: &[ColumnInfo],
 ) -> Result<Vec<SortRule>, String> {
     let mut rules: Vec<SortRule> = Vec::new();
-    for part in text.split(',') {
+    for part in split_order_entries(text) {
         let part = part.trim();
         if part.is_empty() {
             continue;
         }
-        let mut words = part.split_whitespace();
-        let name = words
-            .next()
-            .unwrap_or("")
-            .trim_matches(|c: char| matches!(c, '"' | '`' | '[' | ']'));
-        let descending = match words.next() {
-            None => false,
-            Some(word) if word.eq_ignore_ascii_case("asc") => false,
-            Some(word) if word.eq_ignore_ascii_case("desc") => true,
-            Some(_) => return Err(part.to_string()),
+        let Some((name, descending)) = parse_order_entry(part) else {
+            return Err(part.to_string());
         };
         let Some(column) = columns
             .iter()
-            .find(|column| column.name.eq_ignore_ascii_case(name))
+            .find(|column| column.name.eq_ignore_ascii_case(&name))
         else {
             return Err(part.to_string());
         };
-        if words.next().is_some() || rules.iter().any(|rule| rule.column == column.name) {
+        if rules.iter().any(|rule| rule.column == column.name) {
             return Err(part.to_string());
         }
         let mut rule = SortRule::new(column.name.clone());
@@ -307,14 +398,20 @@ impl GridView {
             .as_ref()
             .map(|selection| selection.active_cursor().0)
             .unwrap_or(0);
-        match self
-            .state
-            .rows
-            .get(row)?
-            .get(self.state.source_col(index))?
-        {
-            CellValue::Null => None,
-            value => Some(value.as_display().to_string()),
+        if let Some(staged) = self.staged_value(row, index) {
+            return staged.clone();
+        }
+        match self.row_at(row)? {
+            GridRow::Data(data) => match self
+                .state
+                .rows
+                .get(data)?
+                .get(self.state.source_col(index))?
+            {
+                CellValue::Null => None,
+                value => Some(value.as_display().to_string()),
+            },
+            GridRow::Insert(_) | GridRow::ComplexChild { .. } => None,
         }
     }
 
@@ -1312,6 +1409,19 @@ mod tests {
             Err("id ASC DESC".to_string())
         );
         assert_eq!(parse_order_by_text("id, ID", &table), Err("ID".to_string()));
+    }
+
+    #[test]
+    fn the_order_by_field_round_trips_quoted_column_names() {
+        let table = columns(&["Unit Price", "a,b", "id"]);
+        let rules = vec![rule("Unit Price", false), rule("a,b", true)];
+        let text = order_by_text(&rules);
+        assert_eq!(text, "\"Unit Price\", \"a,b\" DESC");
+        assert_eq!(parse_order_by_text(&text, &table), Ok(rules));
+        assert_eq!(
+            parse_order_by_text("\"Unit Price\" DESC", &table),
+            Ok(vec![rule("Unit Price", true)])
+        );
     }
 
     #[test]

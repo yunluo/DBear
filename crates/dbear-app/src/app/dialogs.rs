@@ -889,10 +889,10 @@ impl AppView {
     pub(super) fn has_unsaved_changes(&self, cx: &App) -> bool {
         self.queries.iter().any(|tab| tab.is_dirty())
             || self.designs.iter().any(|design| design.read(cx).dirty)
-            || self.grids.iter().any(|grid| {
-                let grid = grid.read(cx);
-                !grid.state.edits.is_empty() || !grid.inserts.is_empty()
-            })
+            || self
+                .grids
+                .iter()
+                .any(|grid| grid.read(cx).has_pending_edits())
     }
 
     /// Whether one connection has unsaved work (its grids/designers or bound query tabs).
@@ -902,8 +902,7 @@ impl AppView {
         };
         self.grids.iter().any(|grid| {
             let grid = grid.read(cx);
-            Arc::ptr_eq(&grid.state.connection, &connection)
-                && (!grid.state.edits.is_empty() || !grid.inserts.is_empty())
+            Arc::ptr_eq(&grid.state.connection, &connection) && grid.has_pending_edits()
         }) || self.designs.iter().any(|design| {
             let design = design.read(cx);
             Arc::ptr_eq(&design.connection, &connection) && design.dirty
@@ -943,7 +942,11 @@ impl AppView {
             PendingAction::Quit => window.remove_window(),
             PendingAction::Disconnect { index } => self.disconnect(index, cx),
             PendingAction::DisconnectMany { indexes } => self.disconnect_many(indexes, cx),
+            PendingAction::ToggleReadOnly { index } => {
+                self.toggle_connection_readonly_now(index, cx)
+            }
             PendingAction::CloseQuery { index } => self.close_query_now(index, cx),
+            PendingAction::CloseGrid { grid_id } => self.close_grid_by_id_now(grid_id, cx),
             PendingAction::CloseDesign { index } => self.close_design_now(index, cx),
             PendingAction::CloseAllTabs => self.close_all_tabs_now(cx),
             PendingAction::CloseOtherTabs { keep } => self.close_other_tabs_now(keep, cx),

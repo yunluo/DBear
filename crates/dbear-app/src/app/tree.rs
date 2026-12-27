@@ -639,6 +639,7 @@ impl AppView {
         self.form_initial = Some(form.clone());
         self.form_inputs = Some(inputs);
         self.form = Some(form);
+        self.form_generation = self.form_generation.wrapping_add(1);
         self.test_status = TestStatus::Idle;
         self.context_menu = None;
         self.rebuild_form_extra_inputs(cx);
@@ -828,9 +829,14 @@ impl AppView {
             return;
         };
 
-        if let Some(node) = self.connections.get_mut(index) {
+        let attempt = if let Some(node) = self.connections.get_mut(index) {
             node.status = ConnectionStatus::Connecting;
-        }
+            node.connect_attempt = node.connect_attempt.wrapping_add(1);
+            node.connect_attempt
+        } else {
+            return;
+        };
+        let profile_id = profile.id.clone();
 
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -854,8 +860,22 @@ impl AppView {
             };
 
             let _ = this.update(cx, |view, cx| {
+                let still_current = view.connections.get(index).is_some_and(|node| {
+                    node.profile.id == profile_id
+                        && node.connect_attempt == attempt
+                        && matches!(node.status, ConnectionStatus::Connecting)
+                });
                 match result {
                     Ok(connection) => {
+                        if !still_current {
+                            // A superseded attempt (connection closed/reconnected/removed while
+                            // connecting): release its connection instead of reviving a stale node.
+                            let runtime = view.runtime.clone();
+                            drop(runtime.spawn(async move {
+                                let _ = connection.close().await;
+                            }));
+                            return;
+                        }
                         if let Some(node) = view.connections.get_mut(index) {
                             node.status = ConnectionStatus::Connected(Arc::from(connection));
                             node.expanded = true;
@@ -870,10 +890,7 @@ impl AppView {
                         // Only the attempt's own node can be closed: when the connection was
                         // closed or reconnected meanwhile, this result belongs to an attempt that
                         // is already superseded.
-                        let waiting = view.connections.get(index).is_some_and(|node| {
-                            matches!(node.status, ConnectionStatus::Connecting)
-                        });
-                        if !waiting {
+                        if !still_current {
                             return;
                         }
 

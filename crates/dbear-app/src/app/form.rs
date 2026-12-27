@@ -95,6 +95,11 @@ impl AppView {
     }
 
     pub(super) fn save_form(&mut self, cx: &mut Context<'_, Self>) {
+        // Enter can submit while a connect/test is already in flight; a second connect would add
+        // a duplicate profile.
+        if matches!(self.test_status, TestStatus::Testing) {
+            return;
+        }
         if self.validate_form(cx) {
             return;
         }
@@ -182,6 +187,7 @@ impl AppView {
         };
 
         self.test_status = TestStatus::Testing;
+        let form_generation = self.form_generation;
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -205,31 +211,45 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
 
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(connection) => {
-                    let profile_id = profile.id.clone();
-                    view.connections.push(ConnectionNode {
-                        profile,
-                        password,
-                        password_saved,
-                        status: ConnectionStatus::Connected(Arc::from(connection)),
-                        databases: Loadable::Idle,
-                        expanded: true,
-                    });
-                    let index = view.connections.len() - 1;
-
-                    let target_group = view.pending_group.take();
-                    view.add_connection_to_tree(profile_id, target_group);
-
-                    view.persist_profiles(cx);
-                    view.persist_secrets(cx);
-                    view.schedule_settings_save(cx);
-
-                    view.close_connection_window(cx);
-                    view.load_databases(index, cx);
+            let _ = this.update(cx, |view, cx| {
+                if view.form_generation != form_generation {
+                    // The form was cancelled, reset or replaced while connecting; drop the
+                    // result (and release a connection that succeeded).
+                    if let Ok(connection) = result {
+                        let runtime = view.runtime.clone();
+                        drop(runtime.spawn(async move {
+                            let _ = connection.close().await;
+                        }));
+                    }
+                    return;
                 }
-                Err(error) => {
-                    view.test_status = TestStatus::Failed(super::widgets::error_text(&error));
+                match result {
+                    Ok(connection) => {
+                        let profile_id = profile.id.clone();
+                        view.connections.push(ConnectionNode {
+                            profile,
+                            password,
+                            password_saved,
+                            status: ConnectionStatus::Connected(Arc::from(connection)),
+                            connect_attempt: 0,
+                            databases: Loadable::Idle,
+                            expanded: true,
+                        });
+                        let index = view.connections.len() - 1;
+
+                        let target_group = view.pending_group.take();
+                        view.add_connection_to_tree(profile_id, target_group);
+
+                        view.persist_profiles(cx);
+                        view.persist_secrets(cx);
+                        view.schedule_settings_save(cx);
+
+                        view.close_connection_window(cx);
+                        view.load_databases(index, cx);
+                    }
+                    Err(error) => {
+                        view.test_status = TestStatus::Failed(super::widgets::error_text(&error));
+                    }
                 }
             });
         })
@@ -260,6 +280,7 @@ impl AppView {
         self.test_status = TestStatus::Testing;
         self.db_sql_anchor = 0;
         self.db_sql_cursor = 0;
+        let form_generation = self.form_generation;
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -288,6 +309,9 @@ impl AppView {
             };
 
             let _ = this.update(cx, |view, cx| {
+                if view.form_generation != form_generation {
+                    return;
+                }
                 view.test_status = status;
                 cx.notify();
             });

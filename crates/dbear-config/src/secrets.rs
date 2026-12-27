@@ -61,7 +61,7 @@ pub(crate) fn save(root: &Path, secrets: &BTreeMap<String, String>) -> ConfigRes
     };
     let contents = serde_json::to_string_pretty(&file)?;
     let path = root.join(SECRETS_FILE);
-    fs::write(&path, contents)?;
+    crate::write_atomic(&path, contents.as_bytes())?;
     restrict_permissions(&path);
     Ok(())
 }
@@ -104,7 +104,7 @@ fn load_or_create_key(root: &Path) -> ConfigResult<Vec<u8>> {
         // must not stop decryption: the raw key is still valid.
         #[cfg(windows)]
         if !stored.starts_with(KEY_MAGIC) {
-            let _ = fs::write(&path, wrap_key(&key));
+            let _ = crate::write_atomic(&path, &wrap_key(&key));
             restrict_permissions(&path);
         }
         return Ok(key);
@@ -113,7 +113,7 @@ fn load_or_create_key(root: &Path) -> ConfigResult<Vec<u8>> {
     fs::create_dir_all(root)?;
     let key = Key::generate();
     let bytes = key.as_slice().to_vec();
-    fs::write(&path, wrap_key(&bytes))?;
+    crate::write_atomic(&path, &wrap_key(&bytes))?;
     restrict_permissions(&path);
     Ok(bytes)
 }

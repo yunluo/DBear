@@ -496,7 +496,8 @@ fn sql_inserts_to_sheet(inserts: &[SqlInsert]) -> SheetData {
     } else {
         let width = inserts
             .iter()
-            .map(|insert| insert.rows.len())
+            .flat_map(|insert| insert.rows.iter())
+            .map(Vec::len)
             .max()
             .unwrap_or(0);
         for index in 0..width {
@@ -887,6 +888,15 @@ fn parse_sql_inserts(text: &str) -> Result<Vec<SqlInsert>> {
                 || cursor.eat_keyword("HIGH_PRIORITY")
                 || cursor.eat_keyword("OVERWRITE")
             {
+                continue;
+            }
+            if cursor.eat_keyword("OR") {
+                // SQLite / MySQL conflict clause: `INSERT OR REPLACE|IGNORE|ABORT|FAIL|ROLLBACK`.
+                let _ = cursor.eat_keyword("REPLACE")
+                    || cursor.eat_keyword("IGNORE")
+                    || cursor.eat_keyword("ABORT")
+                    || cursor.eat_keyword("FAIL")
+                    || cursor.eat_keyword("ROLLBACK");
                 continue;
             }
             cursor.pos = saved;
@@ -2097,5 +2107,29 @@ mod tests {
         assert_eq!(sql_literal("42"), Some("42".to_string()));
         assert_eq!(sql_literal("TRUE"), Some("TRUE".to_string()));
         assert_eq!(sql_literal("'a\\'b'"), Some("a'b".to_string()));
+    }
+
+    #[test]
+    fn sql_inserts_without_column_lists_use_the_tuple_width() {
+        let script = "INSERT INTO t VALUES (1, 'a', 'b'), (2, NULL, 'c');";
+        let inserts = parse_sql_inserts(script).unwrap();
+        let sheet = sql_inserts_to_sheet(&inserts);
+        assert_eq!(sheet.headers, vec!["column_1", "column_2", "column_3"]);
+        assert_eq!(sheet.rows.len(), 2);
+        assert_eq!(sheet.rows[0][2], Some("b".to_string()));
+        assert_eq!(sheet.rows[1][1], None);
+    }
+
+    #[test]
+    fn sql_inserts_accept_or_conflict_modifiers() {
+        let script = "INSERT OR REPLACE INTO t (id, name) VALUES (1, 'x');\n\
+                      INSERT OR IGNORE INTO t (id, name) VALUES (2, 'y');";
+        let inserts = parse_sql_inserts(script).unwrap();
+        assert_eq!(inserts.len(), 2);
+        assert_eq!(inserts[0].table, "t");
+        assert_eq!(inserts[1].table, "t");
+        let sheet = sql_inserts_to_sheet(&inserts);
+        assert_eq!(sheet.headers, vec!["id", "name"]);
+        assert_eq!(sheet.rows.len(), 2);
     }
 }

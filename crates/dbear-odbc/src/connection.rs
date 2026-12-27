@@ -207,15 +207,50 @@ impl OdbcConnection {
         }
     }
 
-    /// Prepare `sql` with `?` placeholders, bind `params` (text; `None` is SQL NULL), and execute.
-    fn execute_script(&self, sql: &str, params: &[Option<String>]) -> Result<Option<u64>> {
+    /// Run a batch of writes inside one ODBC transaction, rolling back on failure. Drivers that
+    /// refuse manual commit fall back to autocommit per statement (their previous behaviour).
+    fn execute_transaction(&self, statements: &[(String, Vec<Option<String>>)]) -> Result<()> {
+        if statements.is_empty() {
+            return Ok(());
+        }
         self.with_handle(|api, dbc| {
-            let statement = api.prepare(dbc, sql).map_err(Error::Query)?;
-            let executed = api.execute_bound(statement, params);
-            let affected = api.rows_affected(statement);
-            api.free_statement(statement);
-            executed.map_err(Error::Query)?;
-            Ok(affected)
+            if api.set_autocommit(dbc, false).is_err() {
+                for (sql, params) in statements {
+                    let statement = api.prepare(dbc, sql).map_err(Error::Query)?;
+                    let executed = api.execute_bound(statement, params);
+                    api.free_statement(statement);
+                    executed.map_err(Error::Query)?;
+                }
+                return Ok(());
+            }
+            let mut result: Result<()> = Ok(());
+            for (sql, params) in statements {
+                let statement = match api.prepare(dbc, sql) {
+                    Ok(statement) => statement,
+                    Err(error) => {
+                        result = Err(Error::Query(error));
+                        break;
+                    }
+                };
+                let executed = api.execute_bound(statement, params);
+                api.free_statement(statement);
+                if let Err(error) = executed {
+                    result = Err(Error::Query(error));
+                    break;
+                }
+            }
+            match result {
+                Ok(()) => {
+                    let committed = api.end_tran(dbc, true).map_err(Error::Query);
+                    let _ = api.set_autocommit(dbc, true);
+                    committed
+                }
+                Err(error) => {
+                    let _ = api.end_tran(dbc, false);
+                    let _ = api.set_autocommit(dbc, true);
+                    Err(error)
+                }
+            }
         })
     }
 
@@ -1095,6 +1130,7 @@ impl Connection for OdbcConnection {
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
         let table = self.qualify(database, table);
+        let mut statements: Vec<(String, Vec<Option<String>>)> = Vec::new();
         for update in updates {
             let mut assignments = Vec::new();
             let mut params: Vec<Option<String>> = Vec::new();
@@ -1125,13 +1161,14 @@ impl Connection for OdbcConnection {
                 assignments.join(", "),
                 conditions.join(" AND ")
             );
-            self.execute_script(&sql, &params)?;
+            statements.push((sql, params));
         }
-        Ok(())
+        self.execute_transaction(&statements)
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
         let table = self.qualify(database, table);
+        let mut statements: Vec<(String, Vec<Option<String>>)> = Vec::new();
         for insert in rows {
             if insert.values.is_empty() {
                 continue;
@@ -1151,9 +1188,9 @@ impl Connection for OdbcConnection {
                 "INSERT INTO {table} ({}) VALUES ({placeholders})",
                 columns.join(", ")
             );
-            self.execute_script(&sql, &params)?;
+            statements.push((sql, params));
         }
-        Ok(())
+        self.execute_transaction(&statements)
     }
 
     async fn delete_rows(
@@ -1163,6 +1200,7 @@ impl Connection for OdbcConnection {
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
         let table = self.qualify(database, table);
+        let mut statements: Vec<(String, Vec<Option<String>>)> = Vec::new();
         for key in keys {
             let mut conditions = Vec::new();
             let mut params: Vec<Option<String>> = Vec::new();
@@ -1179,9 +1217,9 @@ impl Connection for OdbcConnection {
                 continue;
             }
             let sql = format!("DELETE FROM {table} WHERE {}", conditions.join(" AND "));
-            self.execute_script(&sql, &params)?;
+            statements.push((sql, params));
         }
-        Ok(())
+        self.execute_transaction(&statements)
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {

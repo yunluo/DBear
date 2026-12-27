@@ -4339,7 +4339,7 @@ impl AppView {
                 .iter()
                 .position(|grid| grid.read(cx).state.id == id)
             {
-                self.close_grid(index, cx);
+                self.close_grid_now(index, cx);
             }
         }
         // The tab the user right-clicked stays where it is; if the active tab was one of the ones

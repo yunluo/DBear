@@ -49,7 +49,7 @@ impl AppView {
             .child(self.query_tool_button(
                 "view-save",
                 "icons/save.svg",
-                t!("view.save").to_string(),
+                t!("common.save").to_string(),
                 theme.text,
                 theme.text,
                 has_connection && !saving,

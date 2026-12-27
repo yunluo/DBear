@@ -19,6 +19,9 @@ impl AppView {
         schema: Option<String>,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.backup_operation_running() {
+            return;
+        }
         if self.connection_arc(connection_index).is_none() {
             self.error_dialog = Some(t!("sqlfile.not_connected").to_string());
             cx.notify();
@@ -974,9 +977,13 @@ impl ScriptSessionGuard {
         self.session.take()
     }
 
-    /// Put the session back after a statement ran.
+    /// Put the session back after a statement ran. A displaced session is released on the
+    /// runtime instead of dropped inline (sqlx panics when a pooled connection returns outside a
+    /// Tokio context).
     pub(crate) fn restore(&mut self, session: Box<dyn dbear_core::ScriptSession>) {
-        self.session = Some(session);
+        if let Some(previous) = self.session.replace(session) {
+            drop(self.runtime.spawn(async move { drop(previous) }));
+        }
     }
 }
 

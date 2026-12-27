@@ -15,7 +15,8 @@
 //! column names, trigger DDL and one entry per data chunk. Each chunk entry carries the chunk's
 //! absolute offset, compressed/uncompressed lengths and the uppercase-hex SHA-1 of its
 //! compressed bytes. Data chunks hold newline-separated SQL value tuples such as
-//! `(1, 'a', NULL)`, exactly like the driver dumps them.
+//! `(1, 'a', NULL)`, exactly like the driver dumps them. Format 2 escapes `\`, CR and LF inside
+//! each tuple so a multi-line text value stays one row; format 1 archives are still readable.
 //!
 //! Because chunks are addressed by offset, restoring a subset of objects only decompresses the
 //! selected objects' chunks — the rest are skipped without being read or inflated. Writes are
@@ -33,8 +34,10 @@ use sha1::{Digest, Sha1};
 
 /// File magic (`DBBACKUP`).
 pub const MAGIC: &[u8; 8] = b"DBBACKUP";
-/// The only format version this crate reads or writes.
-pub const FORMAT_VERSION: u32 = 1;
+/// The format version this crate writes.
+pub const FORMAT_VERSION: u32 = 2;
+/// The oldest format version still readable (legacy newline-framed tuples).
+const MIN_FORMAT_VERSION: u32 = 1;
 /// The user-visible backup version shown in the details pane.
 pub const BACKUP_VERSION: &str = "1.0.0";
 /// File extension (without the dot) of a backup file.
@@ -125,7 +128,7 @@ pub struct BackupChunkMeta {
     pub checksum: String,
 }
 
-/// A read object: metadata plus the concatenated (tuple-per-line) data text.
+/// A read object: metadata plus its raw value tuples.
 #[derive(Debug, Clone)]
 pub struct RestoredObject {
     pub name: String,
@@ -135,8 +138,9 @@ pub struct RestoredObject {
     pub drop_ddl: String,
     pub fields: Vec<String>,
     pub trigger_ddl: Vec<String>,
-    /// Raw value tuples, one per line. Empty for views/functions/events.
-    pub data: String,
+    /// Raw value tuples, one per row (may contain newlines inside SQL string literals). Empty for
+    /// views/functions/events.
+    pub rows: Vec<String>,
 }
 
 /// A read archive.
@@ -157,12 +161,7 @@ impl RestoredObject {
             references: Vec::new(),
             fields: self.fields.clone(),
             trigger_ddl: self.trigger_ddl.clone(),
-            rows: self
-                .data
-                .lines()
-                .map(str::to_string)
-                .filter(|line| !line.trim().is_empty())
-                .collect(),
+            rows: self.rows.clone(),
         }
     }
 
@@ -177,12 +176,7 @@ impl RestoredObject {
             references: Vec::new(),
             fields: self.fields,
             trigger_ddl: self.trigger_ddl,
-            rows: self
-                .data
-                .lines()
-                .map(str::to_string)
-                .filter(|line| !line.trim().is_empty())
-                .collect(),
+            rows: self.rows,
         }
     }
 }
@@ -232,7 +226,7 @@ impl BackupReader {
             return Ok(None);
         };
         let mut file = File::open(&self.path)?;
-        let data = read_object_data(&mut file, meta)?;
+        let rows = read_object_data(&mut file, meta, self.manifest.format_version)?;
         Ok(Some(RestoredObject {
             name: meta.name.clone(),
             kind: meta.kind,
@@ -240,7 +234,7 @@ impl BackupReader {
             drop_ddl: meta.drop_ddl.clone(),
             fields: meta.fields.clone(),
             trigger_ddl: meta.trigger_ddl.clone(),
-            data,
+            rows,
         }))
     }
 }
@@ -325,11 +319,15 @@ impl BackupWriter {
         Ok(())
     }
 
-    /// Append one rendered value tuple, flushing a chunk when the buffer is full.
+    /// Append one rendered value tuple, flushing a chunk when the buffer is full. Newlines,
+    /// carriage returns and backslashes inside string literals are escaped so the tuple stays one
+    /// row in the newline-framed chunk format.
     pub fn write_row(&mut self, tuple: &str) -> Result<()> {
+        let escaped = escape_row(tuple);
         let should_flush = {
             let current = self.current.as_ref().ok_or_else(no_object_error)?;
-            !current.buffer.is_empty() && current.buffer.len() + tuple.len() + 1 > DATA_CHUNK_LIMIT
+            !current.buffer.is_empty()
+                && current.buffer.len() + escaped.len() + 1 > DATA_CHUNK_LIMIT
         };
         if should_flush {
             self.flush_chunk()?;
@@ -338,7 +336,7 @@ impl BackupWriter {
         if !current.buffer.is_empty() {
             current.buffer.push('\n');
         }
-        current.buffer.push_str(tuple);
+        current.buffer.push_str(&escaped);
         current.row_count += 1;
         Ok(())
     }
@@ -469,7 +467,7 @@ pub fn read_backup_selected(
             continue;
         }
 
-        let data = read_object_data(&mut file, meta)?;
+        let rows = read_object_data(&mut file, meta, manifest.format_version)?;
         objects.push(RestoredObject {
             name: meta.name.clone(),
             kind: meta.kind,
@@ -477,15 +475,19 @@ pub fn read_backup_selected(
             drop_ddl: meta.drop_ddl.clone(),
             fields: meta.fields.clone(),
             trigger_ddl: meta.trigger_ddl.clone(),
-            data,
+            rows,
         });
     }
 
     Ok(BackupArchive { manifest, objects })
 }
 
-/// Read and decompress every chunk of one object, joining them with newlines.
-fn read_object_data(file: &mut File, meta: &BackupObjectMeta) -> Result<String> {
+/// Read and decompress every chunk of one object and split it back into rows.
+fn read_object_data(
+    file: &mut File,
+    meta: &BackupObjectMeta,
+    format_version: u32,
+) -> Result<Vec<String>> {
     let file_len = file.metadata()?.len();
     // Chunk lengths are validated below; reserving up front avoids repeated large reallocations
     // of the joined object text (the sum is bounded by the manifest's chunk count × 128 MiB).
@@ -540,7 +542,55 @@ fn read_object_data(file: &mut File, meta: &BackupObjectMeta) -> Result<String> 
         }
         data.push_str(&text);
     }
-    Ok(data)
+    if data.is_empty() {
+        return Ok(Vec::new());
+    }
+    if format_version >= 2 {
+        Ok(data.split('\n').map(unescape_row).collect())
+    } else {
+        Ok(data
+            .lines()
+            .map(str::to_string)
+            .filter(|line| !line.trim().is_empty())
+            .collect())
+    }
+}
+
+/// Escape a tuple for the row-per-line chunk framing: literal CR/LF/backslash cannot survive the
+/// newline separator, so they are escaped and restored by [`unescape_row`].
+fn escape_row(tuple: &str) -> String {
+    let mut out = String::with_capacity(tuple.len());
+    for character in tuple.chars() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_row(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Render a standalone SQL script for one restored object: its DDL followed by batched
@@ -592,8 +642,8 @@ pub fn write_object_sql<W: Write>(
         // The archive is engine-agnostic, so quote with the source engine's own syntax: backticks
         // for a MySQL archive break PostgreSQL (`42601 syntax error at or near "`"`).
         let table = dialect.quote_table_name(&object.name);
-        let mut rows = object.data.lines().filter(|line| !line.trim().is_empty());
-        let mut batch: Vec<&str> = Vec::with_capacity(INSERT_BATCH_ROWS);
+        let mut rows = object.rows.iter().filter(|row| !row.trim().is_empty());
+        let mut batch: Vec<&String> = Vec::with_capacity(INSERT_BATCH_ROWS);
         loop {
             batch.clear();
             while batch.len() < INSERT_BATCH_ROWS {
@@ -729,7 +779,7 @@ fn read_manifest_from(file: &mut File) -> Result<BackupManifest> {
         return Err(BackupError::Format("not a DBear backup".to_string()));
     }
     let version = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-    if version != FORMAT_VERSION {
+    if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
         return Err(BackupError::Format(format!(
             "unsupported backup format version {version}"
         )));
@@ -764,7 +814,10 @@ fn read_manifest_from(file: &mut File) -> Result<BackupManifest> {
     }
     let mut manifest_json = vec![0u8; manifest_len as usize];
     file.read_exact(&mut manifest_json)?;
-    Ok(serde_json::from_slice(&manifest_json)?)
+    let mut manifest: BackupManifest = serde_json::from_slice(&manifest_json)?;
+    // The header is authoritative for the data framing version.
+    manifest.format_version = version;
+    Ok(manifest)
 }
 
 /// Split rendered tuples into chunks of roughly [`DATA_CHUNK_LIMIT`] uncompressed bytes, one
@@ -875,7 +928,7 @@ mod tests {
             drop_ddl: object.drop_ddl,
             fields: object.fields,
             trigger_ddl: object.trigger_ddl,
-            data: String::new(),
+            rows: Vec::new(),
         };
         let sql = object_sql(&restored, DriverDialect::Mysql);
         let drop_at = sql.find("DROP TABLE IF EXISTS `users`").expect("drop");
@@ -893,7 +946,7 @@ mod tests {
             drop_ddl: object.drop_ddl,
             fields: object.fields,
             trigger_ddl: object.trigger_ddl,
-            data: object.rows.join("\n"),
+            rows: object.rows,
         };
         let expected = object_sql(&restored, DriverDialect::Mysql);
         let mut streamed = Vec::new();
@@ -912,7 +965,7 @@ mod tests {
             drop_ddl: String::new(),
             fields: Vec::new(),
             trigger_ddl: Vec::new(),
-            data: String::new(),
+            rows: Vec::new(),
         };
         let sql = object_sql(&restored, DriverDialect::Mysql);
         assert!(
@@ -932,7 +985,7 @@ mod tests {
             drop_ddl: String::new(),
             fields: vec!["id".to_string()],
             trigger_ddl: Vec::new(),
-            data: "(1)".to_string(),
+            rows: vec!["(1)".to_string()],
         };
         let sql = object_sql(&restored, DriverDialect::Postgres);
         let disable = sql
@@ -991,16 +1044,77 @@ mod tests {
         assert_eq!(archive.objects[0].name, "users");
         assert_eq!(archive.objects[0].kind, BackupObjectKind::Table);
         assert_eq!(
-            archive.objects[0].data.lines().collect::<Vec<_>>(),
+            archive.objects[0]
+                .rows
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             vec!["(1, 'a')", "(2, NULL)", "(3, 'c\\\\d')"]
         );
         assert_eq!(archive.objects[0].trigger_ddl.len(), 1);
         assert_eq!(archive.objects[1].kind, BackupObjectKind::View);
-        assert!(archive.objects[1].data.is_empty());
+        assert!(archive.objects[1].rows.is_empty());
 
         let dumps = archive.to_object_dumps();
         assert_eq!(dumps[0].rows.len(), 3);
 
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn multiline_values_survive_the_round_trip() {
+        let path = temp_path();
+        let rows = vec![
+            "(1, 'line1\nline2')".to_string(),
+            "(2, 'cr\r\nback\\\\slash')".to_string(),
+        ];
+        let mut object = sample_objects().remove(0);
+        object.rows = rows.clone();
+        write_backup(&path, "demo", DriverDialect::Mysql, &[object], "").unwrap();
+        let archive = read_backup(&path).unwrap();
+        assert_eq!(archive.objects[0].rows, rows);
+        assert_eq!(archive.objects[0].to_object_dump().rows, rows);
+        let sql = object_sql(&archive.objects[0], DriverDialect::Mysql);
+        assert!(sql.contains("'line1\nline2'"));
+        assert!(sql.contains("'cr\r\nback\\\\slash'"));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn reads_legacy_v1_newline_framed_archive() {
+        let path = temp_path();
+        let data = "(1, 'a')\n(2, 'b')";
+        let compressed = compress(data.as_bytes()).unwrap();
+        let manifest = serde_json::json!({
+            "format_version": 1,
+            "backup_version": BACKUP_VERSION,
+            "app_version": "test",
+            "schema": "demo",
+            "created_unix": 0,
+            "objects": [{
+                "name": "users",
+                "kind": "table",
+                "ddl": "CREATE TABLE users (id int)",
+                "chunks": [{
+                    "offset": HEADER_LEN,
+                    "uncompressed_len": data.len(),
+                    "compressed_len": compressed.len(),
+                    "checksum": sha1_hex(&compressed),
+                }],
+            }],
+        });
+        let json = serde_json::to_vec(&manifest).unwrap();
+        let manifest_offset = HEADER_LEN as u64 + compressed.len() as u64;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&manifest_offset.to_le_bytes());
+        bytes.extend_from_slice(&compressed);
+        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&json);
+        std::fs::write(&path, bytes).unwrap();
+        let archive = read_backup(&path).unwrap();
+        assert_eq!(archive.objects[0].rows, vec!["(1, 'a')", "(2, 'b')"]);
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
@@ -1024,7 +1138,7 @@ mod tests {
         assert_eq!(archive.manifest.comment, "streamed");
         assert_eq!(archive.manifest.objects[0].row_count, 3);
         assert_eq!(archive.objects.len(), 2);
-        assert_eq!(archive.objects[0].data.lines().count(), 3);
+        assert_eq!(archive.objects[0].rows.len(), 3);
 
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
@@ -1054,7 +1168,7 @@ mod tests {
             .read_object(BackupObjectKind::Table, "users")
             .unwrap()
             .expect("users");
-        assert_eq!(users.data.lines().count(), 3);
+        assert_eq!(users.rows.len(), 3);
         assert_eq!(users.to_object_dump().rows.len(), 3);
 
         assert!(

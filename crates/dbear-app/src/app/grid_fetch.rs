@@ -367,10 +367,18 @@ impl GridView {
     /// active, remapping every row-indexed piece of grid state (edits, staged deletes, inserts,
     /// undo/redo history, expansion state and selection) through the permutation.
     fn resort_loaded_after_append(&mut self) {
-        let Some(order) = self.virtual_sort_order(self.state.rows.as_slice(), &self.state.columns)
-        else {
+        // Rows stay in the engine's natural column order; `state.columns` is display order, so
+        // resolve virtual expressions against the natural column list.
+        let natural = if self.state.all_columns.is_empty() {
+            &self.state.columns
+        } else {
+            &self.state.all_columns
+        };
+        let Some(order) = self.virtual_sort_order(self.state.rows.as_slice(), natural) else {
             return;
         };
+        // Reordering rows changes every row index; the value viewer's row address is stale.
+        self.value_editor = None;
         if order.len() != self.state.rows.len() {
             return;
         }

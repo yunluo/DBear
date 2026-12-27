@@ -8,7 +8,8 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CommandLine {
     pub name: String,
-    pub args: Vec<String>,
+    /// Raw argument bytes: `\xHH` escapes can name binary keys/values that are not valid UTF-8.
+    pub args: Vec<Vec<u8>>,
 }
 
 impl CommandLine {
@@ -37,8 +38,8 @@ pub(crate) fn split_script(script: &str) -> Vec<String> {
 /// a value that contains spaces, and a backslash escapes the next character (inside double quotes
 /// it also accepts `\n`, `\r`, `\t` and `\xHH`).
 pub(crate) fn parse_args(line: &str) -> Result<CommandLine, String> {
-    let mut args = Vec::new();
-    let mut current = String::new();
+    let mut args: Vec<Vec<u8>> = Vec::new();
+    let mut current: Vec<u8> = Vec::new();
     let mut has_current = false;
     let mut chars = line.chars().peekable();
 
@@ -61,7 +62,7 @@ pub(crate) fn parse_args(line: &str) -> Result<CommandLine, String> {
                     if inner == '\\' && quote == '"' {
                         push_escape(&mut current, &mut chars)?;
                     } else {
-                        current.push(inner);
+                        push_char(&mut current, inner);
                     }
                 }
                 if !closed {
@@ -81,41 +82,47 @@ pub(crate) fn parse_args(line: &str) -> Result<CommandLine, String> {
             }
             _ => {
                 has_current = true;
-                current.push(character);
+                push_char(&mut current, character);
             }
         }
     }
     if has_current {
         args.push(current);
     }
-    let Some(name) = args.first().cloned() else {
+    let Some(raw_name) = args.first() else {
         return Err("empty command".to_string());
     };
+    let name = String::from_utf8_lossy(raw_name).into_owned();
     Ok(CommandLine {
         name,
         args: args.into_iter().skip(1).collect(),
     })
 }
 
+fn push_char(current: &mut Vec<u8>, character: char) {
+    let mut buffer = [0u8; 4];
+    current.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+}
+
 fn push_escape(
-    current: &mut String,
+    current: &mut Vec<u8>,
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
 ) -> Result<(), String> {
     let Some(escaped) = chars.next() else {
         return Err("trailing backslash".to_string());
     };
     match escaped {
-        'n' => current.push('\n'),
-        'r' => current.push('\r'),
-        't' => current.push('\t'),
+        'n' => current.push(b'\n'),
+        'r' => current.push(b'\r'),
+        't' => current.push(b'\t'),
         'x' => {
             let high = chars.next().ok_or("incomplete \\x escape")?;
             let low = chars.next().ok_or("incomplete \\x escape")?;
             let hex = format!("{high}{low}");
             let byte = u8::from_str_radix(&hex, 16).map_err(|_| "invalid \\x escape")?;
-            current.push(byte as char);
+            current.push(byte);
         }
-        other => current.push(other),
+        other => push_char(current, other),
     }
     Ok(())
 }
@@ -146,14 +153,14 @@ pub(crate) fn blocking_command(name: &str) -> bool {
 
 /// Whether a command would block the shared connection with the given arguments: `XREAD` and
 /// `XREADGROUP` only block when they carry a `BLOCK` option.
-pub(crate) fn blocking_command_with_args(name: &str, args: &[String]) -> bool {
+pub(crate) fn blocking_command_with_args(name: &str, args: &[Vec<u8>]) -> bool {
     if blocking_command(name) {
         return true;
     }
     matches!(name, "xread" | "xreadgroup")
         && args
             .iter()
-            .any(|argument| argument.eq_ignore_ascii_case("block"))
+            .any(|argument| argument.eq_ignore_ascii_case(b"block"))
 }
 
 /// Commands that change connection state, which the pool would then leak into other tabs.
@@ -197,7 +204,7 @@ pub(crate) fn destructive_command(name: &str) -> bool {
 /// The list is deliberately broad rather than clever: a read-only connection is a guard rail, and
 /// letting an unknown command through would defeat it. Commands whose sub-command decides
 /// (`CONFIG GET` vs `CONFIG SET`, `CLIENT ID` vs `CLIENT KILL`, …) are checked explicitly.
-pub(crate) fn write_command(name: &str, args: &[String]) -> bool {
+pub(crate) fn write_command(name: &str, args: &[Vec<u8>]) -> bool {
     const WRITE: &[&str] = &[
         "append",
         "bitfield",
@@ -304,7 +311,11 @@ pub(crate) fn write_command(name: &str, args: &[String]) -> bool {
     }
     let sub = || {
         args.first()
-            .map(|argument| argument.to_ascii_lowercase())
+            .map(|argument| {
+                String::from_utf8_lossy(argument)
+                    .as_ref()
+                    .to_ascii_lowercase()
+            })
             .unwrap_or_default()
     };
     match name {
@@ -354,20 +365,25 @@ mod tests {
             parse_args("SET greeting \"hello world\"").unwrap(),
             CommandLine {
                 name: "SET".to_string(),
-                args: vec!["greeting".to_string(), "hello world".to_string()]
+                args: vec![b"greeting".to_vec(), b"hello world".to_vec()]
             }
         );
         assert_eq!(
             parse_args("  SET  k  'a b'  ").unwrap().args,
-            vec!["k".to_string(), "a b".to_string()]
+            vec![b"k".to_vec(), b"a b".to_vec()]
         );
         assert_eq!(
             parse_args(r#"SET k "a\nb""#).unwrap().args,
-            vec!["k".to_string(), "a\nb".to_string()]
+            vec![b"k".to_vec(), b"a\nb".to_vec()]
         );
         assert_eq!(
             parse_args(r"SET k a\ b").unwrap().args,
-            vec!["k".to_string(), "a b".to_string()]
+            vec![b"k".to_vec(), b"a b".to_vec()]
+        );
+        // `\xHH` must send the raw byte, not its UTF-8 re-encoding.
+        assert_eq!(
+            parse_args(r#"SET k "\xff""#).unwrap().args,
+            vec![b"k".to_vec(), vec![0xff]]
         );
         assert!(parse_args("SET \"unterminated").is_err());
         assert!(parse_args("   ").is_err());
@@ -375,20 +391,21 @@ mod tests {
 
     #[test]
     fn flags_blocking_and_write_commands() {
+        let arg = |text: &str| vec![text.as_bytes().to_vec()];
         assert!(blocking_command("subscribe"));
         assert!(blocking_command("blpop"));
         assert!(!blocking_command("get"));
         assert!(blocking_command_with_args(
             "xread",
-            &["BLOCK".into(), "0".into()]
+            &[b"BLOCK".to_vec(), b"0".to_vec()]
         ));
         assert!(blocking_command_with_args(
             "xreadgroup",
-            &["block".into(), "0".into()]
+            &[b"block".to_vec(), b"0".to_vec()]
         ));
         assert!(!blocking_command_with_args(
             "xread",
-            &["COUNT".into(), "2".into()]
+            &[b"COUNT".to_vec(), b"2".to_vec()]
         ));
 
         assert!(write_command("set", &[]));
@@ -397,15 +414,15 @@ mod tests {
         assert!(write_command("georadiusbymember", &[]));
         assert!(write_command("xreadgroup", &[]));
         assert!(write_command("hsetex", &[]));
-        assert!(write_command("json.set", &["key".into()]));
+        assert!(write_command("json.set", &arg("key")));
         assert!(write_command("eval", &[]));
         assert!(!write_command("get", &[]));
         assert!(!write_command("hgetall", &[]));
         assert!(!write_command("bitfield_ro", &[]));
-        assert!(!write_command("json.get", &["key".into()]));
-        assert!(!write_command("config", &["get".into(), "*".into()]));
-        assert!(write_command("config", &["set".into()]));
-        assert!(!write_command("client", &["id".into()]));
-        assert!(write_command("client", &["kill".into()]));
+        assert!(!write_command("json.get", &arg("key")));
+        assert!(!write_command("config", &[b"get".to_vec(), b"*".to_vec()]));
+        assert!(write_command("config", &arg("set")));
+        assert!(!write_command("client", &arg("id")));
+        assert!(write_command("client", &arg("kill")));
     }
 }

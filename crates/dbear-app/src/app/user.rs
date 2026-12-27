@@ -273,6 +273,8 @@ impl AppView {
     pub(super) fn refresh_users(&mut self, cx: &mut Context<'_, Self>) {
         let connection_index = self.users_connection_index(cx);
         self.users_connection = connection_index;
+        self.users_refresh_generation = Self::next_run_generation_token();
+        let generation = self.users_refresh_generation;
         self.selected_user = None;
         let Some(connection_index) = connection_index else {
             self.users = Loadable::Loaded(Vec::new());
@@ -307,6 +309,9 @@ impl AppView {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.users_refresh_generation != generation {
+                    return;
+                }
                 let ok = matches!(&result, Ok((Ok(_), _)));
                 match result {
                     Ok((users, roles)) => {

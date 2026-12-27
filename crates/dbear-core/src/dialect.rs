@@ -79,6 +79,11 @@ impl DriverDialect {
             DriverDialect::Postgres => {
                 format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
             }
+            // SQL Server literals are varchar unless prefixed `N`; non-Latin text would otherwise
+            // pass through the database code page (often `??`) at parse time.
+            DriverDialect::SqlServer => {
+                format!("N'{}'", value.replace('\'', "''"))
+            }
             _ => format!("'{}'", value.replace('\'', "''")),
         }
     }
@@ -878,7 +883,11 @@ mod tests {
             DriverDialect::Sqlite.string_literal(r"C:\temp\it's"),
             r"'C:\temp\it''s'"
         );
-        assert_eq!(DriverDialect::SqlServer.string_literal(""), "''");
+        assert_eq!(DriverDialect::SqlServer.string_literal(""), "N''");
+        assert_eq!(
+            DriverDialect::SqlServer.string_literal("张三's"),
+            "N'张三''s'"
+        );
     }
 
     #[test]

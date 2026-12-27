@@ -364,13 +364,22 @@ impl GridView {
             cx.notify();
             return;
         }
-        let columns: Vec<String> = (start_col..=end_col)
-            .map(|col| format!("`{}`", self.state.columns[col].name.replace('`', "``")))
+        // Virtual columns are not table columns; skip them (and any display slot past the real
+        // visible columns) so the generated INSERT names only real fields.
+        let visible = self.state.visible_columns.min(self.state.columns.len());
+        let included: Vec<usize> = (start_col..=end_col).filter(|&col| col < visible).collect();
+        if included.is_empty() {
+            return;
+        }
+        let columns: Vec<String> = included
+            .iter()
+            .map(|&col| format!("`{}`", self.state.columns[col].name.replace('`', "``")))
             .collect();
         let mut sql = String::new();
         for row in start_row..=end_row {
-            let values: Vec<String> = (start_col..=end_col)
-                .map(|col| {
+            let values: Vec<String> = included
+                .iter()
+                .map(|&col| {
                     let value = if selection.contains(row, col) {
                         self.cell_edit_value(row, col)
                     } else {

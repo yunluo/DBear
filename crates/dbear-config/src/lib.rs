@@ -39,6 +39,33 @@ const SESSION_VERSION: u32 = 1;
 const DATA_DIR_FILE: &str = "data-dir.json";
 const DATA_DIR_VERSION: u32 = 1;
 
+/// Write `contents` to `path` through a sibling `.tmp` file and rename it over the target, so a
+/// crash, power loss or full disk mid-write cannot leave a half-written config/secret/key file.
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let temporary = parent.join(format!("{name}.tmp"));
+    {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// What the main window had open when it last saved its session, restored on the next start
 /// ("return to where I was"). Tables are restored lazily, once their connection is connected.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1422,9 +1449,7 @@ impl ConfigStore {
             path: root.to_path_buf(),
         };
         let contents = serde_json::to_string_pretty(&file)?;
-        let temporary = self.home.join(format!("{DATA_DIR_FILE}.tmp"));
-        fs::write(&temporary, contents)?;
-        fs::rename(temporary, pointer)?;
+        write_atomic(&pointer, contents.as_bytes())?;
         Ok(())
     }
 
@@ -1459,9 +1484,7 @@ impl ConfigStore {
             session: session.clone(),
         };
         let contents = serde_json::to_string_pretty(&file)?;
-        let temporary = self.root.join(format!("{SESSION_FILE}.tmp"));
-        fs::write(&temporary, contents)?;
-        fs::rename(&temporary, self.session_path())?;
+        write_atomic(&self.session_path(), contents.as_bytes())?;
         Ok(())
     }
 
@@ -1519,10 +1542,7 @@ impl ConfigStore {
                 &query.name,
             ),
         };
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        fs::write(&path, &query.sql)?;
+        write_atomic(&path, query.sql.as_bytes())?;
         Ok(path)
     }
 
@@ -1584,7 +1604,7 @@ impl ConfigStore {
             profiles: profiles.to_vec(),
         };
         let contents = serde_json::to_string_pretty(&file)?;
-        fs::write(self.profiles_path(), contents)?;
+        write_atomic(&self.profiles_path(), contents.as_bytes())?;
         Ok(())
     }
 
@@ -1759,7 +1779,7 @@ impl ConfigStore {
             run_selected_shortcut: None,
         };
         let contents = serde_json::to_string_pretty(&file)?;
-        fs::write(self.settings_path(), contents)?;
+        write_atomic(&self.settings_path(), contents.as_bytes())?;
         Ok(())
     }
 
@@ -1780,7 +1800,7 @@ impl ConfigStore {
             queries: queries.to_vec(),
         };
         let contents = serde_json::to_string_pretty(&file)?;
-        fs::write(self.queries_path(), contents)?;
+        write_atomic(&self.queries_path(), contents.as_bytes())?;
         Ok(())
     }
 
@@ -1801,7 +1821,7 @@ impl ConfigStore {
             backups: backups.to_vec(),
         };
         let contents = serde_json::to_string_pretty(&file)?;
-        fs::write(self.root.join(BACKUPS_FILE), contents)?;
+        write_atomic(&self.root.join(BACKUPS_FILE), contents.as_bytes())?;
         Ok(())
     }
 
@@ -1826,7 +1846,7 @@ impl ConfigStore {
             databases: databases.clone(),
         };
         let contents = serde_json::to_string_pretty(&file)?;
-        fs::write(self.root.join(DATABASES_FILE), contents)?;
+        write_atomic(&self.root.join(DATABASES_FILE), contents.as_bytes())?;
         Ok(())
     }
 }

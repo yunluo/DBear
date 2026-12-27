@@ -44,7 +44,13 @@ const SQL_NO_TOTAL: isize = -4;
 const SQL_C_BINARY: i16 = -2;
 const SQL_C_WCHAR: i16 = -8;
 const SQL_PARAM_INPUT: i16 = 1;
+const SQL_ATTR_AUTOCOMMIT: i32 = 102;
+const SQL_AUTOCOMMIT_OFF: usize = 0;
+const SQL_AUTOCOMMIT_ON: usize = 1;
+const SQL_COMMIT: i16 = 0;
+const SQL_ROLLBACK: i16 = 1;
 const SQL_WVARCHAR: i16 = -9;
+const SQL_WLONGVARCHAR: i16 = -10;
 const SQL_BEST_ROWID: u16 = 1;
 const SQL_SCOPE_SESSION: u16 = 2;
 const SQL_NO_NULLS: u16 = 0;
@@ -81,6 +87,12 @@ type SqlDriverConnectWFn = unsafe extern "system" fn(
     completion: u16,
 ) -> SqlReturn;
 type SqlDisconnectFn = unsafe extern "system" fn(dbc: Hdbc) -> SqlReturn;
+type SqlEndTranFn = unsafe extern "system" fn(
+    handle_type: i16,
+    handle: Handle,
+    completion_type: i16,
+    event: *mut i16,
+) -> SqlReturn;
 type SqlSetConnectAttrFn = unsafe extern "system" fn(
     dbc: Hdbc,
     attribute: i32,
@@ -214,6 +226,7 @@ pub(crate) struct OdbcApi {
     free_handle: SqlFreeHandleFn,
     driver_connect: SqlDriverConnectWFn,
     disconnect: SqlDisconnectFn,
+    end_tran: SqlEndTranFn,
     set_connect_attr: SqlSetConnectAttrFn,
     exec_direct: SqlExecDirectWFn,
     num_result_cols: SqlNumResultColsFn,
@@ -329,6 +342,7 @@ fn load() -> Result<OdbcApi, String> {
         let set_env_attr: SqlSetEnvAttrFn = resolve(&library, b"SQLSetEnvAttr\0")?;
         let driver_connect: SqlDriverConnectWFn = resolve(&library, b"SQLDriverConnectW\0")?;
         let disconnect: SqlDisconnectFn = resolve(&library, b"SQLDisconnect\0")?;
+        let end_tran: SqlEndTranFn = resolve(&library, b"SQLEndTran\0")?;
         let set_connect_attr: SqlSetConnectAttrFn = resolve(&library, b"SQLSetConnectAttr\0")?;
         let exec_direct: SqlExecDirectWFn = resolve(&library, b"SQLExecDirectW\0")?;
         let num_result_cols: SqlNumResultColsFn = resolve(&library, b"SQLNumResultCols\0")?;
@@ -364,6 +378,7 @@ fn load() -> Result<OdbcApi, String> {
             free_handle,
             driver_connect,
             disconnect,
+            end_tran,
             set_connect_attr,
             exec_direct,
             num_result_cols,
@@ -588,6 +603,35 @@ impl OdbcApi {
         Ok(stmt)
     }
 
+    /// Switch the connection's autocommit mode. `SQL_ATTR_AUTOCOMMIT` takes the boolean as an
+    /// integer cast to a pointer, with length 0.
+    pub(crate) fn set_autocommit(&self, dbc: Hdbc, enabled: bool) -> Result<(), String> {
+        let value = if enabled {
+            SQL_AUTOCOMMIT_ON
+        } else {
+            SQL_AUTOCOMMIT_OFF
+        } as *mut c_void;
+        // SAFETY: `dbc` is a live connection handle.
+        let ret = unsafe { (self.set_connect_attr)(dbc, SQL_ATTR_AUTOCOMMIT, value, 0) };
+        if is_success(ret) {
+            Ok(())
+        } else {
+            Err(self.error_message(SQL_HANDLE_DBC, dbc))
+        }
+    }
+
+    /// Commit or roll back the current transaction on `dbc`.
+    pub(crate) fn end_tran(&self, dbc: Hdbc, commit: bool) -> Result<(), String> {
+        let completion = if commit { SQL_COMMIT } else { SQL_ROLLBACK };
+        // SAFETY: `dbc` is a live connection handle; `event` may be NULL.
+        let ret = unsafe { (self.end_tran)(SQL_HANDLE_DBC, dbc, completion, null_mut()) };
+        if is_success(ret) {
+            Ok(())
+        } else {
+            Err(self.error_message(SQL_HANDLE_DBC, dbc))
+        }
+    }
+
     /// Bind `params` as text (SQL NULL for `None`) and execute the prepared statement.
     pub(crate) fn execute_bound(
         &self,
@@ -613,8 +657,14 @@ impl OdbcApi {
 
         for (index, buffer) in buffers.iter_mut().enumerate() {
             let buffer_length = (buffer.len() * 2) as isize;
-            // `ColumnSize` is in characters and excludes the terminating NUL.
+            // `ColumnSize` is in characters and excludes the terminating NUL. SQL Server's ODBC
+            // driver rejects SQL_WVARCHAR above 4000, so longer values use SQL_WLONGVARCHAR.
             let column_size = buffer.len().saturating_sub(1).max(1);
+            let parameter_type = if column_size > 4000 {
+                SQL_WLONGVARCHAR
+            } else {
+                SQL_WVARCHAR
+            };
             let indicator = &mut indicators[index] as *mut isize;
             // SAFETY: `stmt` is live; the buffer and indicator outlive the execute call below.
             let ret = unsafe {
@@ -623,7 +673,7 @@ impl OdbcApi {
                     (index + 1) as u16,
                     SQL_PARAM_INPUT,
                     SQL_C_WCHAR,
-                    SQL_WVARCHAR,
+                    parameter_type,
                     column_size,
                     0,
                     buffer.as_mut_ptr() as *mut c_void,

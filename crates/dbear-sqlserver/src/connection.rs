@@ -677,6 +677,7 @@ impl Connection for SqlServerConnection {
         if updates.is_empty() {
             return Ok(());
         }
+        let columns = self.columns(database, table).await?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let qualified = qualified_name(database, &schema, &bare);
         let mut client = self.acquire().await?;
@@ -687,8 +688,8 @@ impl Connection for SqlServerConnection {
             if update.set.is_empty() {
                 continue;
             }
-            let (assignments, params) = assignment_clause(&update.set);
-            let (keys, key_params) = key_match_clause(&update.keys, params.len());
+            let (assignments, params) = assignment_clause(&update.set, &columns);
+            let (keys, key_params) = key_match_clause(&update.keys, params.len(), &columns);
             let sql = format!("UPDATE {qualified} SET {assignments} WHERE {keys}");
             if let Err(error) =
                 run_statement(&mut client, &sql, &[params, key_params].concat()).await
@@ -708,6 +709,7 @@ impl Connection for SqlServerConnection {
         if rows.is_empty() {
             return Ok(());
         }
+        let columns_info = self.columns(database, table).await?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let qualified = qualified_name(database, &schema, &bare);
         let mut client = self.acquire().await?;
@@ -743,15 +745,22 @@ impl Connection for SqlServerConnection {
                     .map(|(column, _)| quote_identifier(column))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let placeholders = (1..=insert.values.len())
-                    .map(|index| format!("@P{index}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let params: Vec<Option<String>> = insert
-                    .values
-                    .iter()
-                    .map(|(_, value)| value.clone())
-                    .collect();
+                // Binary columns are edited as hex text; bind them as `0x…` literals instead of
+                // nvarchar text (SQL Server would otherwise convert the hex characters to bytes).
+                let mut params: Vec<Option<String>> = Vec::new();
+                let mut placeholders: Vec<String> = Vec::with_capacity(insert.values.len());
+                for (column, value) in &insert.values {
+                    if let Some(value) = value
+                        && is_binary_column(&columns_info, column)
+                        && let Some(literal) = binary_hex_literal(value)
+                    {
+                        placeholders.push(literal);
+                    } else {
+                        params.push(value.clone());
+                        placeholders.push(format!("@P{}", params.len()));
+                    }
+                }
+                let placeholders = placeholders.join(", ");
                 let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
                 run_statement(&mut client, &sql, &params).await?;
             }
@@ -774,6 +783,7 @@ impl Connection for SqlServerConnection {
         if keys.is_empty() {
             return Ok(());
         }
+        let columns = self.columns(database, table).await?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let qualified = qualified_name(database, &schema, &bare);
         let mut client = self.acquire().await?;
@@ -784,7 +794,7 @@ impl Connection for SqlServerConnection {
             if key.is_empty() {
                 continue;
             }
-            let (clause, params) = key_match_clause(key, 0);
+            let (clause, params) = key_match_clause(key, 0, &columns);
             let sql = format!("DELETE FROM {qualified} WHERE {clause}");
             if let Err(error) = run_statement(&mut client, &sql, &params).await {
                 let _ = client.rollback_transaction().await;
@@ -2556,17 +2566,54 @@ fn column_type_name(column_type: tiberius::ColumnType) -> String {
     .to_string()
 }
 
-fn assignment_clause(set: &[(String, Option<String>)]) -> (String, Vec<Option<String>>) {
+/// Whether a SQL Server column stores raw bytes (edited as hex text in the grid).
+fn is_binary_column(columns: &[ColumnInfo], column: &str) -> bool {
+    columns
+        .iter()
+        .find(|info| info.name.eq_ignore_ascii_case(column))
+        .is_some_and(|info| {
+            let lower = info.data_type.trim().to_ascii_lowercase();
+            lower.contains("binary") || lower.contains("image") || lower == "rowversion"
+        })
+}
+
+/// `Some(0x…)` for an even-length hex string (optional `0x` prefix), so a binary column is bound
+/// as binary data rather than having its hex characters converted to bytes as nvarchar text.
+fn binary_hex_literal(value: &str) -> Option<String> {
+    let text = value.trim();
+    let hex = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    if hex.is_empty() {
+        return Some("0x".to_string());
+    }
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("0x{}", hex.to_ascii_uppercase()))
+}
+
+fn assignment_clause(
+    set: &[(String, Option<String>)],
+    columns: &[ColumnInfo],
+) -> (String, Vec<Option<String>>) {
     let mut params = Vec::new();
     let mut parts = Vec::new();
     for (column, value) in set {
-        let column = quote_identifier(column);
+        let name = quote_identifier(column);
         match value {
+            Some(value)
+                if is_binary_column(columns, column)
+                    && let Some(literal) = binary_hex_literal(value) =>
+            {
+                parts.push(format!("{name} = {literal}"));
+            }
             Some(value) => {
                 params.push(Some(value.clone()));
-                parts.push(format!("{column} = @P{}", params.len()));
+                parts.push(format!("{name} = @P{}", params.len()));
             }
-            None => parts.push(format!("{column} = NULL")),
+            None => parts.push(format!("{name} = NULL")),
         }
     }
     (parts.join(", "), params)
@@ -2576,17 +2623,24 @@ fn assignment_clause(set: &[(String, Option<String>)]) -> (String, Vec<Option<St
 fn key_match_clause(
     keys: &[(String, Option<String>)],
     offset: usize,
+    columns: &[ColumnInfo],
 ) -> (String, Vec<Option<String>>) {
     let mut params = Vec::new();
     let mut parts = Vec::new();
     for (column, value) in keys {
-        let column = quote_identifier(column);
+        let name = quote_identifier(column);
         match value {
+            Some(value)
+                if is_binary_column(columns, column)
+                    && let Some(literal) = binary_hex_literal(value) =>
+            {
+                parts.push(format!("{name} = {literal}"));
+            }
             Some(value) => {
                 params.push(Some(value.clone()));
-                parts.push(format!("{column} = @P{}", offset + params.len()));
+                parts.push(format!("{name} = @P{}", offset + params.len()));
             }
-            None => parts.push(format!("{column} IS NULL")),
+            None => parts.push(format!("{name} IS NULL")),
         }
     }
     (parts.join(" AND "), params)
@@ -3885,5 +3939,50 @@ mod tests {
             create_index_statements("dbo.[t]", &[index]),
             vec!["CREATE CLUSTERED INDEX [ix_code] ON dbo.[t] ([id])".to_string()]
         );
+    }
+
+    #[test]
+    fn binary_columns_bind_as_hex_literals() {
+        let columns = vec![
+            ColumnInfo {
+                name: "bin".to_string(),
+                data_type: "varbinary(max)".to_string(),
+                nullable: true,
+                primary_key: false,
+                auto_increment: false,
+                generated: false,
+                comment: String::new(),
+                complex: None,
+            },
+            ColumnInfo {
+                name: "name".to_string(),
+                data_type: "nvarchar(20)".to_string(),
+                nullable: true,
+                primary_key: false,
+                auto_increment: false,
+                generated: false,
+                comment: String::new(),
+                complex: None,
+            },
+        ];
+        let (set, params) = assignment_clause(
+            &[
+                ("bin".to_string(), Some("0aff".to_string())),
+                ("name".to_string(), Some("x".to_string())),
+            ],
+            &columns,
+        );
+        assert_eq!(set, "[bin] = 0x0AFF, [name] = @P1");
+        assert_eq!(params, vec![Some("x".to_string())]);
+        let (clause, params) = key_match_clause(
+            &[
+                ("bin".to_string(), Some("0AFF".to_string())),
+                ("name".to_string(), Some("x".to_string())),
+            ],
+            1,
+            &columns,
+        );
+        assert_eq!(clause, "[bin] = 0x0AFF AND [name] = @P2");
+        assert_eq!(params, vec![Some("x".to_string())]);
     }
 }

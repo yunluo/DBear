@@ -165,6 +165,7 @@ impl AppView {
             return;
         };
         tx.busy = true;
+        let tab_id = tab.id;
         let runtime = Arc::clone(&self.runtime);
         let sql = if rollback { "ROLLBACK" } else { "COMMIT" };
         cx.spawn(async move |this, cx| {
@@ -181,7 +182,7 @@ impl AppView {
                 Err(error) => (Err(dbear_core::Error::other(error)), None),
             };
             let _ = this.update(cx, |app, cx| {
-                app.tx_settled(index, rollback, result.err(), session, cx)
+                app.tx_settled(tab_id, rollback, result.err(), session, cx)
             });
         })
         .detach();
@@ -192,14 +193,14 @@ impl AppView {
     /// (or close the tab, which releases it).
     fn tx_settled(
         &mut self,
-        index: usize,
+        tab_id: u64,
         rollback: bool,
         failure: Option<dbear_core::Error>,
         mut session: Option<Box<dyn ScriptSession>>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(failure) = failure else {
-            if let Some(tab) = self.queries.get_mut(index) {
+            if let Some(tab) = self.queries.iter_mut().find(|tab| tab.id == tab_id) {
                 tab.tx = None;
             }
             if let Some(session) = session.take() {
@@ -215,7 +216,7 @@ impl AppView {
             return;
         };
         let mut reattached = false;
-        if let Some(tab) = self.queries.get_mut(index)
+        if let Some(tab) = self.queries.iter_mut().find(|tab| tab.id == tab_id)
             && let Some(tx) = tab.tx.as_mut()
         {
             tx.busy = false;
@@ -230,7 +231,7 @@ impl AppView {
             if let Some(session) = session.take() {
                 self.release_script_session(session);
             }
-            if let Some(tab) = self.queries.get_mut(index) {
+            if let Some(tab) = self.queries.iter_mut().find(|tab| tab.id == tab_id) {
                 tab.tx = None;
             }
         }
@@ -268,18 +269,34 @@ impl AppView {
         tx.guard.as_mut().and_then(|guard| guard.take())
     }
 
+    /// Whether the tab's pinned transaction session is currently checked out by a run or a
+    /// commit/rollback. A new manual-commit run must not start (and open a second session) until
+    /// the previous one has handed the session back.
+    pub(super) fn tx_session_blocked(&self, index: usize) -> bool {
+        self.queries
+            .get(index)
+            .and_then(|tab| tab.tx.as_ref())
+            .is_some_and(|tx| {
+                tx.busy
+                    || tx
+                        .guard
+                        .as_ref()
+                        .is_none_or(|guard| guard.session.is_none())
+            })
+    }
+
     /// Hand a finished run's session back to the tab's transaction (the transaction stays
-    /// open). When the tab or its transaction is already gone, the connection is released
-    /// instead — its open transaction rolls back when the pooled connection is cleaned up.
+    /// open). The tab is resolved by its stable id; when it (or its transaction) is already gone,
+    /// the connection is released instead.
     pub(super) fn tx_reattach(
         &mut self,
-        index: usize,
+        tab_id: u64,
         session: Box<dyn ScriptSession>,
         executed: u32,
         succeeded: u32,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(tab) = self.queries.get_mut(index)
+        if let Some(tab) = self.queries.iter_mut().find(|tab| tab.id == tab_id)
             && let Some(tx) = tab.tx.as_mut()
         {
             let guard = tx.guard.get_or_insert_with(|| ScriptSessionGuard {
@@ -300,11 +317,11 @@ impl AppView {
     /// transaction and release its session.
     pub(super) fn tx_detach(
         &mut self,
-        index: usize,
+        tab_id: u64,
         session: Option<Box<dyn ScriptSession>>,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(tab) = self.queries.get_mut(index) {
+        if let Some(tab) = self.queries.iter_mut().find(|tab| tab.id == tab_id) {
             tab.tx = None;
         }
         if let Some(session) = session {

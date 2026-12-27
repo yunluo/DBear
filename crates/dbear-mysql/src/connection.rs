@@ -1068,6 +1068,11 @@ impl Connection for MysqlConnection {
                 if update.set.is_empty() {
                     continue;
                 }
+                if update.keys.is_empty() {
+                    return Err(Error::Query(
+                        "refusing to update rows without key columns".to_string(),
+                    ));
+                }
                 let set_clause = update
                     .set
                     .iter()
@@ -1076,21 +1081,17 @@ impl Connection for MysqlConnection {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                let where_clause = if update.keys.is_empty() {
-                    "1 = 1".to_string()
-                } else {
-                    update
-                        .keys
-                        .iter()
-                        .map(|(column, value)| match value {
-                            Some(_) => {
-                                format!("{} = {}", quote_identifier(column), edit_value_sql(value))
-                            }
-                            None => format!("{} IS NULL", quote_identifier(column)),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" AND ")
-                };
+                let where_clause = update
+                    .keys
+                    .iter()
+                    .map(|(column, value)| match value {
+                        Some(_) => {
+                            format!("{} = {}", quote_identifier(column), edit_value_sql(value))
+                        }
+                        None => format!("{} IS NULL", quote_identifier(column)),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
                 let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
                 sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                     .execute(&mut *connection)
@@ -1107,6 +1108,11 @@ impl Connection for MysqlConnection {
             if update.set.is_empty() {
                 continue;
             }
+            if update.keys.is_empty() {
+                return Err(Error::Query(
+                    "refusing to update rows without key columns".to_string(),
+                ));
+            }
 
             let set_clause = update
                 .set
@@ -1114,19 +1120,15 @@ impl Connection for MysqlConnection {
                 .map(|(column, _)| format!("{} = ?", quote_identifier(column)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let where_clause = if update.keys.is_empty() {
-                "1 = 1".to_string()
-            } else {
-                update
-                    .keys
-                    .iter()
-                    .map(|(column, value)| match value {
-                        Some(_) => format!("{} = ?", quote_identifier(column)),
-                        None => format!("{} IS NULL", quote_identifier(column)),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" AND ")
-            };
+            let where_clause = update
+                .keys
+                .iter()
+                .map(|(column, value)| match value {
+                    Some(_) => format!("{} = ?", quote_identifier(column)),
+                    None => format!("{} IS NULL", quote_identifier(column)),
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
             let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
 
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -1658,9 +1660,10 @@ impl Connection for MysqlConnection {
                  WHERE table_name LIKE ? ESCAPE ? AND table_type IN {table_types}{scope_clause} \
                  ORDER BY table_schema, table_name LIMIT {limit}"
             );
-            let mut binds: Vec<&str> = scope.into_iter().collect();
-            binds.push(&like);
-            binds.push(escape);
+            let mut binds: Vec<&str> = vec![&like, escape];
+            if let Some(scope) = scope {
+                binds.push(scope);
+            }
             let rows = self
                 .metadata_rows(&mut connection, fallback, &sql, &binds)
                 .await?;
@@ -1696,9 +1699,10 @@ impl Connection for MysqlConnection {
                  WHERE column_name LIKE ? ESCAPE ?{scope_clause} \
                  ORDER BY table_schema, table_name, ordinal_position LIMIT {limit}"
             );
-            let mut binds: Vec<&str> = scope.into_iter().collect();
-            binds.push(&like);
-            binds.push(escape);
+            let mut binds: Vec<&str> = vec![&like, escape];
+            if let Some(scope) = scope {
+                binds.push(scope);
+            }
             let rows = self
                 .metadata_rows(&mut connection, fallback, &sql, &binds)
                 .await?;
@@ -1730,9 +1734,10 @@ impl Connection for MysqlConnection {
                  WHERE routine_name LIKE ? ESCAPE ?{scope_clause} \
                  ORDER BY routine_schema, routine_name LIMIT {limit}"
             );
-            let mut binds: Vec<&str> = scope.into_iter().collect();
-            binds.push(&like);
-            binds.push(escape);
+            let mut binds: Vec<&str> = vec![&like, escape];
+            if let Some(scope) = scope {
+                binds.push(scope);
+            }
             let rows = self
                 .metadata_rows(&mut connection, fallback, &sql, &binds)
                 .await?;
@@ -3341,7 +3346,7 @@ fn format_default(column: &ColumnDef, value: &str) -> Option<String> {
 }
 
 fn quote_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 pub(crate) fn quote_identifier(identifier: &str) -> String {
@@ -3836,6 +3841,15 @@ fn filter_fragment(filter: &[FilterNode], binds: &mut Vec<String>) -> Option<Str
     (!clauses.is_empty()).then(|| clauses.join(" "))
 }
 
+/// Escape `!`, `%` and `_` for a `LIKE` pattern whose `ESCAPE '!'` clause makes them literals.
+/// `!` avoids depending on MySQL's backslash escape semantics (`NO_BACKSLASH_ESCAPES`).
+fn like_escape_mysql(value: &str) -> String {
+    value
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_")
+}
+
 /// Render a single condition, or `None` when it is disabled/incomplete (in which case nothing is
 /// bound either).
 fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Option<String> {
@@ -3877,28 +3891,28 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
             format!("{column} >= ?")
         }
         FilterOperator::Contains => {
-            binds.push(format!("%{}%", condition.value));
-            format!("{column} LIKE ?")
+            binds.push(format!("%{}%", like_escape_mysql(&condition.value)));
+            format!("{column} LIKE ? ESCAPE '!'")
         }
         FilterOperator::NotContains => {
-            binds.push(format!("%{}%", condition.value));
-            format!("{column} NOT LIKE ?")
+            binds.push(format!("%{}%", like_escape_mysql(&condition.value)));
+            format!("{column} NOT LIKE ? ESCAPE '!'")
         }
         FilterOperator::StartsWith => {
-            binds.push(format!("{}%", condition.value));
-            format!("{column} LIKE ?")
+            binds.push(format!("{}%", like_escape_mysql(&condition.value)));
+            format!("{column} LIKE ? ESCAPE '!'")
         }
         FilterOperator::NotStartsWith => {
-            binds.push(format!("{}%", condition.value));
-            format!("{column} NOT LIKE ?")
+            binds.push(format!("{}%", like_escape_mysql(&condition.value)));
+            format!("{column} NOT LIKE ? ESCAPE '!'")
         }
         FilterOperator::EndsWith => {
-            binds.push(format!("%{}", condition.value));
-            format!("{column} LIKE ?")
+            binds.push(format!("%{}", like_escape_mysql(&condition.value)));
+            format!("{column} LIKE ? ESCAPE '!'")
         }
         FilterOperator::NotEndsWith => {
-            binds.push(format!("%{}", condition.value));
-            format!("{column} NOT LIKE ?")
+            binds.push(format!("%{}", like_escape_mysql(&condition.value)));
+            format!("{column} NOT LIKE ? ESCAPE '!'")
         }
         FilterOperator::IsNull => format!("{column} IS NULL"),
         FilterOperator::IsNotNull => format!("{column} IS NOT NULL"),
@@ -5249,8 +5263,15 @@ mod tests {
         ];
         filter[1].set_conjunction(FilterConjunction::Or);
         let (clause, binds) = filter_clause(&filter);
-        assert_eq!(clause, " WHERE `name` LIKE ? OR `age` >= ?".to_string());
+        assert_eq!(
+            clause,
+            " WHERE `name` LIKE ? ESCAPE '!' OR `age` >= ?".to_string()
+        );
         assert_eq!(binds, vec!["%ali%".to_string(), "18".to_string()]);
+
+        let (clause, binds) = filter_clause(&[node("name", FilterOperator::Contains, "50%_off!")]);
+        assert_eq!(clause, " WHERE `name` LIKE ? ESCAPE '!'");
+        assert_eq!(binds, vec!["%50!%!_off!!%".to_string()]);
     }
 
     #[test]

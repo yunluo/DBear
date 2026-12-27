@@ -404,7 +404,8 @@ impl ConnectionForm {
             if self.host.trim().is_empty() {
                 missing.push(FormField::Host);
             }
-            if self.port.trim().is_empty() {
+            let port = self.port.trim();
+            if port.is_empty() || port.parse::<u16>().ok().is_none_or(|port| port == 0) {
                 missing.push(FormField::Port);
             }
             if self.field_required(ConnectionStandardField::Username)
