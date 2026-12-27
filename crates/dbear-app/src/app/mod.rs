@@ -3556,6 +3556,10 @@ pub struct AppView {
     update_dialog: Option<update::UpdateDialogState>,
     /// Bumped per check so a superseded request's result is dropped.
     update_check_generation: u64,
+    /// The 升级... download/prepare flow's state.
+    update_download: update::UpdateDownload,
+    /// Bumped per download so a superseded download's events are dropped.
+    update_download_generation: u64,
     /// Staged 选项 → 更新 fields, applied on OK.
     options_update_repo_url: String,
     options_update_auto_check: bool,
@@ -5005,6 +5009,8 @@ impl AppView {
             update_phase: update::UpdatePhase::Idle,
             update_dialog: None,
             update_check_generation: 0,
+            update_download: update::UpdateDownload::Idle,
+            update_download_generation: 0,
             options_update_repo_url: settings.update_repo_url.clone(),
             options_update_auto_check: settings.update_auto_check,
             options_update_repo_combo: None,

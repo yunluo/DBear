@@ -121,6 +121,8 @@ pub(crate) struct HttpResponse {
     /// The `Location` header of a redirect response (the update check reads GitHub's
     /// `/releases/latest` redirect without following it).
     pub(crate) location: Option<String>,
+    /// The declared body length, when the response carries `Content-Length`.
+    pub(crate) content_length: Option<u64>,
     body: BodyReader,
 }
 
@@ -132,6 +134,38 @@ impl HttpResponse {
     /// Read the whole body as UTF-8, capped at `limit` bytes.
     pub(crate) async fn text(self, limit: usize) -> Result<String, String> {
         self.body.read_to_string(limit).await
+    }
+
+    /// Read the whole body as raw bytes, capped at `limit` bytes, reporting the bytes received so
+    /// far and the declared total (from `Content-Length`, when sent) after every chunk.
+    pub(crate) async fn bytes_with_progress<F>(
+        mut self,
+        limit: usize,
+        mut progress: F,
+    ) -> Result<Vec<u8>, String>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        let expected = self.content_length;
+        let mut out: Vec<u8> = Vec::new();
+        progress(0, expected);
+        loop {
+            let start = self.body.pending_pos;
+            if start < self.body.pending.len() {
+                let remaining = self.body.pending.len() - start;
+                if out.len().saturating_add(remaining) > limit {
+                    return Err("the response is too large".to_string());
+                }
+                out.extend_from_slice(&self.body.pending[start..]);
+                self.body.pending.clear();
+                self.body.pending_pos = 0;
+                progress(out.len() as u64, expected);
+            }
+            if !self.body.fill().await? {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Read one decoded body line (without its line break). `Ok(None)` is EOF.
@@ -280,6 +314,16 @@ pub(crate) async fn request(
         .cloned()
         .unwrap_or_default();
     let location = head.headers.get("location").cloned();
+    let content_length = head
+        .headers
+        .get("content-length")
+        .map(|length| {
+            length
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| "the response has an invalid Content-Length".to_string())
+        })
+        .transpose()?;
     let chunked = head
         .headers
         .get("transfer-encoding")
@@ -288,11 +332,7 @@ pub(crate) async fn request(
         BodyMode::Length(0)
     } else if chunked {
         BodyMode::Chunked(ChunkState::Size)
-    } else if let Some(length) = head.headers.get("content-length") {
-        let length = length
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| "the response has an invalid Content-Length".to_string())?;
+    } else if let Some(length) = content_length {
         BodyMode::Length(length)
     } else {
         BodyMode::Close
@@ -301,6 +341,7 @@ pub(crate) async fn request(
         status,
         content_type,
         location,
+        content_length,
         body: BodyReader {
             reader,
             mode,
@@ -391,7 +432,7 @@ struct BodyReader {
     total: usize,
 }
 
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 impl BodyReader {
     fn compact(&mut self) {

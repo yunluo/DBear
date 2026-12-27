@@ -392,7 +392,7 @@ impl AppView {
         });
     }
 
-    fn update_dialog_body(&self, _cx: &mut Context<'_, Self>) -> AnyElement {
+    fn update_dialog_body(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let row = |label: String, value: String| -> AnyElement {
             div()
@@ -460,53 +460,140 @@ impl AppView {
                         t!("update.dialog.new_version").to_string(),
                         update_version_line(&info.tag, &info.published_at),
                     ));
-                if info.notes.trim().is_empty() {
-                    column = column.child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(theme.text_muted))
-                            .whitespace_normal()
-                            .child(t!("update.dialog.no_notes").to_string()),
-                    );
-                } else {
-                    column = column
-                        .child(
+                match self.update_download_for(&info.tag) {
+                    Some(update::UpdateDownload::Downloading {
+                        received, total, ..
+                    }) => {
+                        column = column
+                            .child(super::update_options::update_progress_block(
+                                *received, *total, theme,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.text_muted))
+                                    .whitespace_normal()
+                                    .child(t!("update.dialog.download_hint").to_string()),
+                            );
+                    }
+                    Some(update::UpdateDownload::Ready { .. }) => {
+                        column = column.child(
                             div()
                                 .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(theme.text_muted))
-                                .child(t!("update.dialog.notes").to_string()),
-                        )
-                        .child(
-                            div()
-                                .id("update-notes")
-                                .max_h(px(200.0))
-                                .overflow_y_scroll()
-                                .w_full()
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(rgb(theme.border))
-                                .bg(rgb(theme.input_bg))
-                                .px_3()
-                                .py_2()
-                                .child(SelectableText::new(
-                                    "update-notes-text",
-                                    info.notes.clone(),
-                                )),
+                                .text_color(rgb(theme.text))
+                                .whitespace_normal()
+                                .child(t!("update.dialog.ready").to_string()),
                         );
+                        if self.has_unsaved_changes(cx) {
+                            column = column.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.danger))
+                                    .whitespace_normal()
+                                    .child(t!("update.dialog.unsaved_warning").to_string()),
+                            );
+                        }
+                    }
+                    Some(update::UpdateDownload::Failed { error, .. }) => {
+                        column = column.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_start()
+                                .gap_3()
+                                .w_full()
+                                .child(
+                                    svg()
+                                        .path("icons/circle-x.svg")
+                                        .w(px(18.0))
+                                        .h(px(18.0))
+                                        .flex_none()
+                                        .text_color(rgb(theme.danger)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme.text))
+                                                .child(
+                                                    t!("update.dialog.download_failed").to_string(),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(theme.text_muted))
+                                                .whitespace_normal()
+                                                .child(error.clone()),
+                                        ),
+                                ),
+                        );
+                    }
+                    Some(update::UpdateDownload::Restarting { .. }) => {
+                        column = column.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.text_muted))
+                                .whitespace_normal()
+                                .child(t!("update.dialog.restarting").to_string()),
+                        );
+                    }
+                    _ => {
+                        if info.notes.trim().is_empty() {
+                            column = column.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .whitespace_normal()
+                                    .child(t!("update.dialog.no_notes").to_string()),
+                            );
+                        } else {
+                            column = column
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.text_muted))
+                                        .child(t!("update.dialog.notes").to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .id("update-notes")
+                                        .max_h(px(200.0))
+                                        .overflow_y_scroll()
+                                        .w_full()
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(rgb(theme.border))
+                                        .bg(rgb(theme.input_bg))
+                                        .px_3()
+                                        .py_2()
+                                        .child(SelectableText::new(
+                                            "update-notes-text",
+                                            info.notes.clone(),
+                                        )),
+                                );
+                        }
+                        column = column.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.text_muted))
+                                .whitespace_normal()
+                                .child(
+                                    t!("update.dialog.more_info_hint", version = info.tag.clone())
+                                        .to_string(),
+                                ),
+                        );
+                    }
                 }
-                column
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(theme.text_muted))
-                            .whitespace_normal()
-                            .child(
-                                t!("update.dialog.more_info_hint", version = info.tag.clone())
-                                    .to_string(),
-                            ),
-                    )
-                    .into_any_element()
+                column.into_any_element()
             }
             update::UpdatePhase::Failed(error) => body
                 .child(
@@ -551,10 +638,20 @@ impl AppView {
 
     fn update_dialog_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
+        let download_state = match &self.update_phase {
+            update::UpdatePhase::Available(info) => self.update_download_for(&info.tag),
+            _ => None,
+        };
         let mut left = div().flex().flex_row().items_center().gap_3();
         if let Some(dialog) = self.update_dialog.as_ref()
             && dialog.auto
             && let update::UpdatePhase::Available(info) = &self.update_phase
+            && !matches!(
+                download_state,
+                Some(update::UpdateDownload::Downloading { .. })
+                    | Some(update::UpdateDownload::Ready { .. })
+                    | Some(update::UpdateDownload::Restarting { .. })
+            )
         {
             let label = t!("update.dialog.ignore_version", version = info.tag.clone()).to_string();
             left = left.child(
@@ -578,22 +675,60 @@ impl AppView {
         match &self.update_phase {
             update::UpdatePhase::Available(info) => {
                 let release_url = info.release_url.clone();
-                let download_url = info.download_url.clone();
-                buttons = buttons
-                    .child(ui::button(
-                        "update-details",
-                        t!("update.dialog.button_details").to_string(),
-                        ButtonKind::Normal,
-                        theme,
-                        move |_event, _window, _cx| open_in_browser(&release_url),
-                    ))
-                    .child(ui::button(
-                        "update-upgrade",
-                        t!("update.dialog.button_upgrade").to_string(),
-                        ButtonKind::Default,
-                        theme,
-                        move |_event, _window, _cx| open_in_browser(&download_url),
-                    ));
+                buttons = buttons.child(ui::button(
+                    "update-details",
+                    t!("update.dialog.button_details").to_string(),
+                    ButtonKind::Normal,
+                    theme,
+                    move |_event, _window, _cx| open_in_browser(&release_url),
+                ));
+                match download_state {
+                    Some(update::UpdateDownload::Ready { .. }) => {
+                        buttons = buttons
+                            .child(ui::button(
+                                "update-restart",
+                                t!("update.dialog.button_restart").to_string(),
+                                ButtonKind::Default,
+                                theme,
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.restart_to_apply_update(cx)
+                                }),
+                            ))
+                            .child(ui::button(
+                                "update-later",
+                                t!("update.dialog.button_later").to_string(),
+                                ButtonKind::Normal,
+                                theme,
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.close_update_dialog(cx)
+                                }),
+                            ));
+                    }
+                    Some(update::UpdateDownload::Failed { .. }) => {
+                        buttons = buttons.child(ui::button(
+                            "update-upgrade-retry",
+                            t!("update.dialog.button_retry").to_string(),
+                            ButtonKind::Default,
+                            theme,
+                            cx.listener(|this, _event, _window, cx| {
+                                this.start_update_download(true, cx)
+                            }),
+                        ));
+                    }
+                    Some(update::UpdateDownload::Downloading { .. })
+                    | Some(update::UpdateDownload::Restarting { .. }) => {}
+                    _ => {
+                        buttons = buttons.child(ui::button(
+                            "update-upgrade",
+                            t!("update.dialog.button_upgrade").to_string(),
+                            ButtonKind::Default,
+                            theme,
+                            cx.listener(|this, _event, _window, cx| {
+                                this.start_update_download(true, cx)
+                            }),
+                        ));
+                    }
+                }
             }
             update::UpdatePhase::UpToDate { latest } => {
                 let release_url = format!(
@@ -619,13 +754,25 @@ impl AppView {
             }
             _ => {}
         }
-        buttons = buttons.child(ui::button(
-            "update-close",
-            t!("update.dialog.button_close").to_string(),
-            ButtonKind::Normal,
-            theme,
-            cx.listener(|this, _event, _window, cx| this.close_update_dialog(cx)),
-        ));
+        let show_close = !matches!(
+            (&self.update_phase, download_state),
+            (
+                update::UpdatePhase::Available(_),
+                Some(update::UpdateDownload::Ready { .. })
+            ) | (
+                update::UpdatePhase::Available(_),
+                Some(update::UpdateDownload::Restarting { .. })
+            )
+        );
+        if show_close {
+            buttons = buttons.child(ui::button(
+                "update-close",
+                t!("update.dialog.button_close").to_string(),
+                ButtonKind::Normal,
+                theme,
+                cx.listener(|this, _event, _window, cx| this.close_update_dialog(cx)),
+            ));
+        }
         div()
             .flex()
             .flex_row()

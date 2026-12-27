@@ -122,6 +122,9 @@ sqlparser = "0.64"
 sqlformat = "0.5"
 rust_xlsxwriter = { version = "0.105", default-features = false, features = ["chrono", "constant_memory"] }
 calamine = { version = "0.40", default-features = false, features = ["dates"] }
+# The update installer reads the portable release ZIP. Already in the lock file through calamine
+# with these exact features, so this adds no new crate or feature to the tree.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"
 # Image BLOBs in the grid's value viewer: the header parse that recognizes an image and reads its
 # dimensions (gpui decodes the pixels). Already in the lock file and compiled through gpui with

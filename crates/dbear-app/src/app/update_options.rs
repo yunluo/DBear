@@ -21,6 +21,67 @@ pub(super) fn update_repo_options() -> Vec<ComboOption> {
     ]
 }
 
+/// The download progress block shared by the update dialog and the 更新 page: a text line with
+/// received/total MB and percent, and a thin progress bar.
+pub(super) fn update_progress_block(received: u64, total: Option<u64>, theme: Theme) -> AnyElement {
+    let text = match total.filter(|total| *total > 0) {
+        Some(total) => {
+            let received_mb = received as f64 / (1024.0 * 1024.0);
+            let total_mb = total as f64 / (1024.0 * 1024.0);
+            let percent = ((received as f64 / total as f64) * 100.0)
+                .clamp(0.0, 100.0)
+                .round() as u32;
+            t!(
+                "update.dialog.download_progress",
+                received = format!("{received_mb:.1}"),
+                total = format!("{total_mb:.1}"),
+                percent = percent.to_string()
+            )
+            .to_string()
+        }
+        None => {
+            let received_mb = received as f64 / (1024.0 * 1024.0);
+            t!(
+                "update.dialog.download_bytes",
+                received = format!("{received_mb:.1}")
+            )
+            .to_string()
+        }
+    };
+    let fraction = total
+        .filter(|total| *total > 0)
+        .map(|total| (received as f32 / total as f32).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .w_full()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(theme.text_muted))
+                .whitespace_normal()
+                .child(text),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(6.0))
+                .rounded(px(3.0))
+                .bg(rgb(theme.header_bg))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(fraction))
+                        .rounded(px(3.0))
+                        .bg(rgb(theme.primary)),
+                ),
+        )
+        .into_any_element()
+}
+
 impl AppView {
     /// Build the 更新 page's repository dropdown on the first open and keep it in step with the
     /// staged selection.
@@ -123,7 +184,7 @@ impl AppView {
                 false,
             ));
         if !matches!(self.update_phase, super::update::UpdatePhase::Idle) {
-            card = card.child(self.update_options_status());
+            card = card.child(self.update_options_status(cx));
         }
         div()
             .flex()
@@ -138,7 +199,7 @@ impl AppView {
     }
 
     /// The inline result of 立即检查更新, rendered under the 检查更新 row.
-    fn update_options_status(&self) -> impl IntoElement {
+    fn update_options_status(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let status = div()
             .id("options-update-status")
@@ -181,7 +242,6 @@ impl AppView {
                 ),
             super::update::UpdatePhase::Available(info) => {
                 let release_url = info.release_url.clone();
-                let download_url = info.download_url.clone();
                 let mut column = status.child(
                     div()
                         .text_size(px(12.5))
@@ -197,46 +257,155 @@ impl AppView {
                             .to_string(),
                         ),
                 );
-                if !info.notes.trim().is_empty() {
-                    column = column.child(
-                        div()
-                            .id("options-update-notes-scroll")
-                            .max_h(px(140.0))
-                            .overflow_y_scroll()
-                            .w_full()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(rgb(theme.border))
-                            .bg(rgb(theme.input_bg))
-                            .px_3()
-                            .py_2()
-                            .child(SelectableText::new(
-                                "options-update-notes",
-                                info.notes.clone(),
-                            )),
-                    );
+                match self.update_download_for(&info.tag) {
+                    Some(super::update::UpdateDownload::Downloading {
+                        received, total, ..
+                    }) => {
+                        column = column
+                            .child(update_progress_block(*received, *total, theme))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.text_muted))
+                                    .whitespace_normal()
+                                    .child(t!("update.dialog.download_hint").to_string()),
+                            );
+                    }
+                    Some(super::update::UpdateDownload::Ready { .. }) => {
+                        column = column
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.text))
+                                    .whitespace_normal()
+                                    .child(t!("update.dialog.ready").to_string()),
+                            )
+                            .when(self.has_unsaved_changes(cx), |column| {
+                                column.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(theme.danger))
+                                        .whitespace_normal()
+                                        .child(t!("update.dialog.unsaved_warning").to_string()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(ui::button(
+                                        "options-update-details",
+                                        t!("update.dialog.button_details").to_string(),
+                                        ButtonKind::Normal,
+                                        theme,
+                                        move |_event, _window, _cx| open_in_browser(&release_url),
+                                    ))
+                                    .child(ui::button(
+                                        "options-update-restart",
+                                        t!("update.dialog.button_restart").to_string(),
+                                        ButtonKind::Default,
+                                        theme,
+                                        cx.listener(|this, _event, _window, cx| {
+                                            this.restart_to_apply_update(cx)
+                                        }),
+                                    )),
+                            );
+                    }
+                    Some(super::update::UpdateDownload::Failed { error, .. }) => {
+                        column = column
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.danger))
+                                    .child(t!("update.dialog.download_failed").to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.text_muted))
+                                    .whitespace_normal()
+                                    .child(error.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(ui::button(
+                                        "options-update-details",
+                                        t!("update.dialog.button_details").to_string(),
+                                        ButtonKind::Normal,
+                                        theme,
+                                        move |_event, _window, _cx| open_in_browser(&release_url),
+                                    ))
+                                    .child(ui::button(
+                                        "options-update-retry",
+                                        t!("update.dialog.button_retry").to_string(),
+                                        ButtonKind::Default,
+                                        theme,
+                                        cx.listener(|this, _event, _window, cx| {
+                                            this.start_update_download(false, cx)
+                                        }),
+                                    )),
+                            );
+                    }
+                    Some(super::update::UpdateDownload::Restarting { .. }) => {
+                        column = column.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("update.dialog.restarting").to_string()),
+                        );
+                    }
+                    _ => {
+                        if !info.notes.trim().is_empty() {
+                            column = column.child(
+                                div()
+                                    .id("options-update-notes-scroll")
+                                    .max_h(px(140.0))
+                                    .overflow_y_scroll()
+                                    .w_full()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(rgb(theme.border))
+                                    .bg(rgb(theme.input_bg))
+                                    .px_3()
+                                    .py_2()
+                                    .child(SelectableText::new(
+                                        "options-update-notes",
+                                        info.notes.clone(),
+                                    )),
+                            );
+                        }
+                        column = column.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(ui::button(
+                                    "options-update-details",
+                                    t!("update.dialog.button_details").to_string(),
+                                    ButtonKind::Normal,
+                                    theme,
+                                    move |_event, _window, _cx| open_in_browser(&release_url),
+                                ))
+                                .child(ui::button(
+                                    "options-update-upgrade",
+                                    t!("update.dialog.button_upgrade").to_string(),
+                                    ButtonKind::Default,
+                                    theme,
+                                    cx.listener(|this, _event, _window, cx| {
+                                        this.start_update_download(false, cx)
+                                    }),
+                                )),
+                        );
+                    }
                 }
-                column.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(ui::button(
-                            "options-update-details",
-                            t!("update.dialog.button_details").to_string(),
-                            ButtonKind::Normal,
-                            theme,
-                            move |_event, _window, _cx| open_in_browser(&release_url),
-                        ))
-                        .child(ui::button(
-                            "options-update-upgrade",
-                            t!("update.dialog.button_upgrade").to_string(),
-                            ButtonKind::Default,
-                            theme,
-                            move |_event, _window, _cx| open_in_browser(&download_url),
-                        )),
-                )
+                column
             }
         }
     }

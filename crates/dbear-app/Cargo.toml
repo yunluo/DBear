@@ -41,6 +41,8 @@ dtparse.workspace = true
 encoding_rs.workspace = true
 # Recognizing image BLOBs in the grid's value viewer (see the workspace dependency's note).
 image.workspace = true
+# Reading the portable release ZIP in the update installer (see the workspace note).
+zip.workspace = true
 base64.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 futures-util.workspace = true
