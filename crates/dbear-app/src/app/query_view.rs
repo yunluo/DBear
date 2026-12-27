@@ -129,7 +129,15 @@ impl AppView {
             } else if active_result == 0 || has_error {
                 self.render_query_info(query_index, cx)
             } else if let Some(grid) = result_grid {
-                grid.into_any_element()
+                let chart_open = self
+                    .queries
+                    .get(query_index)
+                    .is_some_and(|query| query.chart.open && query.batch.is_none());
+                if chart_open {
+                    self.render_query_chart(query_index, grid, cx)
+                } else {
+                    grid.into_any_element()
+                }
             } else {
                 div().into_any_element()
             };
@@ -402,8 +410,251 @@ impl AppView {
             bar = bar.child(self.query_result_scroll_button(query_index, false, cx));
         }
         let maximized = query.result_maximized;
+        let chart_available =
+            query.batch.is_none() && query.result_grids.iter().any(|grid| grid.is_some());
+        if chart_available {
+            bar = bar.child(self.query_result_chart_button(query_index, query.chart.open, cx));
+        }
         bar = bar.child(self.query_result_maximize_button(query_index, maximized, cx));
         bar.child(measure.absolute().inset_0()).into_any_element()
+    }
+
+    /// The 图表 toggle at the right end of the result tab strip: switches the active result grid
+    /// to the bar / line / pie chart view (and back). Hidden for group queries.
+    fn query_result_chart_button(
+        &self,
+        query_index: usize,
+        active: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let label = t!("query.chart_toggle").to_string();
+        let tooltip = label.clone();
+        div()
+            .id(SharedString::from(format!(
+                "query-result-chart-{query_index}"
+            )))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .h(px(20.0))
+            .px_1p5()
+            .flex_none()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .text_color(rgb(if active {
+                theme.brand
+            } else {
+                theme.text_muted
+            }))
+            .when(active, move |style| style.bg(rgb(theme.brand_muted)))
+            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            .tooltip(ui::text_tooltip(tooltip))
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.toggle_query_chart(query_index, cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/dashboard.svg")
+                    .w(px(13.0))
+                    .h(px(13.0))
+                    .flex_none()
+                    .text_color(rgb(if active {
+                        theme.brand
+                    } else {
+                        theme.text_muted
+                    })),
+            )
+            .child(div().text_size(px(11.0)).child(SharedString::from(label)))
+            .into_any_element()
+    }
+
+    /// Toggle the active result's 图表 view. Opening from the 信息 tab jumps to the first result
+    /// set because the chart needs a grid's columns and rows.
+    pub(super) fn toggle_query_chart(&mut self, query_index: usize, cx: &mut Context<'_, Self>) {
+        let Some(query) = self.queries.get_mut(query_index) else {
+            return;
+        };
+        if query.batch.is_some() {
+            return;
+        }
+        if query.chart.open {
+            query.chart.open = false;
+            cx.notify();
+            return;
+        }
+        if query.active_result == 0 {
+            let Some(first_tab) = query
+                .result_grids
+                .iter()
+                .position(|grid| grid.is_some())
+                .map(|index| index + 1)
+            else {
+                return;
+            };
+            query.chart.open = true;
+            self.select_query_result(first_tab, cx);
+            return;
+        }
+        query.chart.open = true;
+        cx.notify();
+    }
+
+    /// Lazily create the chart toolbar's X-column picker.
+    fn ensure_query_chart_combo(&mut self, cx: &mut Context<'_, Self>) {
+        if self.query_chart_x_combo.is_some() {
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let placeholder = t!("query.chart_x_auto").to_string();
+        let combo = cx.new(|cx| {
+            let weak = weak.clone();
+            ComboBox::new(theme, Vec::new(), placeholder, 180.0, cx)
+                .field_width(160.0)
+                .height(24.0)
+                .text_size(11.5)
+                .searchable(true)
+                .on_select(Rc::new(move |value, _window, cx| {
+                    let value = value.to_string();
+                    let _ = weak.update(cx, |app, cx| {
+                        if let Some(index) = app.active_query
+                            && let Some(query) = app.queries.get_mut(index)
+                        {
+                            query.chart.x_column = value.parse::<usize>().ok();
+                            cx.notify();
+                        }
+                    });
+                }))
+        });
+        self.query_chart_x_combo = Some(combo);
+    }
+
+    /// Draw the active result grid's chart view: chart-type buttons, the X-column picker and the
+    /// rendered bar / line / pie chart built from the grid's visible columns and loaded rows.
+    fn render_query_chart(
+        &mut self,
+        query_index: usize,
+        grid: Entity<GridView>,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        self.ensure_query_chart_combo(cx);
+        let theme = self.theme;
+        let (column_names, source_indices, rows) = {
+            let state = &grid.read(cx).state;
+            let visible = state.visible_columns.min(state.columns.len());
+            let names = (0..visible)
+                .map(|index| state.columns[index].name.clone())
+                .collect::<Vec<_>>();
+            let sources = (0..visible)
+                .map(|index| state.column_order.get(index).copied().unwrap_or(index))
+                .collect::<Vec<_>>();
+            (names, sources, state.rows.clone())
+        };
+        let (chart_type, x_source) = self
+            .queries
+            .get(query_index)
+            .map(|query| (query.chart.chart_type.clone(), query.chart.x_column))
+            .unwrap_or_else(|| ("bar".to_string(), None));
+        let kind = charts::ChartKind::from_setting(&chart_type);
+        let x_display =
+            x_source.and_then(|source| source_indices.iter().position(|column| *column == source));
+        let data = charts::ChartData::from_rows_mapped(
+            &column_names,
+            &rows,
+            Some(&source_indices),
+            x_display,
+        );
+
+        let mut x_options = vec![ComboOption::new("", t!("query.chart_x_auto").to_string())];
+        for (display, &source) in source_indices.iter().enumerate() {
+            x_options.push(ComboOption::new(
+                source.to_string(),
+                column_names[display].clone(),
+            ));
+        }
+        let selected_x = x_source
+            .filter(|source| source_indices.contains(source))
+            .map(|source| source.to_string())
+            .unwrap_or_default();
+        if let Some(combo) = self.query_chart_x_combo.clone() {
+            combo.update(cx, |combo, cx| {
+                combo.set_options(x_options, cx);
+                combo.set_selected(selected_x, cx);
+            });
+        }
+
+        let mut toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(rgb(theme.border));
+        for kind_option in [
+            charts::ChartKind::Bar,
+            charts::ChartKind::Line,
+            charts::ChartKind::Pie,
+        ] {
+            let kind_value = kind_option.setting_value();
+            let active = kind == kind_option;
+            toolbar = toolbar.child(ui::button(
+                SharedString::from(format!("query-chart-{query_index}-{kind_value}")),
+                t!(kind_option.label_key()).to_string(),
+                if active {
+                    ButtonKind::Default
+                } else {
+                    ButtonKind::Normal
+                },
+                theme,
+                cx.listener(move |this, _event, _window, cx| {
+                    if let Some(query) = this.queries.get_mut(query_index) {
+                        query.chart.chart_type = kind_value.to_string();
+                        cx.notify();
+                    }
+                }),
+            ));
+        }
+        toolbar = toolbar
+            .child(
+                div()
+                    .ml_2()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(SharedString::from(t!("query.chart_x_label").to_string())),
+            )
+            .children(self.query_chart_x_combo.clone());
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h(px(0.0))
+            .bg(rgb(theme.editor_bg))
+            .child(toolbar)
+            .child(
+                div()
+                    .id("query-chart-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .child(charts::render_chart(
+                        "query-result-chart",
+                        &data,
+                        kind,
+                        charts::ChartNumberFormat::Decimal,
+                        190.0,
+                        theme,
+                    )),
+            )
+            .into_any_element()
     }
 
     /// The result panel's maximize / restore toggle, pinned to the right end of the result tab

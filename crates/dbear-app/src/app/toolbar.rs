@@ -965,8 +965,10 @@ impl AppView {
                 | MainTab::Queries
                 | MainTab::Backups
                 // The history is a log of this session's own statements, so it applies to every
-                // engine and needs no connection; the AI assistant needs no connection either.
+                // engine and needs no connection; the monitor page picks among connected
+                // instances itself and the AI assistant needs no connection either.
                 | MainTab::History
+                | MainTab::Monitor
                 | MainTab::Ai
         ) && self.main_tab_usable(tab, cx);
         let tooltip = if enabled {
@@ -1282,6 +1284,16 @@ impl AppView {
             self.active_grid = None;
             self.active_query = None;
             self.active_design = None;
+            cx.notify();
+            return;
+        }
+        if tab == MainTab::Monitor {
+            self.active_grid = None;
+            self.active_query = None;
+            self.active_design = None;
+            self.saved_query_selected = None;
+            self.query_selection.clear();
+            self.monitor_enter(cx);
             cx.notify();
             return;
         }

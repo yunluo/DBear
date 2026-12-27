@@ -139,6 +139,14 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | 本地 MCP 服务(给 Agent 调用) | `Options → AI 助手 → 本地 MCP 服务`:默认关闭,仅 `127.0.0.1` + Bearer token(加密保存),Streamable HTTP `POST /mcp` JSON-RPC 2.0,另提供 `DBear.exe mcp` stdio 桥;设置页复制 stdio/HTTP 配置 | ✅ | 对齐 DBeaver 本地 MCP 能力概念;`mcp.rs`;工具:`list_connections`/`list_databases`/`list_tables`/`describe_table`/`propose_sql` |
 | Agent 安全边界 | 无 SQL 执行/写入/删除工具;`propose_sql` 仅把 SQL 文本填入新查询页签并返回 `executed: false`;单元测试断言工具目录无执行类工具 | ✅ | `docs/ai-mcp.md`;连接需在 DBear 中打开(不静默后台连库);提示词明确禁止声称执行 |
 
+## 4.2 看板 / 结果图表 / 实例监控
+
+| DBeaver 功能 | DBear | 状态 | 备注 |
+| --- | --- | --- | --- |
+| 资源看板(Dashboards) | 侧栏资源面板「看板」:绑定连接与数据库、名称/SQL/图表类型(柱状/折线/饼图)编辑与保存,详情页自动运行一次并可用「刷新」重跑,GPUI 自绘条形图/折线图/饼图(多数值列自动多系列、饼图带图例与百分比),显示行数/耗时/截断提示,未绑定/未连接/错误分别提示;连接与数据库存 `resources.json`(`connection_id`/`database`,旧文件缺字段默认回退) | ✅ | `charts.rs`+`resources.rs`;替代此前「图表渲染将在后续版本提供」占位;SQL 仅由用户在看板页显式运行 |
+| 查询结果图表 | 结果页签栏右侧「图表」开关:把当前结果网格切换为柱状/折线/饼图,可切换图表类型与分类列(X,自动或指定可见列),其余数值列自动成为系列(全数值结果按行序多系列),按网格当前可见列/顺序取值,空数据提示;切换结果页签/重新执行后分类列自动复位 | ✅ | 对齐 DBeaver/常见 SQL 工具的结果可视化习惯;`charts.rs`+`query_view.rs`;不修改网格数据 |
+| 实例监控仪表板 | 主工具栏「监控」页签 + 连接树右键「实例监控」:顶部选择已打开的连接,2 秒自动刷新(可关)/手动刷新,F5 刷新;按引擎预置只读状态指标:PostgreSQL 服务器会话/每秒事务数/块 I/O(逐条对齐 DBeaver `ext.postgresql/plugin.xml` dashboard 定义与 SQL),MySQL Traffic/InnoDB data/InnoDB memory/Queries/Key Efficiency/会话分布(对齐 `ext.mysql/plugin.xml` 含 `SHOW GLOBAL STATUS` 键映射与 Key Efficiency 公式),SQL Server 会话/每秒事务数/每秒批处理请求/阻塞请求,Oracle 会话/每秒事务数/块 I/O;指标卡显示最新值、多系列折线历史(约 5 分钟)或会话分布柱状快照、单指标错误独立显示;不支持的引擎给出提示 | ✅ | `monitor.rs`;对齐 DBeaver `ui.dashboard` 的 `DatabaseDashboards` 视图与 `DashboardRendererTimeseries` 的 value/delta(每秒增量)语义;未做 DBeaver 的可拖动卡片布局/自定义周期/图表外观设置对话框 |
+
 ## 5. 对象信息与 DDL
 
 | DBeaver 功能 | DBear | 状态 | 备注 |

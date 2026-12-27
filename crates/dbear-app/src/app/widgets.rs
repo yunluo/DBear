@@ -272,6 +272,16 @@ impl AppView {
                         this.open_new_query_for_connection(index, cx);
                     }),
                 ));
+                if connected {
+                    items = items.child(self.context_item(
+                        "ctx-monitor",
+                        t!("connection.monitor").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_monitor_for_connection(index, cx);
+                        }),
+                    ));
+                }
 
                 items = items.child(PopupMenuItem::separator());
                 items =

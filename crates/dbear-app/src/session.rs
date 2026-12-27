@@ -639,6 +639,26 @@ pub struct QueryResultTabs {
     pub overflow: Rc<Cell<bool>>,
 }
 
+/// The 图表 view of a query tab's active result grid. It overlays the grid while `open` is set;
+/// `chart_type` stores `bar` / `line` / `pie`; `x_column` is a source-column index into the grid's
+/// `all_columns` (`None` = automatic: first column, or row ordinals for all-numeric results).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryChartState {
+    pub open: bool,
+    pub chart_type: String,
+    pub x_column: Option<usize>,
+}
+
+impl Default for QueryChartState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            chart_type: "bar".to_string(),
+            x_column: None,
+        }
+    }
+}
+
 /// DBeaver SQL editor side panels (`SQLEditor.showOutputPanel` / `showExecutionLogPanel` /
 /// `showVariablesPanel` / outline view). They open as tabs beside the editor, toggled from the
 /// bottom of the editor's vertical toolbar.
@@ -887,6 +907,8 @@ pub struct QueryTab {
     pub result_hidden: bool,
     /// The result tab strip's scroll state (it pages with ◀ / ▶ when the tabs do not fit).
     pub result_tabs: QueryResultTabs,
+    /// The active result grid's 图表 view (toggled from the result tab strip).
+    pub chart: QueryChartState,
     /// DBeaver SQL editor side panels currently open beside the editor, in tab order.
     pub extra_panels: Vec<SqlExtraPanel>,
     /// Which of [`QueryTab::extra_panels`] is selected (`None` while no panel is open).
@@ -952,6 +974,7 @@ impl QueryTab {
             result_maximized: false,
             result_hidden: false,
             result_tabs: QueryResultTabs::default(),
+            chart: QueryChartState::default(),
             extra_panels: Vec::new(),
             active_extra_panel: None,
             last_run_at: None,

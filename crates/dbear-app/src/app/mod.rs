@@ -2996,8 +2996,10 @@ enum MainTab {
     Backups,
     /// The executed-statement history (DBeaver's Query Manager log).
     History,
-    /// A dashboard entry's detail page (read-only this round; chart rendering comes later).
+    /// A dashboard entry's detail page (runs its SQL and renders the bar/line/pie chart).
     Dashboard,
+    /// The per-connection instance monitor dashboard (DBeaver's Database Dashboard view).
+    Monitor,
     /// The AI assistant chat page (read-only schema context; SQL is never executed from here).
     Ai,
 }
@@ -3005,11 +3007,12 @@ enum MainTab {
 // The DBeaver-style toolbar's page buttons. 表/视图/函数 are not here — the navigator tree
 // carries those categories (DBeaver has no object-list ribbon either); the rest are management
 // pages with no tree entry of their own.
-const MAIN_TABS: [(MainTab, &str, &str); 5] = [
+const MAIN_TABS: [(MainTab, &str, &str); 6] = [
     (MainTab::Users, "icons/user.svg", "main.users"),
     (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),
     (MainTab::History, "icons/activity.svg", "main.history"),
+    (MainTab::Monitor, "icons/monitor.svg", "main.monitor"),
     (MainTab::Ai, "icons/zap.svg", "main.ai"),
 ];
 
@@ -3212,6 +3215,19 @@ pub struct AppView {
     dashboard_name_draft: String,
     /// The dashboard edit form's live SQL text (mirrored from the editor's on_change).
     dashboard_sql_draft: String,
+    /// The dashboard edit form's connection/database pickers and their drafts.
+    dashboard_connection_combo: Option<Entity<ComboBox>>,
+    dashboard_database_combo: Option<Entity<ComboBox>>,
+    dashboard_connection_draft: String,
+    dashboard_database_draft: String,
+    /// The open dashboard's latest run (loading / chart result / error).
+    dashboard_run: resources::DashboardRunState,
+    /// Bumped per dashboard run so a late result for a superseded run is dropped.
+    dashboard_run_generation: u64,
+    /// The result 图表 view's X-column picker, shared by the active query tab's chart.
+    query_chart_x_combo: Option<Entity<ComboBox>>,
+    /// The 实例监控 dashboard's state (selected connection, metric histories, polling).
+    monitor: monitor::MonitorState,
     /// The 管理/系统信息 catalog page open in the main area (PostgreSQL connections), if any.
     catalog_page: Option<catalog::CatalogPageState>,
     /// Tree folder rows the user expanded (数据库/模式/管理/系统信息). Folders start collapsed;
@@ -4163,6 +4179,7 @@ mod ai_options;
 mod ai_view;
 mod backup;
 mod catalog;
+mod charts;
 mod collection;
 mod connection_form;
 mod database;
@@ -4214,6 +4231,7 @@ mod list_ops;
 pub(crate) mod mcp;
 mod menu_bar;
 mod metadata_search;
+mod monitor;
 mod objects;
 mod optimize;
 mod options;
@@ -4692,6 +4710,14 @@ impl AppView {
             dashboard_sql_editor: None,
             dashboard_name_draft: String::new(),
             dashboard_sql_draft: String::new(),
+            dashboard_connection_combo: None,
+            dashboard_database_combo: None,
+            dashboard_connection_draft: String::new(),
+            dashboard_database_draft: String::new(),
+            dashboard_run: resources::DashboardRunState::Idle,
+            dashboard_run_generation: 0,
+            query_chart_x_combo: None,
+            monitor: monitor::MonitorState::default(),
             catalog_page: None,
             tree_folders_open: settings.tree_folders_open.iter().cloned().collect(),
             oracle_tree_open: BTreeSet::new(),
@@ -6917,12 +6943,16 @@ impl AppView {
             self.ai_chat.connection_combo.as_ref(),
             self.ai_chat.database_combo.as_ref(),
             self.options_ai_api_style_combo.as_ref(),
+            self.dashboard_connection_combo.as_ref(),
+            self.dashboard_database_combo.as_ref(),
+            self.query_chart_x_combo.as_ref(),
         ]
         .into_iter()
         .flatten()
         {
             combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
         }
+        self.monitor_set_theme(theme, cx);
         self.theme_boolean_style_controls(theme, cx);
     }
 
@@ -8893,5 +8923,66 @@ mod tests {
             let _ = window.draw(cx);
         })
         .expect("main window draws with options open");
+    }
+
+    /// The 实例监控 page and the resources 看板 detail page draw without any connections, and a
+    /// saved dashboard persists its name/SQL/binding fields.
+    #[gpui_kit::test]
+    fn monitor_and_dashboard_pages_draw_without_connections(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-monitor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+        let _cleanup = TempDirGuard(root.clone());
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        let (main_handle, view) = open_test_window(cx, size(px(1100.0), px(720.0)), view);
+
+        view.update(cx, |app, cx| app.select_main_tab(MainTab::Monitor, cx));
+        cx.update_window(main_handle, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .expect("monitor page draws");
+        view.update(cx, |app, _| {
+            assert!(app.main_tab == MainTab::Monitor);
+        });
+
+        view.update(cx, |app, cx| {
+            app.begin_resource_dashboard_create(None, cx);
+            app.dashboard_name_draft = "Test Dashboard".to_string();
+            app.dashboard_sql_draft = "SELECT 1 AS value;".to_string();
+            app.save_dashboard_edits(cx);
+        });
+        cx.update_window(main_handle, |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .expect("dashboard page draws");
+        view.update(cx, |app, _| {
+            assert!(app.main_tab == MainTab::Dashboard);
+            let id = app.dashboard_open.expect("open dashboard");
+            let dashboard = app.find_dashboard(id).expect("saved dashboard");
+            assert_eq!(dashboard.name, "Test Dashboard");
+            assert_eq!(dashboard.sql, "SELECT 1 AS value;");
+            assert!(dashboard.connection_id.is_empty());
+            assert!(matches!(
+                app.dashboard_run,
+                resources::DashboardRunState::Failed(_)
+            ));
+        });
     }
 }

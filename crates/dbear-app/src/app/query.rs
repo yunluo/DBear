@@ -2748,6 +2748,8 @@ impl AppView {
         };
         state.active_result = tab;
         state.grid_id = grid_id;
+        // A different result set has different columns: reset the chart's X choice to automatic.
+        state.chart.x_column = None;
         // Reveal the chosen tag in the (paged) strip. 信息 is pinned outside it, so only the
         // 结果 tags are items of its scroll handle.
         if tab > 0 {
@@ -3091,6 +3093,8 @@ impl AppView {
                         tab.result_grids = result_grids;
                     }
                     tab.active_result = active_result;
+                    // Columns may have changed with the new run: reset the chart's X choice.
+                    tab.chart.x_column = None;
                     // A new run starts the result tab strip from its first tag again.
                     tab.result_tabs.scroll.set_offset(Point::default());
                     tab.grid_id = active_grid_id;

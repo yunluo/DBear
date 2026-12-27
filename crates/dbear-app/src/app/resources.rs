@@ -125,6 +125,24 @@ pub(super) struct ScriptEntry {
     pub children: Vec<ScriptEntry>,
 }
 
+/// The open dashboard's latest SQL run.
+#[derive(Clone)]
+pub(super) enum DashboardRunState {
+    Idle,
+    Loading,
+    Loaded(DashboardRunResult),
+    Failed(String),
+}
+
+/// A dashboard query's rows, kept for charting and the row/elapsed summary line.
+#[derive(Clone)]
+pub(super) struct DashboardRunResult {
+    pub(super) columns: Vec<String>,
+    pub(super) rows: Vec<Vec<CellValue>>,
+    pub(super) elapsed: std::time::Duration,
+    pub(super) truncated: bool,
+}
+
 /// The row being renamed inline (the `add_group` interaction).
 pub(super) struct ResourceRenameEdit {
     pub target: ResourceRenameTarget,
@@ -217,7 +235,8 @@ pub(super) fn scan_scripts(root: &Path, rel: &Path) -> Vec<ScriptEntry> {
             files.push(node);
         }
     }
-    let by_name = |a: &ScriptEntry, b: &ScriptEntry| a.name.to_lowercase().cmp(&b.name.to_lowercase());
+    let by_name =
+        |a: &ScriptEntry, b: &ScriptEntry| a.name.to_lowercase().cmp(&b.name.to_lowercase());
     folders.sort_by(by_name);
     files.sort_by(by_name);
     folders.extend(files);
@@ -392,11 +411,13 @@ impl AppView {
             ResourceRootKind::Bookmarks,
             node_id,
         )
-        .or_else(|| folder_of_node_in(
-            &self.resources.file.dashboards,
-            ResourceRootKind::Dashboards,
-            node_id,
-        ))
+        .or_else(|| {
+            folder_of_node_in(
+                &self.resources.file.dashboards,
+                ResourceRootKind::Dashboards,
+                node_id,
+            )
+        })
         .map(|(kind, _)| kind)
         .or_else(|| {
             self.resources
@@ -526,13 +547,19 @@ impl AppView {
         self.begin_resource_rename(ResourceRenameTarget::Script(rel), window, cx);
     }
 
-    /// Create a dashboard entry (named 新建看板, empty SQL, bar chart) and open its detail
-    /// page straight into edit mode — the SQL is what a new dashboard is for.
+    /// Create a dashboard entry (named 新建看板, empty SQL, bar chart, bound to the active
+    /// connection) and open its detail page straight into edit mode — the SQL is what a new
+    /// dashboard is for.
     pub(super) fn begin_resource_dashboard_create(
         &mut self,
         parent: Option<u64>,
         cx: &mut Context<'_, Self>,
     ) {
+        let connection_id = self
+            .default_query_connection(cx)
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.id.clone())
+            .unwrap_or_default();
         let id = self.resources.next_id();
         self.insert_resource_node(
             ResourceRootKind::Dashboards,
@@ -542,6 +569,8 @@ impl AppView {
                 name: t!("resources.default_dashboard").to_string(),
                 sql: String::new(),
                 chart_type: "bar".to_string(),
+                connection_id,
+                database: String::new(),
             }),
         );
         self.resources.roots_expanded[1] = true;
@@ -716,6 +745,8 @@ impl AppView {
                 if self.dashboard_open == Some(id) {
                     self.dashboard_open = None;
                     self.main_tab = MainTab::Tables;
+                    self.dashboard_run = DashboardRunState::Idle;
+                    self.dashboard_run_generation = self.dashboard_run_generation.wrapping_add(1);
                 }
                 self.remove_resource_node(id);
                 self.persist_resources();
@@ -753,7 +784,11 @@ impl AppView {
         // A folder cannot move into its own subtree.
         if let Some(folder) = self.find_folder(id)
             && dest_folder.is_some_and(|dest| {
-                subtree_holds_folder(std::slice::from_ref(&ResourceNode::Folder(folder.clone())), id, dest)
+                subtree_holds_folder(
+                    std::slice::from_ref(&ResourceNode::Folder(folder.clone())),
+                    id,
+                    dest,
+                )
             })
         {
             return;
@@ -801,11 +836,7 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn toggle_script_expanded(
-        &mut self,
-        rel_dir: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub(super) fn toggle_script_expanded(&mut self, rel_dir: &str, cx: &mut Context<'_, Self>) {
         let open = &mut self.resources.file.scripts_expanded;
         if let Some(index) = open.iter().position(|path| path == rel_dir) {
             open.remove(index);
@@ -960,18 +991,29 @@ impl AppView {
 
     // -- dashboards ---------------------------------------------------------------------------
 
-    /// Open a dashboard's detail page (read-only; 编辑 toggles the form). Like the other
-    /// management pages, it takes over the content pane: open grids/queries/designs are
-    /// deactivated (they keep their tabs).
+    /// Open a dashboard's detail page (runs its SQL against the bound connection and renders
+    /// the chart; 编辑 toggles the form). Like the other management pages, it takes over the
+    /// content pane: open grids/queries/designs are deactivated (they keep their tabs).
     pub(super) fn open_resource_dashboard(&mut self, id: u64, cx: &mut Context<'_, Self>) {
         self.dashboard_open = Some(id);
         self.dashboard_editing = false;
         self.dashboard_name_input = None;
         self.dashboard_sql_editor = None;
+        self.dashboard_connection_combo = None;
+        self.dashboard_database_combo = None;
+        self.dashboard_connection_draft.clear();
+        self.dashboard_database_draft.clear();
+        self.dashboard_run = DashboardRunState::Idle;
+        self.dashboard_run_generation = self.dashboard_run_generation.wrapping_add(1);
         self.main_tab = MainTab::Dashboard;
         self.active_grid = None;
         self.active_query = None;
         self.active_design = None;
+        if self.find_dashboard(id).is_some_and(|dashboard| {
+            !dashboard.sql.trim().is_empty() && !dashboard.connection_id.is_empty()
+        }) {
+            self.run_dashboard_query(cx);
+        }
         cx.notify();
     }
 
@@ -986,6 +1028,18 @@ impl AppView {
         };
         self.dashboard_name_draft = dashboard.name.clone();
         self.dashboard_sql_draft = dashboard.sql.clone();
+        let mut connection_id = dashboard.connection_id.clone();
+        if connection_id.is_empty() {
+            connection_id = self
+                .default_query_connection(cx)
+                .and_then(|index| self.connections.get(index))
+                .map(|node| node.profile.id.clone())
+                .unwrap_or_default();
+        }
+        self.dashboard_connection_draft = connection_id;
+        self.dashboard_database_draft = dashboard.database.clone();
+        self.ensure_dashboard_edit_combos(cx);
+        self.sync_dashboard_edit_combos(cx);
         if self.dashboard_name_input.is_none() {
             let theme = self.theme;
             let weak = cx.weak_entity();
@@ -1036,16 +1090,21 @@ impl AppView {
         self.dashboard_editing = false;
         self.dashboard_name_input = None;
         self.dashboard_sql_editor = None;
+        self.dashboard_connection_combo = None;
+        self.dashboard_database_combo = None;
         cx.notify();
     }
 
-    /// Write the drafts back to the dashboard and return to the read-only page.
+    /// Write the drafts back to the dashboard and return to the read-only page, then run the
+    /// saved SQL when the bound connection is open.
     pub(super) fn save_dashboard_edits(&mut self, cx: &mut Context<'_, Self>) {
         let Some(id) = self.dashboard_open else {
             return;
         };
         let name = self.dashboard_name_draft.trim().to_string();
         let sql = self.dashboard_sql_draft.clone();
+        let connection_id = self.dashboard_connection_draft.clone();
+        let database = self.dashboard_database_draft.clone();
         let mut saved = false;
         for_each_leaf_mut(&mut self.resources.file.dashboards, &mut |node| {
             if let ResourceNode::Dashboard(dashboard) = node
@@ -1055,6 +1114,8 @@ impl AppView {
                     dashboard.name = name.clone();
                 }
                 dashboard.sql = sql.clone();
+                dashboard.connection_id = connection_id.clone();
+                dashboard.database = database.clone();
                 saved = true;
             }
         });
@@ -1064,10 +1125,16 @@ impl AppView {
         self.dashboard_editing = false;
         self.dashboard_name_input = None;
         self.dashboard_sql_editor = None;
+        self.dashboard_connection_combo = None;
+        self.dashboard_database_combo = None;
+        if saved {
+            self.run_dashboard_query(cx);
+        }
         cx.notify();
     }
 
-    /// Switch the dashboard's chart type (stored; rendering comes later).
+    /// Switch the dashboard's chart type. The chart re-renders from the loaded rows without
+    /// running the query again.
     pub(super) fn set_dashboard_chart_type(
         &mut self,
         chart: &'static str,
@@ -1088,6 +1155,206 @@ impl AppView {
         if saved {
             self.persist_resources();
         }
+        cx.notify();
+    }
+
+    /// Create the edit form's connection/database pickers on first use. Their options and
+    /// selections are refreshed by [`Self::sync_dashboard_edit_combos`].
+    fn ensure_dashboard_edit_combos(&mut self, cx: &mut Context<'_, Self>) {
+        let theme = self.theme;
+        if self.dashboard_connection_combo.is_none() {
+            let weak = cx.weak_entity();
+            let placeholder = t!("resources.connection_label").to_string();
+            let combo = cx.new(|cx| {
+                let weak = weak.clone();
+                ComboBox::new(theme, Vec::new(), placeholder, 260.0, cx)
+                    .field_width(240.0)
+                    .height(26.0)
+                    .text_size(12.0)
+                    .searchable(true)
+                    .on_select(Rc::new(move |value, _window, cx| {
+                        let value = value.to_string();
+                        let _ = weak.update(cx, |app, cx| {
+                            app.dashboard_connection_draft = value;
+                            app.dashboard_database_draft.clear();
+                            app.sync_dashboard_edit_combos(cx);
+                            cx.notify();
+                        });
+                    }))
+            });
+            self.dashboard_connection_combo = Some(combo);
+        }
+        if self.dashboard_database_combo.is_none() {
+            let weak = cx.weak_entity();
+            let placeholder = t!("resources.database_label").to_string();
+            let combo = cx.new(|cx| {
+                let weak = weak.clone();
+                ComboBox::new(theme, Vec::new(), placeholder, 220.0, cx)
+                    .field_width(200.0)
+                    .height(26.0)
+                    .text_size(12.0)
+                    .searchable(true)
+                    .on_select(Rc::new(move |value, _window, cx| {
+                        let value = value.to_string();
+                        let _ = weak.update(cx, |app, cx| {
+                            app.dashboard_database_draft = value;
+                            app.sync_dashboard_edit_combos(cx);
+                            cx.notify();
+                        });
+                    }))
+            });
+            self.dashboard_database_combo = Some(combo);
+        }
+    }
+
+    /// Refresh the edit form's connection and database options from the current connection tree.
+    fn sync_dashboard_edit_combos(&mut self, cx: &mut Context<'_, Self>) {
+        let mut connection_options = Vec::new();
+        let mut has_draft_connection = false;
+        for node in &self.connections {
+            if node.profile.id == self.dashboard_connection_draft {
+                has_draft_connection = true;
+            }
+            let suffix = if matches!(node.status, ConnectionStatus::Connected(_)) {
+                String::new()
+            } else {
+                t!("resources.disconnected_suffix").to_string()
+            };
+            connection_options.push(ComboOption::new(
+                node.profile.id.clone(),
+                format!("{}{}", node.profile.name, suffix),
+            ));
+        }
+        if !self.dashboard_connection_draft.is_empty() && !has_draft_connection {
+            connection_options.push(ComboOption::new(
+                self.dashboard_connection_draft.clone(),
+                t!("resources.connection_missing").to_string(),
+            ));
+        }
+        let mut database_names: Vec<String> = Vec::new();
+        if let Some(node) = self
+            .connections
+            .iter()
+            .find(|node| node.profile.id == self.dashboard_connection_draft)
+        {
+            if let Some(database) = &node.profile.database
+                && !database.is_empty()
+            {
+                database_names.push(database.clone());
+            }
+            if let Loadable::Loaded(databases) = &node.databases {
+                for database in databases {
+                    if !database_names.contains(&database.name) {
+                        database_names.push(database.name.clone());
+                    }
+                }
+            }
+        }
+        let draft_database = self.dashboard_database_draft.clone();
+        let mut database_options = vec![ComboOption::new(
+            "",
+            t!("resources.default_database").to_string(),
+        )];
+        for name in &database_names {
+            database_options.push(ComboOption::new(name.clone(), name.clone()));
+        }
+        if !draft_database.is_empty() && !database_names.contains(&draft_database) {
+            database_options.push(ComboOption::new(
+                draft_database.clone(),
+                draft_database.clone(),
+            ));
+        }
+        let selected_connection = self.dashboard_connection_draft.clone();
+        let selected_database = self.dashboard_database_draft.clone();
+        let has_connection = !selected_connection.is_empty();
+        if let Some(combo) = self.dashboard_connection_combo.clone() {
+            combo.update(cx, |combo, cx| {
+                combo.set_options(connection_options, cx);
+                combo.set_selected(selected_connection, cx);
+            });
+        }
+        if let Some(combo) = self.dashboard_database_combo.clone() {
+            combo.update(cx, |combo, cx| {
+                combo.set_options(database_options, cx);
+                combo.set_enabled(has_connection, cx);
+                combo.set_selected(selected_database, cx);
+            });
+        }
+    }
+
+    /// Run the open dashboard's SQL against its bound connection in the background and store
+    /// the rows for charting. A generation guard drops results from superseded runs/pages.
+    pub(super) fn run_dashboard_query(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(id) = self.dashboard_open else {
+            return;
+        };
+        let Some(dashboard) = self.find_dashboard(id) else {
+            return;
+        };
+        if dashboard.sql.trim().is_empty() {
+            self.dashboard_run = DashboardRunState::Idle;
+            cx.notify();
+            return;
+        }
+        let fail = |app: &mut Self, message: String, cx: &mut Context<'_, Self>| {
+            app.dashboard_run = DashboardRunState::Failed(message);
+            cx.notify();
+        };
+        if dashboard.connection_id.is_empty() {
+            fail(self, t!("resources.no_connection_binding").to_string(), cx);
+            return;
+        }
+        let Some(index) = self
+            .connections
+            .iter()
+            .position(|node| node.profile.id == dashboard.connection_id)
+        else {
+            fail(self, t!("resources.connection_missing").to_string(), cx);
+            return;
+        };
+        let Some(connection) = self.connection_arc(index) else {
+            fail(self, t!("resources.connection_not_open").to_string(), cx);
+            return;
+        };
+        let database = dashboard.database.clone();
+        let sql = dashboard.sql.clone();
+        let generation = self.dashboard_run_generation.wrapping_add(1);
+        self.dashboard_run_generation = generation;
+        self.dashboard_run = DashboardRunState::Loading;
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            let result = runtime
+                .spawn(async move {
+                    let database = database.trim();
+                    connection
+                        .execute_query((!database.is_empty()).then_some(database), &sql)
+                        .await
+                })
+                .await;
+            let elapsed = started.elapsed();
+            let _ = this.update(cx, |app, cx| {
+                if app.dashboard_open != Some(id) || app.dashboard_run_generation != generation {
+                    return;
+                }
+                app.dashboard_run = match result {
+                    Ok(Ok(result)) => DashboardRunState::Loaded(DashboardRunResult {
+                        columns: result
+                            .columns
+                            .into_iter()
+                            .map(|column| column.name)
+                            .collect(),
+                        rows: result.rows,
+                        elapsed,
+                        truncated: result.truncated,
+                    }),
+                    Ok(Err(error)) => DashboardRunState::Failed(error.to_string()),
+                    Err(error) => DashboardRunState::Failed(Error::other(error).to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -1129,7 +1396,11 @@ impl AppView {
                 if expanded {
                     match kind {
                         ResourceRootKind::Scripts => {
-                            list = list.child(self.render_script_tree(&self.resources.scripts, 1, weak));
+                            list = list.child(self.render_script_tree(
+                                &self.resources.scripts,
+                                1,
+                                weak,
+                            ));
                         }
                         kind => {
                             let nodes = match kind {
@@ -1199,7 +1470,11 @@ impl AppView {
     }
 
     /// One fixed root row (书签 / 看板 / 脚本).
-    fn render_resource_root_row(&self, kind: ResourceRootKind, weak: &WeakEntity<AppView>) -> Stateful<Div> {
+    fn render_resource_root_row(
+        &self,
+        kind: ResourceRootKind,
+        weak: &WeakEntity<AppView>,
+    ) -> Stateful<Div> {
         let theme = self.theme;
         let id = format!("res-root-{}", kind.label_key());
         let selected = self.resources.selection.as_deref() == Some(id.as_str());
@@ -1229,7 +1504,9 @@ impl AppView {
                     .bg(rgb(theme.tree_active_bg))
                     .text_color(rgb(theme.tree_active_text))
             })
-            .when(!selected, |style| style.hover(move |style| style.bg(rgb(theme.tree_hover_bg))))
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
             .on_click(move |_event, _window, cx| {
                 let _ = app.update(cx, |view, cx| {
                     view.resources.selection = None;
@@ -1283,7 +1560,12 @@ impl AppView {
                 ResourceNode::Folder(folder) => {
                     list = list.child(self.render_json_folder_row(folder, kind, depth, weak));
                     if folder.expanded {
-                        list = list.child(self.render_json_tree(&folder.children, kind, depth + 1, weak));
+                        list = list.child(self.render_json_tree(
+                            &folder.children,
+                            kind,
+                            depth + 1,
+                            weak,
+                        ));
                     }
                 }
                 ResourceNode::Bookmark(bookmark) => {
@@ -1337,7 +1619,9 @@ impl AppView {
                     .bg(rgb(theme.tree_active_bg))
                     .text_color(rgb(theme.tree_active_text))
             })
-            .when(!selected, |style| style.hover(move |style| style.bg(rgb(theme.tree_hover_bg))))
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
             .on_click(move |_event, _window, cx| {
                 let _ = app.update(cx, |view, cx| {
                     view.resources.selection = Some(click_menu_id.clone());
@@ -1432,7 +1716,9 @@ impl AppView {
                     .bg(rgb(theme.tree_active_bg))
                     .text_color(rgb(theme.tree_active_text))
             })
-            .when(!selected, |style| style.hover(move |style| style.bg(rgb(theme.tree_hover_bg))))
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
             .on_click(move |event, _window, cx| {
                 let click_count = event.click_count();
                 let modifiers = event.modifiers();
@@ -1530,7 +1816,9 @@ impl AppView {
                     .bg(rgb(theme.tree_active_bg))
                     .text_color(rgb(theme.tree_active_text))
             })
-            .when(!selected, |style| style.hover(move |style| style.bg(rgb(theme.tree_hover_bg))))
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
             .on_click(move |event, _window, cx| {
                 let click_count = event.click_count();
                 let modifiers = event.modifiers();
@@ -1593,7 +1881,11 @@ impl AppView {
         for entry in entries {
             // Only entries whose parent folder is expanded are scanned in; the root list is
             // complete but its subfolders are rendered only when expanded.
-            let parent = entry.rel_path.rsplit_once('/').map(|(rest, _)| rest).unwrap_or("");
+            let parent = entry
+                .rel_path
+                .rsplit_once('/')
+                .map(|(rest, _)| rest)
+                .unwrap_or("");
             if depth > 1 && !self.resources.scripts_expanded(parent) {
                 continue;
             }
@@ -1611,7 +1903,12 @@ impl AppView {
     }
 
     /// One scripts-tree folder row.
-    fn render_script_dir_row(&self, entry: &ScriptEntry, depth: usize, weak: &WeakEntity<AppView>) -> Stateful<Div> {
+    fn render_script_dir_row(
+        &self,
+        entry: &ScriptEntry,
+        depth: usize,
+        weak: &WeakEntity<AppView>,
+    ) -> Stateful<Div> {
         let theme = self.theme;
         let id = format!("res-sdir-{}", entry.rel_path);
         let selected = self.resources.selection.as_deref() == Some(id.as_str());
@@ -1625,7 +1922,9 @@ impl AppView {
         let menu_app = weak.clone();
         let menu_id = id.clone();
         let click_menu_id = menu_id.clone();
-        let menu_target = ContextTarget::ResourceScript { path: entry.rel_path.clone() };
+        let menu_target = ContextTarget::ResourceScript {
+            path: entry.rel_path.clone(),
+        };
         let indent = px(RESOURCES_INDENT * depth as f32 + 4.0);
         div()
             .id(SharedString::from(id.clone()))
@@ -1645,7 +1944,9 @@ impl AppView {
                     .bg(rgb(theme.tree_active_bg))
                     .text_color(rgb(theme.tree_active_text))
             })
-            .when(!selected, |style| style.hover(move |style| style.bg(rgb(theme.tree_hover_bg))))
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
             .on_click(move |_event, _window, cx| {
                 let _ = app.update(cx, |view, cx| {
                     view.resources.selection = Some(click_menu_id.clone());
@@ -1693,7 +1994,12 @@ impl AppView {
     }
 
     /// One `.sql` file row.
-    fn render_script_file_row(&self, entry: &ScriptEntry, depth: usize, weak: &WeakEntity<AppView>) -> Stateful<Div> {
+    fn render_script_file_row(
+        &self,
+        entry: &ScriptEntry,
+        depth: usize,
+        weak: &WeakEntity<AppView>,
+    ) -> Stateful<Div> {
         let theme = self.theme;
         let id = format!("res-script-{}", entry.rel_path);
         let selected = self.resources.selection.as_deref() == Some(id.as_str());
@@ -1706,7 +2012,9 @@ impl AppView {
         let menu_app = weak.clone();
         let menu_id = id.clone();
         let click_menu_id = menu_id.clone();
-        let menu_target = ContextTarget::ResourceScript { path: entry.rel_path.clone() };
+        let menu_target = ContextTarget::ResourceScript {
+            path: entry.rel_path.clone(),
+        };
         let indent = px(RESOURCES_INDENT * depth as f32 + 4.0 + 14.0);
         div()
             .id(SharedString::from(id.clone()))
@@ -1726,7 +2034,9 @@ impl AppView {
                     .bg(rgb(theme.tree_active_bg))
                     .text_color(rgb(theme.tree_active_text))
             })
-            .when(!selected, |style| style.hover(move |style| style.bg(rgb(theme.tree_hover_bg))))
+            .when(!selected, |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
             .on_click(move |event, _window, cx| {
                 let click_count = event.click_count();
                 let modifiers = event.modifiers();
@@ -1859,7 +2169,11 @@ impl AppView {
                         continue;
                     }
                     items.push((
-                        format!("{}{}", "  ".repeat(depth), dir.rsplit('/').next().unwrap_or(&dir)),
+                        format!(
+                            "{}{}",
+                            "  ".repeat(depth),
+                            dir.rsplit('/').next().unwrap_or(&dir)
+                        ),
                         false,
                         ResourceMoveDestination::Script(dir),
                     ));
@@ -1874,28 +2188,35 @@ impl AppView {
             for (label, _is_root, destination) in items {
                 let weak = weak.clone();
                 let source = source.clone();
-                built = built.item(
-                    PopupMenuItem::new(label).on_click(move |_event, _window, cx| {
+                built = built.item(PopupMenuItem::new(label).on_click(
+                    move |_event, _window, cx| {
                         let _ = weak.update(cx, |view, cx| match (&source, &destination) {
-                            (ResourceMoveSource::Node(id), ResourceMoveDestination::Json(kind, folder)) => {
+                            (
+                                ResourceMoveSource::Node(id),
+                                ResourceMoveDestination::Json(kind, folder),
+                            ) => {
                                 view.move_resource_node(*id, *kind, *folder, cx);
                             }
-                            (ResourceMoveSource::Script(path), ResourceMoveDestination::Script(dir)) => {
+                            (
+                                ResourceMoveSource::Script(path),
+                                ResourceMoveDestination::Script(dir),
+                            ) => {
                                 view.move_resource_script(path, dir, cx);
                             }
                             _ => {}
                         });
-                    }),
-                );
+                    },
+                ));
             }
             built
         });
         PopupMenuItem::submenu(t!("resources.move_to").to_string(), menu)
     }
 
-    /// The dashboard detail page: read-only by default, an edit form behind 编辑.
+    /// The dashboard detail page: runs the saved SQL against its connection and draws the chart;
+    /// an edit form sits behind 编辑.
     pub(super) fn render_dashboard_detail(
-        &self,
+        &mut self,
         _window: &gpui::Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -1910,16 +2231,24 @@ impl AppView {
                 .items_center()
                 .justify_center()
                 .text_color(rgb(theme.text_muted))
-                .child(SharedString::from(t!("resources.dashboard_missing").to_string()))
+                .child(SharedString::from(
+                    t!("resources.dashboard_missing").to_string(),
+                ))
                 .into_any_element();
         };
 
+        if self.dashboard_editing {
+            self.ensure_dashboard_edit_combos(cx);
+            self.sync_dashboard_edit_combos(cx);
+        }
         let weak = cx.weak_entity();
         if self.dashboard_editing {
-            // Edit form: name field, SQL editor, chart-type toggles, save/cancel.
+            // Edit form: name, connection/database, SQL editor, chart-type toggles, save/cancel.
             let chart = dashboard.chart_type.clone();
             let name_input = self.dashboard_name_input.clone();
             let sql_editor = self.dashboard_sql_editor.clone();
+            let connection_combo = self.dashboard_connection_combo.clone();
+            let database_combo = self.dashboard_database_combo.clone();
             let mut chart_row = div().flex().flex_row().items_center().gap_1();
             for (kind_label, key) in [
                 ("resources.chart_bar", "bar"),
@@ -1939,7 +2268,8 @@ impl AppView {
                     {
                         let weak = weak.clone();
                         move |_event, _window, cx| {
-                            let _ = weak.update(cx, |view, cx| view.set_dashboard_chart_type(kind, cx));
+                            let _ =
+                                weak.update(cx, |view, cx| view.set_dashboard_chart_type(kind, cx));
                         }
                     },
                 ));
@@ -1977,7 +2307,8 @@ impl AppView {
                             ButtonKind::Default,
                             theme,
                             move |_event, _window, cx| {
-                                let _ = app_save.update(cx, |view, cx| view.save_dashboard_edits(cx));
+                                let _ =
+                                    app_save.update(cx, |view, cx| view.save_dashboard_edits(cx));
                             },
                         ))
                         .child(ui::button(
@@ -1986,7 +2317,8 @@ impl AppView {
                             ButtonKind::Normal,
                             theme,
                             move |_event, _window, cx| {
-                                let _ = app_cancel.update(cx, |view, cx| view.cancel_dashboard_edit(cx));
+                                let _ = app_cancel
+                                    .update(cx, |view, cx| view.cancel_dashboard_edit(cx));
                             },
                         )),
                 )
@@ -2006,6 +2338,43 @@ impl AppView {
                                 .child(SharedString::from(t!("resources.name_label").to_string())),
                         )
                         .child(div().w_full().h(px(28.0)).children(name_input))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_end()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(theme.text_muted))
+                                                .child(SharedString::from(
+                                                    t!("resources.connection_label").to_string(),
+                                                )),
+                                        )
+                                        .child(div().h(px(28.0)).children(connection_combo)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(theme.text_muted))
+                                                .child(SharedString::from(
+                                                    t!("resources.database_label").to_string(),
+                                                )),
+                                        )
+                                        .child(div().h(px(28.0)).children(database_combo)),
+                                ),
+                        )
                         .child(
                             div()
                                 .text_size(px(12.0))
@@ -2028,7 +2397,97 @@ impl AppView {
                 .into_any_element();
         }
 
-        // Read-only page: name, chart type, the stored SQL and the later-version hint.
+        // Read-only page: connection binding, the rendered chart, then the saved SQL.
+        let connection_node = self
+            .connections
+            .iter()
+            .find(|node| node.profile.id == dashboard.connection_id);
+        let connection_name = connection_node.map(|node| node.profile.name.clone());
+        let connected = connection_node
+            .is_some_and(|node| matches!(node.status, ConnectionStatus::Connected(_)));
+        let mut binding_label = String::new();
+        if let Some(name) = &connection_name {
+            binding_label.push_str(name);
+            if !dashboard.database.is_empty() {
+                binding_label.push_str(" · ");
+                binding_label.push_str(&dashboard.database);
+            }
+        }
+
+        let chart_body: AnyElement = if dashboard.connection_id.is_empty() {
+            dashboard_hint(t!("resources.no_connection_binding").to_string(), theme)
+        } else if connection_name.is_none() {
+            dashboard_hint(t!("resources.connection_missing").to_string(), theme)
+        } else if !connected {
+            dashboard_hint(
+                t!(
+                    "resources.connect_hint",
+                    name = connection_name.clone().unwrap_or_default()
+                )
+                .to_string(),
+                theme,
+            )
+        } else {
+            match &self.dashboard_run {
+                DashboardRunState::Idle if dashboard.sql.trim().is_empty() => {
+                    dashboard_hint(t!("resources.sql_empty").to_string(), theme)
+                }
+                DashboardRunState::Idle => {
+                    dashboard_hint(t!("resources.run_hint").to_string(), theme)
+                }
+                DashboardRunState::Loading => {
+                    dashboard_hint(t!("resources.running").to_string(), theme)
+                }
+                DashboardRunState::Failed(error) => div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_h(px(120.0))
+                    .p_3()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.danger))
+                    .child(SharedString::from(error.clone()))
+                    .into_any_element(),
+                DashboardRunState::Loaded(result) => {
+                    let data = charts::ChartData::from_rows(&result.columns, &result.rows, None);
+                    let kind = charts::ChartKind::from_setting(&dashboard.chart_type);
+                    let mut meta = format!(
+                        "{} · {}",
+                        t!("resources.row_count", count = result.rows.len()),
+                        t!(
+                            "resources.elapsed",
+                            elapsed = query_editor::format_elapsed(result.elapsed)
+                        )
+                    );
+                    if result.truncated {
+                        meta.push_str(" · ");
+                        meta.push_str(&t!("resources.truncated").to_string());
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
+                        .child(charts::render_chart(
+                            "dashboard-chart",
+                            &data,
+                            kind,
+                            charts::ChartNumberFormat::Decimal,
+                            260.0,
+                            theme,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme.text_muted))
+                                .child(SharedString::from(meta)),
+                        )
+                        .into_any_element()
+                }
+            }
+        };
+
+        let app_refresh = weak.clone();
         let app_edit = weak.clone();
         let delete_target = ResourceDeleteTarget::Dashboard(dashboard.id);
         let app_delete = weak.clone();
@@ -2059,6 +2518,18 @@ impl AppView {
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(SharedString::from(dashboard.name.clone())),
                     )
+                    .when(!binding_label.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .py_0p5()
+                                .rounded(px(3.0))
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme.text_muted))
+                                .child(SharedString::from(binding_label)),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -2071,6 +2542,15 @@ impl AppView {
                             .border_color(rgb(theme.border))
                             .child(SharedString::from(t!(chart_label(&dashboard)).to_string())),
                     )
+                    .child(ui::button(
+                        "dashboard-refresh",
+                        t!("resources.refresh").to_string(),
+                        ButtonKind::Normal,
+                        theme,
+                        move |_event, _window, cx| {
+                            let _ = app_refresh.update(cx, |view, cx| view.run_dashboard_query(cx));
+                        },
+                    ))
                     .child(ui::button(
                         "dashboard-edit",
                         t!("resources.edit").to_string(),
@@ -2106,9 +2586,22 @@ impl AppView {
                             .gap_2()
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_h(px(280.0))
+                                    .border_1()
+                                    .rounded(px(4.0))
+                                    .border_color(rgb(theme.border))
+                                    .bg(rgb(theme.dialog_face))
+                                    .p_3()
+                                    .child(chart_body),
+                            )
+                            .child(
+                                div()
                                     .text_size(px(12.0))
                                     .text_color(rgb(theme.text_muted))
-                                    .child(SharedString::from(t!("resources.sql_label").to_string())),
+                                    .child(SharedString::from(
+                                        t!("resources.sql_label").to_string(),
+                                    )),
                             )
                             .child(
                                 div()
@@ -2119,11 +2612,11 @@ impl AppView {
                                     .p_2()
                                     .text_size(px(12.0))
                                     .children(if dashboard.sql.is_empty() {
-                                        vec![div()
-                                            .text_color(rgb(theme.text_muted))
-                                            .child(SharedString::from(
+                                        vec![div().text_color(rgb(theme.text_muted)).child(
+                                            SharedString::from(
                                                 t!("resources.sql_empty").to_string(),
-                                            ))]
+                                            ),
+                                        )]
                                     } else {
                                         dashboard
                                             .sql
@@ -2131,19 +2624,25 @@ impl AppView {
                                             .map(|line| div().child(line.to_string()))
                                             .collect::<Vec<_>>()
                                     }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(SharedString::from(
-                                        t!("resources.chart_placeholder").to_string(),
-                                    )),
                             ),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// A muted one-line hint inside a dashboard card.
+fn dashboard_hint(text: String, theme: Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .min_h(px(120.0))
+        .text_size(px(12.0))
+        .text_color(rgb(theme.text_muted))
+        .child(SharedString::from(text))
+        .into_any_element()
 }
 
 /// Where a 移动到… destination points.

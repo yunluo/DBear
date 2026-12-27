@@ -43,16 +43,23 @@ pub struct ResourceBookmark {
     pub is_view: bool,
 }
 
-/// A dashboard entry. This round stores it only; chart rendering comes later.
+/// A dashboard entry: a saved query bound to a connection, rendered as a bar, line or pie chart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceDashboard {
     pub id: u64,
     pub name: String,
     #[serde(default)]
     pub sql: String,
-    /// Stored but unused this round: `bar`, `line` or `pie`.
+    /// `bar`, `line` or `pie`.
     #[serde(default = "default_chart_type")]
     pub chart_type: String,
+    /// The owning connection profile's id; empty for dashboards saved before connections were
+    /// bound (the detail page then asks the user to pick one).
+    #[serde(default)]
+    pub connection_id: String,
+    /// The database the query runs against; empty uses the connection's default database.
+    #[serde(default)]
+    pub database: String,
 }
 
 fn default_chart_type() -> String {
@@ -314,6 +321,25 @@ mod tests {
         file.pane.height = 300.0;
         store.save_resources(&file).expect("save");
         assert_eq!(store.load_resources().expect("load"), file);
+    }
+
+    #[test]
+    fn dashboards_load_legacy_files_without_connection_fields() {
+        let legacy = r#"{
+            "version": 1,
+            "dashboards": [
+                {"kind": "dashboard", "id": 7, "name": "Legacy", "sql": "SELECT 1", "chart_type": "line"}
+            ],
+            "next_id": 8
+        }"#;
+        let file: ResourcesFile = serde_json::from_str(legacy).expect("legacy dashboard file");
+        let ResourceNode::Dashboard(dashboard) = &file.dashboards[0] else {
+            panic!("expected dashboard node");
+        };
+        assert_eq!(dashboard.id, 7);
+        assert_eq!(dashboard.chart_type, "line");
+        assert!(dashboard.connection_id.is_empty());
+        assert!(dashboard.database.is_empty());
     }
 
     #[test]
