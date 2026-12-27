@@ -123,6 +123,18 @@ sqlformat = "0.5"
 rust_xlsxwriter = { version = "0.105", default-features = false, features = ["chrono", "constant_memory"] }
 calamine = { version = "0.40", default-features = false, features = ["dates"] }
 encoding_rs = "0.8"
+# Image BLOBs in the grid's value viewer: the header parse that recognizes an image and reads its
+# dimensions (gpui decodes the pixels). Already in the lock file and compiled through gpui with
+# these very features, so this adds no new crate or feature to the tree.
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "tiff",
+    "webp",
+] }
 dtparse = "2"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Connection import/export. DBear's own `.dbconn` and DBX's plain export are JSON (serde_json);

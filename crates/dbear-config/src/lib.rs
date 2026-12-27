@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 33;
+const SETTINGS_VERSION: u32 = 34;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -912,6 +912,33 @@ struct SettingsFile {
     /// `CLEAR_OUTPUT_BEFORE_EXECUTE`, off by default).
     #[serde(default)]
     sql_output_clear_before_execute: bool,
+    /// Apply each edit made in the grid's 值查看器 to the cell at once (DBeaver's
+    /// `resultset.edit.value.autoupdate`, on by default); off, the 保存 button writes it.
+    #[serde(default = "default_true")]
+    grid_value_auto_apply: bool,
+    /// The value viewer's 自动换行 editor setting (DBeaver's `content.text.editor.word-wrap`).
+    #[serde(default)]
+    grid_value_word_wrap: bool,
+    /// The value viewer's 自动格式化 editor setting (DBeaver's `content.text.editor.auto-format`):
+    /// a JSON value is pretty-printed when it is loaded into the viewer.
+    #[serde(default)]
+    grid_value_auto_format: bool,
+    /// The value viewer's 保存紧凑值 setting (DBeaver's `content.text.editor.minify`): a JSON
+    /// value is written back without whitespace.
+    #[serde(default)]
+    grid_value_minify: bool,
+    /// The value viewer panel's height in px (the panel's top edge drags).
+    #[serde(default = "default_value_panel_height")]
+    grid_value_height: f32,
+    /// The representation ("显示为") picked per column in the value viewer, keyed by connection,
+    /// table and column, from DBeaver's per-attribute stream manager choice.
+    #[serde(default)]
+    grid_value_views: BTreeMap<String, String>,
+    /// The most text (in KB) the value viewer loads into its editor (DBeaver's
+    /// `resultset.edit.maxtextsize`, 100 there; DBear's cells are whole values, so the bar sits
+    /// higher). A longer value shows truncated and read-only, with the limit stated.
+    #[serde(default = "default_value_max_text_kb")]
+    grid_value_max_text_kb: u32,
     /// AI assistant provider API mode: `"auto"`, `"chat"` or `"responses"`.
     #[serde(default = "default_ai_api_style")]
     ai_api_style: String,
@@ -972,6 +999,45 @@ fn default_editor_font_size() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+/// The value viewer panel's default height, in px.
+pub const DEFAULT_VALUE_PANEL_HEIGHT: f32 = 180.0;
+/// The range the panel's top edge drags its height through.
+pub const VALUE_PANEL_HEIGHT_RANGE: (f32, f32) = (80.0, 720.0);
+
+fn default_value_panel_height() -> f32 {
+    DEFAULT_VALUE_PANEL_HEIGHT
+}
+
+/// A stored panel height kept inside the draggable range (a hand-edited or NaN value falls back
+/// to the default).
+fn sanitize_value_panel_height(height: f32) -> f32 {
+    let (min, max) = VALUE_PANEL_HEIGHT_RANGE;
+    if height.is_finite() {
+        height.clamp(min, max)
+    } else {
+        DEFAULT_VALUE_PANEL_HEIGHT
+    }
+}
+
+/// The value viewer's default text limit, in KB (DBeaver's `resultset.edit.maxtextsize` is 100).
+pub const DEFAULT_VALUE_MAX_TEXT_KB: u32 = 1024;
+/// The range the value viewer's text limit may be set through (Options → 表格).
+pub const VALUE_MAX_TEXT_KB_RANGE: (u32, u32) = (10, 102_400);
+
+fn default_value_max_text_kb() -> u32 {
+    DEFAULT_VALUE_MAX_TEXT_KB
+}
+
+/// A stored text limit kept inside its range (zero falls back to the default).
+fn sanitize_value_max_text_kb(kb: u32) -> u32 {
+    let (min, max) = VALUE_MAX_TEXT_KB_RANGE;
+    if kb == 0 {
+        DEFAULT_VALUE_MAX_TEXT_KB
+    } else {
+        kb.clamp(min, max)
+    }
 }
 
 /// `skip_serializing_if` helper mirroring [`default_true`].
@@ -1203,6 +1269,20 @@ pub struct AppSettings {
     pub sql_output_auto_show: bool,
     /// Clear the 输出 panel before each query/script run.
     pub sql_output_clear_before_execute: bool,
+    /// Apply each value-viewer edit to the cell at once (the viewer's 自动应用值).
+    pub grid_value_auto_apply: bool,
+    /// The value viewer's 自动换行 setting.
+    pub grid_value_word_wrap: bool,
+    /// The value viewer's 自动格式化 setting (pretty-print JSON on load).
+    pub grid_value_auto_format: bool,
+    /// The value viewer's 保存紧凑值 setting (write JSON back without whitespace).
+    pub grid_value_minify: bool,
+    /// The value viewer panel's height in px.
+    pub grid_value_height: f32,
+    /// The value viewer's per-column representation, keyed by connection, table and column.
+    pub grid_value_views: BTreeMap<String, String>,
+    /// The most text (in KB) the value viewer loads into its editor.
+    pub grid_value_max_text_kb: u32,
     /// AI assistant provider API mode: `"auto"`, `"chat"` (Chat Completions) or `"responses"`.
     pub ai_api_style: String,
     /// OpenAI-compatible base URL (the part before `/chat/completions` or `/responses`).
@@ -1286,6 +1366,13 @@ impl Default for AppSettings {
             stop_on_error: false,
             sql_output_auto_show: true,
             sql_output_clear_before_execute: false,
+            grid_value_auto_apply: true,
+            grid_value_word_wrap: false,
+            grid_value_auto_format: false,
+            grid_value_minify: false,
+            grid_value_height: default_value_panel_height(),
+            grid_value_views: BTreeMap::new(),
+            grid_value_max_text_kb: default_value_max_text_kb(),
             ai_api_style: default_ai_api_style(),
             ai_base_url: default_ai_base_url(),
             ai_model: default_ai_model(),
@@ -1779,6 +1866,13 @@ impl ConfigStore {
             stop_on_error: file.stop_on_error,
             sql_output_auto_show: file.sql_output_auto_show,
             sql_output_clear_before_execute: file.sql_output_clear_before_execute,
+            grid_value_auto_apply: file.grid_value_auto_apply,
+            grid_value_word_wrap: file.grid_value_word_wrap,
+            grid_value_auto_format: file.grid_value_auto_format,
+            grid_value_minify: file.grid_value_minify,
+            grid_value_height: sanitize_value_panel_height(file.grid_value_height),
+            grid_value_views: file.grid_value_views,
+            grid_value_max_text_kb: sanitize_value_max_text_kb(file.grid_value_max_text_kb),
             ai_api_style: file.ai_api_style,
             ai_base_url: file.ai_base_url,
             ai_model: file.ai_model,
@@ -1858,6 +1952,13 @@ impl ConfigStore {
             stop_on_error: settings.stop_on_error,
             sql_output_auto_show: settings.sql_output_auto_show,
             sql_output_clear_before_execute: settings.sql_output_clear_before_execute,
+            grid_value_auto_apply: settings.grid_value_auto_apply,
+            grid_value_word_wrap: settings.grid_value_word_wrap,
+            grid_value_auto_format: settings.grid_value_auto_format,
+            grid_value_minify: settings.grid_value_minify,
+            grid_value_height: sanitize_value_panel_height(settings.grid_value_height),
+            grid_value_views: settings.grid_value_views.clone(),
+            grid_value_max_text_kb: sanitize_value_max_text_kb(settings.grid_value_max_text_kb),
             ai_api_style: settings.ai_api_style.clone(),
             ai_base_url: settings.ai_base_url.clone(),
             ai_model: settings.ai_model.clone(),
@@ -2321,6 +2422,62 @@ mod tests {
         .expect("parse v33");
         assert!(!chosen.sql_output_auto_show);
         assert!(chosen.sql_output_clear_before_execute);
+    }
+
+    #[test]
+    fn value_viewer_settings_default_like_dbeaver_and_keep_a_saved_choice() {
+        // A file written before the settings existed: edits auto-apply, nothing is wrapped,
+        // formatted or minified, the panel has its default height and no column has a saved
+        // representation — DBeaver's defaults for the same switches.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 33 }"#).expect("parse v33");
+        assert!(older.grid_value_auto_apply);
+        assert!(!older.grid_value_word_wrap);
+        assert!(!older.grid_value_auto_format);
+        assert!(!older.grid_value_minify);
+        assert_eq!(older.grid_value_height, DEFAULT_VALUE_PANEL_HEIGHT);
+        assert!(older.grid_value_views.is_empty());
+
+        let chosen: SettingsFile = serde_json::from_str(
+            r#"{ "version": 34, "grid_value_auto_apply": false, "grid_value_word_wrap": true,
+                "grid_value_auto_format": true, "grid_value_minify": true, "grid_value_height": 260,
+                "grid_value_views": { "conn|db|table|col": "json" } }"#,
+        )
+        .expect("parse v34");
+        assert!(!chosen.grid_value_auto_apply);
+        assert!(chosen.grid_value_word_wrap);
+        assert!(chosen.grid_value_auto_format);
+        assert!(chosen.grid_value_minify);
+        assert_eq!(chosen.grid_value_height, 260.0);
+        assert_eq!(
+            chosen
+                .grid_value_views
+                .get("conn|db|table|col")
+                .map(String::as_str),
+            Some("json")
+        );
+    }
+
+    #[test]
+    fn value_panel_height_outside_the_draggable_range_is_clamped() {
+        let (min, max) = VALUE_PANEL_HEIGHT_RANGE;
+        assert_eq!(sanitize_value_panel_height(10.0), min);
+        assert_eq!(sanitize_value_panel_height(99_999.0), max);
+        assert_eq!(sanitize_value_panel_height(200.0), 200.0);
+        assert_eq!(
+            sanitize_value_panel_height(f32::NAN),
+            DEFAULT_VALUE_PANEL_HEIGHT
+        );
+    }
+
+    #[test]
+    fn value_max_text_kb_defaults_and_is_clamped_to_its_range() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 33 }"#).expect("parse v33");
+        assert_eq!(older.grid_value_max_text_kb, DEFAULT_VALUE_MAX_TEXT_KB);
+        let (min, max) = VALUE_MAX_TEXT_KB_RANGE;
+        assert_eq!(sanitize_value_max_text_kb(0), DEFAULT_VALUE_MAX_TEXT_KB);
+        assert_eq!(sanitize_value_max_text_kb(5), min);
+        assert_eq!(sanitize_value_max_text_kb(u32::MAX), max);
+        assert_eq!(sanitize_value_max_text_kb(4096), 4096);
     }
 
     #[test]

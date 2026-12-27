@@ -1795,48 +1795,21 @@ impl GridView {
             cx.notify();
             return;
         }
-        let editable_cell = |col: usize| {
-            self.state
-                .columns
-                .get(col)
-                .is_some_and(|column| !column.generated)
-        };
         let mut action = Vec::new();
         for (row, col) in editor.cells {
-            if col >= self.state.visible_columns || !editable_cell(col) {
+            if col >= self.state.visible_columns
+                || !self
+                    .state
+                    .columns
+                    .get(col)
+                    .is_some_and(|column| !column.generated)
+            {
                 continue;
             }
             match self.row_at(row) {
                 Some(GridRow::Insert(index)) => {
-                    let prefill = self.new_row_prefill(col);
                     // Stage into the pending insert row instead of the existing-row edit map.
-                    let Some(insert) = self.inserts.get_mut(index) else {
-                        continue;
-                    };
-                    let previous = insert.values.get(&col).cloned();
-                    if previous.is_none() && !prefill.is_empty() && editor.value == prefill {
-                        // The default the editor started with, confirmed unchanged: the server
-                        // applies it anyway, and the row stays "untouched" (Up removes it).
-                        continue;
-                    }
-                    let staged = if editor.value.is_empty() && previous.is_none() {
-                        None
-                    } else if editor.value.is_empty() {
-                        Some(None)
-                    } else {
-                        Some(Some(editor.value.clone()))
-                    };
-                    if previous == staged {
-                        continue;
-                    }
-                    match staged {
-                        Some(value) => {
-                            insert.values.insert(col, value);
-                        }
-                        None => {
-                            insert.values.remove(&col);
-                        }
-                    }
+                    self.stage_insert_text(index, col, &editor.value);
                 }
                 Some(GridRow::Data(row)) => {
                     let previous = self.state.edits.get(&(row, col)).cloned();
@@ -1874,6 +1847,41 @@ impl GridView {
             }
         }
         cx.notify();
+    }
+
+    /// Stage `text` into pending insert row `index`'s column `col`, as an editor commit does: a
+    /// default the editor started with and that was left unchanged keeps the row "untouched"
+    /// (the server applies it anyway, and Up removes an untouched row), an emptied field that had
+    /// no value goes back to untouched, and an emptied field that had one becomes an explicit
+    /// `NULL`. Returns whether the row's value changed.
+    pub(super) fn stage_insert_text(&mut self, index: usize, col: usize, text: &str) -> bool {
+        let prefill = self.new_row_prefill(col);
+        let Some(insert) = self.inserts.get_mut(index) else {
+            return false;
+        };
+        let previous = insert.values.get(&col).cloned();
+        if previous.is_none() && !prefill.is_empty() && text == prefill {
+            return false;
+        }
+        let staged = if text.is_empty() && previous.is_none() {
+            None
+        } else if text.is_empty() {
+            Some(None)
+        } else {
+            Some(Some(text.to_string()))
+        };
+        if previous == staged {
+            return false;
+        }
+        match staged {
+            Some(value) => {
+                insert.values.insert(col, value);
+            }
+            None => {
+                insert.values.remove(&col);
+            }
+        }
+        true
     }
 
     /// Tab in a cell editor: stage the current value and open the editor on the next (or, with

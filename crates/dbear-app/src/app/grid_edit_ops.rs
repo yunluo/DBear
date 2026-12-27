@@ -83,7 +83,7 @@ impl GridView {
 
     /// Stage one value into a logical cell, keeping the edit map free of no-op entries and
     /// recording the old value in `action` for undo. `None` is an explicit SQL NULL.
-    fn stage_cell_value(
+    pub(super) fn stage_cell_value(
         &mut self,
         row: usize,
         col: usize,
@@ -128,7 +128,7 @@ impl GridView {
         }
     }
 
-    fn push_edit_action(&mut self, action: EditAction) {
+    pub(super) fn push_edit_action(&mut self, action: EditAction) {
         if action.is_empty() {
             return;
         }

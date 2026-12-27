@@ -457,6 +457,8 @@ gpui::actions!(
         GridPasteSpecial,
         GridNavigateLink,
         GridEditValue,
+        /// Ctrl+Alt+F2: show/hide the value viewer panel (DBeaver's `togglePanel value-view`).
+        GridValuePanel,
         GridFind,
         GridCalcPanel,
         GridRecordView,
@@ -1955,6 +1957,15 @@ enum ContextTarget {
     FindAllConfig {
         grid_id: u64,
     },
+    /// The value viewer panel's 显示为 menu (DBeaver's `ContentTypeSwitchAction`): the applicable
+    /// representations of the focused cell and the editor settings.
+    GridValueViewAs {
+        grid_id: u64,
+    },
+    /// The value viewer panel's 保存 menu (DBeaver's `SaveValueAction`): the 自动应用值 check box.
+    GridValueSave {
+        grid_id: u64,
+    },
     /// A 属性 pane page (创建新列 / 删除列 / 撤销修改, DBeaver's right-click object actions).
     /// `row` names the clicked row with its list (`None` for the blank page area — a delete
     /// needs a row, a create does not).
@@ -2363,8 +2374,18 @@ struct GridView {
     /// The selection's fill handle being dragged down/up (Excel's 自动填充). Holds the source
     /// cells' snapshot and the row the pointer currently targets; the fill is staged on mouse-up.
     fill_drag: Option<grid_fill::FillDrag>,
-    /// F2's value editor panel, when open (see `grid_value.rs`).
+    /// DBeaver's 值查看器 panel (ValueViewerPanel), when open (see `grid_value.rs`).
     value_editor: Option<grid_value::ValueEditor>,
+    /// The page row whose viewer writes (自动应用值) fold into one undo step; cleared when the
+    /// viewer shows another cell so the next visit starts a fresh step.
+    value_apply_undo: Option<(usize, usize)>,
+    /// The panel's top-edge drag in progress (its height while held, before it is remembered).
+    value_resize: Option<grid_value::ValueResize>,
+    /// The representation remembered for a column that has no table key (a query result), for
+    /// the grid's life.
+    value_views_local: BTreeMap<String, grid_value::ValueViewKind>,
+    /// Where the panel's 显示为 and 保存 buttons sit, read while the header renders.
+    value_menu_anchors: Rc<RefCell<grid_value::ValueMenuAnchors>>,
     /// The Calc (计算) panel state for this grid (see `grid_calc.rs`).
     calc: grid_calc::CalcPanel,
     /// DBeaver's grouping (GROUP BY) panel state for this grid (see `grid_grouping.rs`).
@@ -3655,6 +3676,22 @@ pub struct AppView {
     /// typing (DBeaver's interactive filter setting); toggled from the find overlay's
     /// right-click menu on the Find All button.
     grid_find_all_interactive: bool,
+    /// The value viewer's 自动应用值 (DBeaver's `resultset.edit.value.autoupdate`): each edit in
+    /// the viewer's editor is written to the cell at once; toggled from the panel's 保存 menu.
+    grid_value_auto_apply: bool,
+    /// The value viewer's 自动换行 editor setting (DBeaver's `content.text.editor.word-wrap`).
+    grid_value_word_wrap: bool,
+    /// The value viewer's 自动格式化 editor setting: pretty-print a JSON value when loaded.
+    grid_value_auto_format: bool,
+    /// The value viewer's 保存紧凑值 setting: write a JSON value back without whitespace.
+    grid_value_minify: bool,
+    /// The value viewer panel's height in px (its top edge drags).
+    grid_value_height: f32,
+    /// The representation ("显示为") picked per column in the value viewer, keyed by connection,
+    /// table and column (DBeaver remembers the stream manager per attribute).
+    grid_value_views: BTreeMap<String, String>,
+    /// The most text (KB) the value viewer loads into its editor; longer values show truncated.
+    grid_value_max_text_kb: u32,
     /// The last settings used by the grid's Advanced Copy dialog (settings.json).
     grid_copy_settings: dbear_config::GridCopySettings,
     /// The last settings used by the grid's Advanced Paste dialog (settings.json).
@@ -3885,6 +3922,12 @@ pub struct AppView {
     options_grid_calc_column_width_by_values: bool,
     options_grid_max_column_def_width: String,
     options_grid_max_column_def_width_input: Option<Entity<TextInput>>,
+    /// The staged 表格 page value-viewer text limit (as typed), applied on OK.
+    options_grid_value_max_text_kb: String,
+    options_grid_value_max_text_kb_input: Option<Entity<TextInput>>,
+    /// The staged 表格 page value-viewer switches (自动应用值 / 自动格式化), applied on OK.
+    options_grid_value_auto_apply: bool,
+    options_grid_value_auto_format: bool,
     /// The staged 常规 page toggle (keep the object search across tab switches), applied on OK.
     options_preserve_object_search: bool,
     /// The staged 常规 page toggle (restore the session at the next start), applied on OK.
@@ -4992,6 +5035,13 @@ impl AppView {
             grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
             grid_max_column_def_width: settings.grid_max_column_def_width,
             grid_find_all_interactive: settings.grid_find_all_interactive,
+            grid_value_auto_apply: settings.grid_value_auto_apply,
+            grid_value_word_wrap: settings.grid_value_word_wrap,
+            grid_value_auto_format: settings.grid_value_auto_format,
+            grid_value_minify: settings.grid_value_minify,
+            grid_value_height: settings.grid_value_height,
+            grid_value_views: settings.grid_value_views.clone(),
+            grid_value_max_text_kb: settings.grid_value_max_text_kb,
             grid_copy_settings: settings.grid_copy_settings.clone(),
             grid_paste_settings: settings.grid_paste_settings.clone(),
             boolean_style: Arc::new(settings.boolean_style.clone()),
@@ -5192,6 +5242,10 @@ impl AppView {
             options_grid_calc_column_width_by_values: settings.grid_calc_column_width_by_values,
             options_grid_max_column_def_width: settings.grid_max_column_def_width.to_string(),
             options_grid_max_column_def_width_input: None,
+            options_grid_value_max_text_kb: settings.grid_value_max_text_kb.to_string(),
+            options_grid_value_max_text_kb_input: None,
+            options_grid_value_auto_apply: settings.grid_value_auto_apply,
+            options_grid_value_auto_format: settings.grid_value_auto_format,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
@@ -6019,6 +6073,13 @@ impl AppView {
             grid_calc_column_width_by_values: self.grid_calc_column_width_by_values,
             grid_max_column_def_width: self.grid_max_column_def_width,
             grid_find_all_interactive: self.grid_find_all_interactive,
+            grid_value_auto_apply: self.grid_value_auto_apply,
+            grid_value_word_wrap: self.grid_value_word_wrap,
+            grid_value_auto_format: self.grid_value_auto_format,
+            grid_value_minify: self.grid_value_minify,
+            grid_value_height: self.grid_value_height,
+            grid_value_views: self.grid_value_views.clone(),
+            grid_value_max_text_kb: self.grid_value_max_text_kb,
             grid_copy_settings: self.grid_copy_settings.clone(),
             grid_paste_settings: self.grid_paste_settings.clone(),
             boolean_style: (*self.boolean_style).clone(),
@@ -6154,6 +6215,100 @@ impl AppView {
     /// interactive filter setting).
     pub(super) fn find_all_interactive(&self) -> bool {
         self.grid_find_all_interactive
+    }
+
+    /// The value viewer's editor settings, as the panel reads them each frame: 自动应用值,
+    /// 自动换行, 自动格式化 and 保存紧凑值.
+    pub(super) fn value_viewer_settings(&self) -> (bool, bool, bool, bool) {
+        (
+            self.grid_value_auto_apply,
+            self.grid_value_word_wrap,
+            self.grid_value_auto_format,
+            self.grid_value_minify,
+        )
+    }
+
+    /// The value viewer panel's height in px.
+    pub(super) fn value_panel_height(&self) -> f32 {
+        self.grid_value_height
+    }
+
+    /// The most text (in KB) the value viewer loads into its editor.
+    pub(super) fn value_max_text_kb(&self) -> u32 {
+        self.grid_value_max_text_kb
+    }
+
+    /// The representation remembered for one column in the value viewer (`None`: auto-detect).
+    pub(super) fn value_view_for(&self, key: &str) -> Option<&str> {
+        self.grid_value_views.get(key).map(String::as_str)
+    }
+
+    /// The 保存 menu's 自动应用值 check box (DBeaver's `RS_EDIT_AUTO_UPDATE_VALUE`).
+    pub(super) fn set_value_auto_apply(&mut self, enabled: bool, cx: &mut Context<'_, Self>) {
+        if self.grid_value_auto_apply == enabled {
+            return;
+        }
+        self.grid_value_auto_apply = enabled;
+        self.schedule_settings_save(cx);
+        self.notify_grids(cx);
+    }
+
+    /// One of the 显示为 menu's editor settings (DBeaver's `contributeSettings`): 自动换行,
+    /// 自动格式化 or 保存紧凑值.
+    pub(super) fn set_value_view_setting(
+        &mut self,
+        setting: grid_value::ValueViewSetting,
+        enabled: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let slot = match setting {
+            grid_value::ValueViewSetting::WordWrap => &mut self.grid_value_word_wrap,
+            grid_value::ValueViewSetting::AutoFormat => &mut self.grid_value_auto_format,
+            grid_value::ValueViewSetting::Minify => &mut self.grid_value_minify,
+        };
+        if *slot == enabled {
+            return;
+        }
+        *slot = enabled;
+        self.schedule_settings_save(cx);
+        self.notify_grids(cx);
+    }
+
+    /// The value viewer panel's height after its top edge was dragged.
+    pub(super) fn set_value_panel_height(&mut self, height: f32, cx: &mut Context<'_, Self>) {
+        let (min, max) = dbear_config::VALUE_PANEL_HEIGHT_RANGE;
+        let height = height.clamp(min, max);
+        if (self.grid_value_height - height).abs() < 0.5 {
+            return;
+        }
+        self.grid_value_height = height;
+        self.schedule_settings_save(cx);
+        cx.notify();
+    }
+
+    /// Remember (or, with `None`, forget) the value viewer's representation for one column, the
+    /// way DBeaver's `ContentPanelEditor.setCurrentStreamManager` saves it per attribute.
+    pub(super) fn set_value_view_for(
+        &mut self,
+        key: String,
+        view: Option<&'static str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match view {
+            Some(view) => {
+                if self.grid_value_views.get(&key).map(String::as_str) == Some(view) {
+                    return;
+                }
+                self.grid_value_views.insert(key, view.to_string());
+            }
+            None => {
+                if self.grid_value_views.remove(&key).is_none() {
+                    return;
+                }
+            }
+        }
+        self.schedule_settings_save(cx);
+        cx.notify();
     }
 
     pub(super) fn calc_grid_column_width_by_values(&self) -> bool {
@@ -9097,5 +9252,91 @@ mod tests {
             let _ = window.draw(cx);
         })
         .expect("the emptied output panel draws");
+    }
+
+    /// The value viewer's settings live on `AppView` (the DBeaver defaults, the 显示为/保存 menu
+    /// writes, the panel height clamp and the per-column representation memory) and reach the
+    /// saved settings snapshot.
+    #[gpui_kit::test]
+    fn value_viewer_settings_default_apply_and_reach_the_settings_snapshot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let root = std::env::temp_dir().join(format!(
+            "dbear-app-value-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("config root");
+        let _cleanup = TempDirGuard(root.clone());
+
+        let view = cx.update(|cx| {
+            let mut registry = DriverRegistry::new();
+            let drivers = dbear_core::BuiltinDriverSource::new()
+                .with(Arc::new(dbear_sqlite::SqliteDriver::new()));
+            registry.register_source(&drivers);
+            let config = Arc::new(ConfigStore::with_root(&root));
+            let runtime = Arc::new(Runtime::new());
+            cx.new(|cx| AppView::new(Arc::new(registry), config, runtime, cx))
+        });
+        view.update(cx, |app, cx| {
+            let (auto_apply, wrap, auto_format, minify) = app.value_viewer_settings();
+            assert!(
+                auto_apply,
+                "DBeaver's resultset.edit.value.autoupdate defaults on"
+            );
+            assert!(
+                !wrap && !auto_format && !minify,
+                "DBeaver's editor settings default off"
+            );
+            assert_eq!(
+                app.value_panel_height(),
+                dbear_config::DEFAULT_VALUE_PANEL_HEIGHT
+            );
+            assert_eq!(
+                app.value_max_text_kb(),
+                dbear_config::DEFAULT_VALUE_MAX_TEXT_KB
+            );
+            assert_eq!(app.value_view_for("conn\u{1f}db\u{1f}t\u{1f}c"), None);
+
+            app.set_value_auto_apply(false, cx);
+            app.set_value_view_setting(grid_value::ValueViewSetting::WordWrap, true, cx);
+            app.set_value_view_setting(grid_value::ValueViewSetting::AutoFormat, true, cx);
+            app.set_value_view_setting(grid_value::ValueViewSetting::Minify, true, cx);
+            app.set_value_panel_height(260.0, cx);
+            app.set_value_view_for("conn\u{1f}db\u{1f}t\u{1f}c".to_string(), Some("json"), cx);
+
+            assert_eq!(app.value_viewer_settings(), (false, true, true, true));
+            assert_eq!(app.value_panel_height(), 260.0);
+            assert_eq!(
+                app.value_view_for("conn\u{1f}db\u{1f}t\u{1f}c"),
+                Some("json")
+            );
+
+            // A height outside the draggable range is clamped; forgetting the column's
+            // representation drops it.
+            app.set_value_panel_height(10.0, cx);
+            assert_eq!(
+                app.value_panel_height(),
+                dbear_config::VALUE_PANEL_HEIGHT_RANGE.0
+            );
+            app.set_value_view_for("conn\u{1f}db\u{1f}t\u{1f}c".to_string(), None, cx);
+            assert_eq!(app.value_view_for("conn\u{1f}db\u{1f}t\u{1f}c"), None);
+
+            let snapshot = app.settings_snapshot();
+            assert!(!snapshot.grid_value_auto_apply);
+            assert!(snapshot.grid_value_word_wrap);
+            assert!(snapshot.grid_value_auto_format);
+            assert!(snapshot.grid_value_minify);
+            assert_eq!(
+                snapshot.grid_value_height,
+                dbear_config::VALUE_PANEL_HEIGHT_RANGE.0
+            );
+            assert!(snapshot.grid_value_views.is_empty());
+        });
     }
 }

@@ -642,7 +642,7 @@ impl GridView {
         self.fill_drag = None;
         // The value viewer holds a row/column address on the page about to be replaced; drop it
         // so following the cursor or saving cannot write its text into the new page's record.
-        self.value_editor = None;
+        self.detach_value_editor();
         self.clear_complex_expansion();
 
         let connection = self.state.connection.clone();
@@ -1005,7 +1005,7 @@ impl GridView {
         self.cell_editor_blur_subscription = None;
         self.date_picker = None;
         self.fill_drag = None;
-        self.value_editor = None;
+        self.detach_value_editor();
         // The query result rows are about to be replaced, so the old display-row addresses
         // (selection, find overlay, quick filter) no longer describe the grid.
         self.reset_find_state();

@@ -691,10 +691,23 @@ impl GridView {
             ));
         bar = bar.child(divider()).child(nav);
 
-        // DBeaver's presentation/panel additions: Calc, record view, grouping, the row form
+        // DBeaver's presentation/panel additions: 值查看器, Calc, record view, grouping, the row form
         // toggle and export / Show SQL sit before the 配置 gear and the fetch-size box.
         let mut extras = div().flex().flex_row().items_center().gap_1();
         extras = extras
+            .child(self.grid_icon_button(
+                "grid-value-panel",
+                "icons/panel_value.svg",
+                if self.value_editor.is_some() {
+                    theme.primary
+                } else {
+                    muted
+                },
+                !self.state.all_columns.is_empty(),
+                t!("grid.value.toggle_hint").to_string(),
+                Some(&GridValuePanel),
+                cx.listener(|this, _event, window, cx| this.toggle_value_panel(window, cx)),
+            ))
             .child(self.grid_icon_button(
                 "grid-calc",
                 "icons/calc.svg",

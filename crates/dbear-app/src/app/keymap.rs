@@ -29,20 +29,21 @@ use super::{
     GridInsertRowBefore, GridLastCell, GridNavigateLink, GridNextCell, GridPageDown, GridPageUp,
     GridPasteSpecial, GridPrevCell, GridRecordView, GridRefresh, GridRejectChanges, GridRowEnd,
     GridRowFirst, GridRowLast, GridRowNext, GridRowPrevious, GridRowStart, GridSelectPageDown,
-    GridSelectPageUp, GridSetDefault, MaximizeResultPanel, MoveLinesDown, MoveLinesUp, NewQueryTab,
-    NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
-    ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp,
-    OpenDatabaseMenu, OpenEditMenu, OpenFileMenu, OpenHelpMenu, OpenMetadataSearch,
-    OpenNavigateMenu, OpenSearchMenu, OpenSqlEditorMenu, OpenWindowMenu, PAGE_CONTEXT,
-    PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT,
-    QueryFocusSearch, QueryNext, QueryPrev, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
-    RenameQueryFile, RunCount, RunExpression, RunInNewTab, RunQuery, RunScript,
-    RunScriptFromPosition, RunScriptNewTab, RunSelectedQuery, SaveDesign, SaveProps, SaveQuery,
-    SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectToMatchingBracket,
-    ShowExecutionLog, ShowOutline, ShowOutput, ShowVariables, SwapLineUp, TREE_CONTEXT,
-    ToggleBlockComment, ToggleComment, ToggleResultPanel, ToggleWordWrap, TreeCollapse, TreeDown,
-    TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreeRename,
-    TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
+    GridSelectPageUp, GridSetDefault, GridValuePanel, MaximizeResultPanel, MoveLinesDown,
+    MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd,
+    ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp,
+    ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenDatabaseMenu, OpenEditMenu,
+    OpenFileMenu, OpenHelpMenu, OpenMetadataSearch, OpenNavigateMenu, OpenSearchMenu,
+    OpenSqlEditorMenu, OpenWindowMenu, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab,
+    QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, QueryNext, QueryPrev,
+    ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile, RenameQueryFile, RunCount, RunExpression,
+    RunInNewTab, RunQuery, RunScript, RunScriptFromPosition, RunScriptNewTab, RunSelectedQuery,
+    SaveDesign, SaveProps, SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences,
+    SelectAllQueries, SelectToMatchingBracket, ShowExecutionLog, ShowOutline, ShowOutput,
+    ShowVariables, SwapLineUp, TREE_CONTEXT, ToggleBlockComment, ToggleComment, ToggleResultPanel,
+    ToggleWordWrap, TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome,
+    TreeOpen, TreePageDown, TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT,
+    UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -435,6 +436,14 @@ pub(super) const COMMANDS: &[Command] = &[
         "keymap.grid.edit_value",
         &["f2"],
         GridEditValue
+    ),
+    // DBeaver's keyboard-only scheme binds "Show/hide results panel" for the Value panel to
+    // Ctrl+Alt+F2 (its default scheme has no binding for it).
+    grid_command!(
+        "grid.value_panel",
+        "keymap.grid.value_panel",
+        &["ctrl-alt-f2"],
+        GridValuePanel
     ),
     grid_command!(
         "grid.calc_panel",

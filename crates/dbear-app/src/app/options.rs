@@ -762,6 +762,9 @@ impl AppView {
         self.options_grid_inline_enter = self.grid_inline_enter;
         self.options_grid_calc_column_width_by_values = self.grid_calc_column_width_by_values;
         self.set_options_grid_max_column_def_width(self.grid_max_column_def_width.to_string(), cx);
+        self.set_options_grid_value_max_text_kb(self.grid_value_max_text_kb.to_string(), cx);
+        self.options_grid_value_auto_apply = self.grid_value_auto_apply;
+        self.options_grid_value_auto_format = self.grid_value_auto_format;
         self.options_shortcuts = self.shortcuts.clone();
         self.options_preserve_object_search = self.preserve_object_search;
         self.options_restore_session = self.restore_session;
@@ -1651,6 +1654,16 @@ impl AppView {
         if let Ok(width) = self.options_grid_max_column_def_width.trim().parse::<u32>() {
             self.grid_max_column_def_width = width.min(100);
         }
+        if let Ok(kb) = self.options_grid_value_max_text_kb.trim().parse::<u32>() {
+            let (min, max) = dbear_config::VALUE_MAX_TEXT_KB_RANGE;
+            self.grid_value_max_text_kb = if kb == 0 {
+                dbear_config::DEFAULT_VALUE_MAX_TEXT_KB
+            } else {
+                kb.clamp(min, max)
+            };
+        }
+        self.grid_value_auto_apply = self.options_grid_value_auto_apply;
+        self.grid_value_auto_format = self.options_grid_value_auto_format;
         self.shortcuts = self.options_shortcuts.clone();
         self.preserve_object_search = self.options_preserve_object_search;
         self.restore_session = self.options_restore_session;
@@ -4038,6 +4051,46 @@ impl AppView {
             )
             .child(section_label(
                 theme,
+                t!("options.grid.value_viewer_section").to_string(),
+            ))
+            .child(
+                setting_row(
+                    "options-grid-value-max-text-kb",
+                    theme,
+                    t!("options.grid.value_max_text_kb").to_string(),
+                    Some(t!("options.grid.value_max_text_kb_hint").to_string()),
+                    div()
+                        .w(px(80.0))
+                        .flex_none()
+                        .children(self.options_grid_value_max_text_kb_input.clone())
+                        .into_any_element(),
+                    true,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    self.copy_label_menu(t!("options.grid.value_max_text_kb").to_string(), cx),
+                ),
+            )
+            .child(self.grid_toggle_row(
+                theme,
+                "options-grid-value-auto-apply",
+                t!("grid.value.auto_apply").to_string(),
+                t!("options.grid.value_auto_apply_hint").to_string(),
+                self.options_grid_value_auto_apply,
+                |app, value| app.options_grid_value_auto_apply = value,
+                cx,
+            ))
+            .child(self.grid_toggle_row(
+                theme,
+                "options-grid-value-auto-format",
+                t!("grid.value.auto_format").to_string(),
+                t!("options.grid.value_auto_format_hint").to_string(),
+                self.options_grid_value_auto_format,
+                |app, value| app.options_grid_value_auto_format = value,
+                cx,
+            ))
+            .child(section_label(
+                theme,
                 t!("options.grid.boolean_style_section").to_string(),
             ))
             .child(self.boolean_style_card(cx))
@@ -4402,6 +4455,29 @@ impl AppView {
         self.options_grid_max_column_def_width_input = Some(input);
     }
 
+    /// Stage the value viewer's text limit (KB) and show it in its field (built on first use).
+    fn set_options_grid_value_max_text_kb(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        self.options_grid_value_max_text_kb = value.clone();
+        if let Some(input) = self.options_grid_value_max_text_kb_input.clone() {
+            input.update(cx, |input, cx| input.set_text(value, cx));
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let input = cx.new(move |cx| {
+            TextInput::new(theme, value, TextInputOptions::default(), cx).on_change(Rc::new(
+                move |text, _window, cx| {
+                    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                    let _ = weak.update(cx, |app, cx| {
+                        app.options_grid_value_max_text_kb = digits;
+                        cx.notify();
+                    });
+                },
+            ))
+        });
+        self.options_grid_value_max_text_kb_input = Some(input);
+    }
+
     /// The 编辑器 page: a live preview plus the editor settings.
     fn options_editor_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -4664,6 +4740,21 @@ impl AppView {
                 .trim()
                 .parse::<u32>()
                 .is_ok_and(|width| width.min(100) != self.grid_max_column_def_width)
+            || self
+                .options_grid_value_max_text_kb
+                .trim()
+                .parse::<u32>()
+                .is_ok_and(|kb| {
+                    let (min, max) = dbear_config::VALUE_MAX_TEXT_KB_RANGE;
+                    let applied = if kb == 0 {
+                        dbear_config::DEFAULT_VALUE_MAX_TEXT_KB
+                    } else {
+                        kb.clamp(min, max)
+                    };
+                    applied != self.grid_value_max_text_kb
+                })
+            || self.options_grid_value_auto_apply != self.grid_value_auto_apply
+            || self.options_grid_value_auto_format != self.grid_value_auto_format
             || self.options_shortcuts != self.shortcuts
             || self.options_preserve_object_search != self.preserve_object_search
             || self.options_restore_session != self.restore_session
@@ -4771,6 +4862,12 @@ impl AppView {
                     this.options_grid_inline_enter = false;
                     this.options_grid_calc_column_width_by_values = false;
                     this.set_options_grid_max_column_def_width("30".to_string(), cx);
+                    this.set_options_grid_value_max_text_kb(
+                        dbear_config::DEFAULT_VALUE_MAX_TEXT_KB.to_string(),
+                        cx,
+                    );
+                    this.options_grid_value_auto_apply = true;
+                    this.options_grid_value_auto_format = false;
                     this.options_shortcuts.clear();
                     this.options_preserve_object_search = true;
                     this.options_restore_session = true;

@@ -378,7 +378,7 @@ impl GridView {
             return;
         };
         // Reordering rows changes every row index; the value viewer's row address is stale.
-        self.value_editor = None;
+        self.detach_value_editor();
         if order.len() != self.state.rows.len() {
             return;
         }

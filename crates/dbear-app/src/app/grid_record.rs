@@ -993,9 +993,8 @@ impl GridView {
         if self.cell_editor.is_some() {
             self.commit_editor(cx);
         }
-        if self.value_editor.is_some() {
-            self.save_value_editor(window, cx);
-        }
+        // The value viewer panel keeps showing in record view too (DBeaver's panel works for
+        // both presentations); its cell addresses stay logical, so it follows the record cursor.
         // Complex child rows exist only in the spreadsheet view; record view addresses base
         // records (DBeaver's record mode expands complex values per field instead). A selected
         // child row collapses onto its owning data row.
@@ -2954,6 +2953,9 @@ impl GridView {
                 .on_action(cx.listener(|this, _: &GridEditValue, window, cx| {
                     this.open_value_editor(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridValuePanel, window, cx| {
+                    this.toggle_value_panel(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &GridCalcPanel, window, cx| {
                     this.toggle_calc_panel(window, cx)
                 }))
@@ -3100,6 +3102,7 @@ impl GridView {
             this.grid_hscroll_drag(event, cx);
             this.grid_vscroll_drag(event, cx);
             this.field_filter_drag_move(event, cx);
+            this.value_resize_drag(event, cx);
         }))
         .on_mouse_up(
             MouseButton::Left,
@@ -3110,6 +3113,7 @@ impl GridView {
                     this.field_filter_drag = None;
                     cx.notify();
                 }
+                this.value_resize_end(cx);
                 if h || v {
                     cx.notify();
                 }

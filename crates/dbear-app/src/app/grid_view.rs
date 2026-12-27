@@ -292,7 +292,7 @@ impl GridView {
             self.enum_menu = None;
             self.fill_drag = None;
             self.column_resize = None;
-            self.value_editor = None;
+            self.detach_value_editor();
             self.cell_press = None;
             self.complex_cache.borrow_mut().clear();
         }
@@ -395,6 +395,10 @@ impl GridView {
             cell_press_reselect: false,
             fill_drag: None,
             value_editor: None,
+            value_apply_undo: None,
+            value_resize: None,
+            value_views_local: BTreeMap::new(),
+            value_menu_anchors: Rc::new(RefCell::new(grid_value::ValueMenuAnchors::default())),
             calc: grid_calc::CalcPanel::default(),
             grouping: grid_grouping::GroupingPanel::default(),
             record_view: None,
@@ -3452,6 +3456,9 @@ impl Render for GridView {
                 .on_action(cx.listener(|this, _: &GridEditValue, window, cx| {
                     this.open_value_editor(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridValuePanel, window, cx| {
+                    this.toggle_value_panel(window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &GridFind, window, cx| this.open_find(window, cx)))
                 .on_action(cx.listener(|this, _: &GridCalcPanel, window, cx| {
                     this.toggle_calc_panel(window, cx)
@@ -3669,6 +3676,7 @@ impl Render for GridView {
             this.grid_column_drag(event, cx);
             this.field_filter_drag_move(event, cx);
             this.column_header_drag_move(event, cx);
+            this.value_resize_drag(event, cx);
         }))
         .on_mouse_up(
             MouseButton::Left,
@@ -3681,6 +3689,7 @@ impl Render for GridView {
                     cx.notify();
                 }
                 this.finish_column_header_drag(cx);
+                this.value_resize_end(cx);
                 if h || v || c {
                     cx.notify();
                 }

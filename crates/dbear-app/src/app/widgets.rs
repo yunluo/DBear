@@ -1630,6 +1630,94 @@ impl AppView {
                             })),
                     );
             }
+            // The value viewer's 显示为 menu (DBeaver's ContentTypeSwitchAction): the applicable
+            // representations (a radio list; the current one is checked), then the editor
+            // settings DBeaver's AbstractTextPanelEditor.contributeSettings adds.
+            ContextTarget::GridValueViewAs { grid_id } => {
+                let grid_id = *grid_id;
+                let grid = self
+                    .grids
+                    .iter()
+                    .find(|grid| grid.read(cx).state.id == grid_id)
+                    .cloned();
+                if let Some(grid) = grid {
+                    // Read the editor settings off `self`: the menu is built during AppView's
+                    // own render, where reading the AppView entity back would panic.
+                    let (_, wrap, auto_format, minify) = self.value_viewer_settings();
+                    if let Some(model) =
+                        grid.read(cx).value_view_as_model(wrap, auto_format, minify)
+                    {
+                        for (view, _) in model.applicable {
+                            let item = PopupMenuItem::new(t!(view.label_key()).to_string())
+                                .checked(view == model.current);
+                            items = items.child(if view == model.current {
+                                item
+                            } else {
+                                item.on_click(Self::grid_menu_action(&grid, move |grid, cx| {
+                                    grid.set_value_view(view, cx)
+                                }))
+                            });
+                        }
+                        if model.text_editor {
+                            items = items.child(PopupMenuItem::separator());
+                            let toggles = [
+                                (grid_value::ValueViewSetting::WordWrap, model.wrap, true),
+                                (
+                                    grid_value::ValueViewSetting::AutoFormat,
+                                    model.auto_format,
+                                    true,
+                                ),
+                                (
+                                    grid_value::ValueViewSetting::Minify,
+                                    model.minify,
+                                    model.json,
+                                ),
+                            ];
+                            for (setting, checked, shown) in toggles {
+                                if !shown {
+                                    continue;
+                                }
+                                items = items.child(
+                                    PopupMenuItem::new(t!(setting.label_key()).to_string())
+                                        .checked(checked)
+                                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                                            this.context_menu = None;
+                                            this.set_value_view_setting(setting, !checked, cx);
+                                        })),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            // The value viewer's 保存 menu (DBeaver's SaveValueAction): 保存, then the
+            // 自动应用值 check box (RS_EDIT_AUTO_UPDATE_VALUE).
+            ContextTarget::GridValueSave { grid_id } => {
+                let grid_id = *grid_id;
+                let grid = self
+                    .grids
+                    .iter()
+                    .find(|grid| grid.read(cx).state.id == grid_id)
+                    .cloned();
+                if let Some(grid) = grid {
+                    let auto_apply = self.grid_value_auto_apply;
+                    items = items
+                        .child(
+                            PopupMenuItem::new(t!("grid.value.save").to_string()).on_click(
+                                Self::grid_menu_action(&grid, |grid, cx| grid.value_panel_save(cx)),
+                            ),
+                        )
+                        .child(PopupMenuItem::separator())
+                        .child(
+                            PopupMenuItem::new(t!("grid.value.auto_apply").to_string())
+                                .checked(auto_apply)
+                                .on_click(cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.set_value_auto_apply(!auto_apply, cx);
+                                })),
+                        );
+                }
+            }
             ContextTarget::Grid { grid_id, cell } => {
                 let grid_id = *grid_id;
                 let cell = *cell;
@@ -2262,6 +2350,18 @@ impl AppView {
                         )
                     } else {
                         self.context_item_disabled("grid-ctx-calc", calc_label)
+                    });
+                    let value_label = t!("grid.value.title").to_string();
+                    layout = layout.child(if !grid.read(cx).state.all_columns.is_empty() {
+                        self.context_item(
+                            "grid-ctx-value-panel",
+                            value_label.clone(),
+                            Self::grid_window_menu_action(&grid, |grid, window, cx| {
+                                grid.toggle_value_panel(window, cx)
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled("grid-ctx-value-panel", value_label)
                     });
                     items = items.child(self.grid_submenu_item(
                         t!("grid.context.layout").to_string(),
