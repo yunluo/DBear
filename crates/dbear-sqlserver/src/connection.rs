@@ -18,7 +18,8 @@ use tiberius::{QueryItem, Row, ToSql, TokenInfo};
 use crate::driver::map_query_error;
 use crate::helpers::{
     decode_cell, filter_clause, is_dml, leading_keyword, order_clause, qualified_name,
-    quote_identifier, quote_literal, render_literal, returns_result_set, split_statements,
+    quote_identifier, quote_literal, render_literal, returns_result_set, seek_clause,
+    split_statements,
 };
 use crate::pool::{ConnectionManager, SqlClient};
 use crate::user;
@@ -725,7 +726,7 @@ impl Connection for SqlServerConnection {
         let columns = self.columns(database, table).await?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let qualified = qualified_name(database, &schema, &bare);
-        let (where_clause, filter_values) = filter_clause(&page.filter);
+        let (filter_where, filter_values) = filter_clause(&page.filter);
         let filter_params: Vec<Option<String>> = filter_values.into_iter().map(Some).collect();
 
         let total_rows = if page.skip_total {
@@ -733,7 +734,7 @@ impl Connection for SqlServerConnection {
         } else {
             self.scalar_text(
                 None,
-                &format!("SELECT COUNT(*) FROM {qualified}{where_clause}"),
+                &format!("SELECT COUNT(*) FROM {qualified}{filter_where}"),
                 &filter_params,
             )
             .await
@@ -742,23 +743,42 @@ impl Connection for SqlServerConnection {
             .and_then(|value| value.parse::<u64>().ok())
         };
 
+        let mut params = filter_params.clone();
+        let seek_clause = seek_clause(&page.seek, &mut params);
+        let where_clause = match (filter_where.is_empty(), seek_clause.is_empty()) {
+            (false, false) => format!("{filter_where} AND {seek_clause}"),
+            (false, true) => filter_where.clone(),
+            (true, false) => format!(" WHERE {seek_clause}"),
+            (true, true) => String::new(),
+        };
+
         // `OFFSET ... FETCH` requires an `ORDER BY`. An unsorted page uses a constant order so
         // SQL Server does not sort the table before taking the first page (DBeaver's default
         // `OrderingPolicy.DEFAULT`; ODBC SQL Server uses the same trick). Ordering by the
         // primary key could force a sort on a large or partitioned table.
         let order = page_order(&page);
 
-        let sql = format!(
-            "SELECT * FROM {qualified}{where_clause}{order} \
-             OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
-            page.offset(),
-            page.page_size
-        );
+        let sql = if page.seek.is_empty() {
+            format!(
+                "SELECT * FROM {qualified}{where_clause}{order} \
+                 OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
+                page.offset(),
+                page.page_size
+            )
+        } else {
+            // A keyset page needs no OFFSET: the seek predicate positions it (a deep page no
+            // longer scans every row before it).
+            format!(
+                "SELECT * FROM {qualified}{where_clause}{order} \
+                 FETCH NEXT {} ROWS ONLY",
+                page.page_size
+            )
+        };
         // A table page's size is the page request's own bound (`OFFSET … FETCH NEXT`), not the
         // query editor's row cap: the editor limit used to silently truncate larger pages (e.g.
         // 获取所有数据 at 200,000 rows) and make the grid believe the table had ended.
         let mut client = self.acquire().await?;
-        let result = run_statement_with_limit(&mut client, &sql, &filter_params, 0).await?;
+        let result = run_statement_with_limit(&mut client, &sql, &params, 0).await?;
 
         Ok(TablePage {
             columns,

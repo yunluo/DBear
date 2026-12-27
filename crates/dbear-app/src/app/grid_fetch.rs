@@ -212,6 +212,65 @@ impl GridView {
         self.start_segment_fetch(loaded, requested, cx);
     }
 
+    /// The keyset seek key for the next segment (DBeaver has no keyset — it re-reads a growing
+    /// window from offset 0 by default; the offset page is DBear's fallback): the last loaded
+    /// row's sort values followed by the primary-key tie-breakers, as `(column, value)` pairs.
+    /// Empty when keyset paging does not apply: no user sort, no primary key, virtual-column
+    /// sorting (rows are re-sorted client-side and a server seek would disagree), or a `NULL`
+    /// in the last row's key values (a tuple comparison cannot place NULLs portably).
+    pub(super) fn seek_key(
+        &self,
+        order_by: &[dbear_core::SortColumn],
+    ) -> Vec<(String, Option<String>)> {
+        if order_by.is_empty() || !self.is_table_segment_grid() {
+            return Vec::new();
+        }
+        let natural = if self.state.all_columns.is_empty() {
+            &self.state.columns
+        } else {
+            &self.state.all_columns
+        };
+        if self
+            .virtual_sort_order(self.state.rows.as_slice(), natural)
+            .is_some()
+        {
+            return Vec::new();
+        }
+        let Some(last) = self.state.rows.last() else {
+            return Vec::new();
+        };
+        let mut columns: Vec<String> = order_by.iter().map(|sort| sort.column.clone()).collect();
+        for column in natural.iter().filter(|column| column.primary_key) {
+            if !columns.contains(&column.name) {
+                columns.push(column.name.clone());
+            }
+        }
+        if columns.len() <= order_by.len() {
+            // No tie-breaker: rows sharing sort values cannot be positioned by a seek.
+            return Vec::new();
+        }
+        let mut seek = Vec::with_capacity(columns.len());
+        for name in &columns {
+            // Column name -> display position -> natural (row) index -> the cell's edit value.
+            let Some(display) = self
+                .state
+                .columns
+                .iter()
+                .position(|column| &column.name == name)
+            else {
+                return Vec::new();
+            };
+            let Some(value) = last
+                .get(self.state.source_col(display))
+                .and_then(|value| value.as_edit_value())
+            else {
+                return Vec::new();
+            };
+            seek.push((name.clone(), Some(value)));
+        }
+        seek
+    }
+
     fn start_segment_fetch(&mut self, offset: u64, requested: u64, cx: &mut Context<'_, Self>) {
         let connection = self.state.connection.clone();
         let database = self.state.database.clone();
@@ -219,6 +278,7 @@ impl GridView {
         let order_by = self.state.sort_columns();
         let filter = self.state.filter_conditions();
         let fetch_filter = filter.clone();
+        let seek = self.seek_key(&order_by);
         let runtime = self.runtime.clone();
         let epoch = self.load_epoch;
         let started = std::time::Instant::now();
@@ -235,7 +295,8 @@ impl GridView {
                                 .with_offset(offset)
                                 .with_order_by(order_by)
                                 .with_filter(fetch_filter)
-                                .with_skip_total(true),
+                                .with_skip_total(true)
+                                .with_seek(seek),
                         )
                         .await
                 })

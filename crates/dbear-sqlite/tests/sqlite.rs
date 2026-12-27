@@ -552,3 +552,125 @@ async fn apply_row_changes_is_atomic_and_locks_optimistically() {
     connection.close().await.unwrap();
     let _ = std::fs::remove_file(&path);
 }
+
+/// Keyset (seek) paging over a sorted table: a `ORDER BY name` page whose sort values repeat
+/// cannot be positioned by OFFSET (rows would repeat or vanish across pages); the seek tuple
+/// carries the primary key as a tie-breaker, so consecutive pages cover every row exactly once —
+/// the deep-page shape the grid's segment loading relies on.
+#[tokio::test]
+async fn seek_pages_walk_a_sorted_table_without_repeats() {
+    let path = std::env::temp_dir().join(format!(
+        "dbear-sqlite-seek-{}-{:?}.db",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    std::fs::File::create(&path).expect("create the test database file");
+    let path = path.to_string_lossy().into_owned();
+
+    let connection = SqliteDriver::new()
+        .connect(&config(&path))
+        .await
+        .expect("connect");
+    connection
+        .execute_query(
+            None,
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)",
+        )
+        .await
+        .expect("create table");
+    // Twelve rows, only two distinct sort values: without a tie-breaker an OFFSET page over
+    // `ORDER BY name` is not even well-defined.
+    connection
+        .execute_query(
+            None,
+            "INSERT INTO items (id, name) VALUES (1,'a'),(2,'b'),(3,'a'),(4,'b'),(5,'a'),(6,'b'),\
+             (7,'a'),(8,'b'),(9,'a'),(10,'b'),(11,'a'),(12,'b')",
+        )
+        .await
+        .expect("insert rows");
+    let order_by = vec![dbear_core::SortColumn {
+        column: "name".to_string(),
+        descending: false,
+    }];
+    let page_size = 5;
+
+    fn integer(cell: &dbear_core::CellValue) -> i64 {
+        match cell {
+            dbear_core::CellValue::Int(value) => *value as i64,
+            dbear_core::CellValue::Text(text) => text.parse::<i64>().expect("integer id"),
+            other => panic!("unexpected integer cell: {other:?}"),
+        }
+    }
+    fn text(cell: &dbear_core::CellValue) -> String {
+        match cell {
+            dbear_core::CellValue::Text(text) => text.clone(),
+            other => panic!("unexpected text cell: {other:?}"),
+        }
+    }
+
+    let mut seen: Vec<i64> = Vec::new();
+    let mut seek: Vec<(String, Option<String>)> = Vec::new();
+    for page_index in 0..3 {
+        let page = connection
+            .fetch_page(
+                "main",
+                "items",
+                dbear_core::PageRequest::new(page_index, page_size)
+                    .with_order_by(order_by.clone())
+                    .with_seek(seek.clone()),
+            )
+            .await
+            .expect("fetch the page");
+        for row in &page.rows {
+            seen.push(integer(&row[0]));
+        }
+        let Some(last) = page.rows.last() else {
+            break;
+        };
+        // The next page seeks from the last row's sort value plus the id tie-breaker.
+        seek = vec![
+            ("name".to_string(), Some(text(&last[1]))),
+            ("id".to_string(), Some(integer(&last[0]).to_string())),
+        ];
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        (1..=12).collect::<Vec<_>>(),
+        "three seek pages cover every row exactly once"
+    );
+
+    // A seek page honours the table's filter too (combined with the seek predicate).
+    let page = connection
+        .fetch_page(
+            "main",
+            "items",
+            dbear_core::PageRequest::new(1, page_size)
+                .with_order_by(order_by.clone())
+                .with_filter(vec![dbear_core::FilterNode::Condition(
+                    dbear_core::FilterCondition {
+                        column: "id".to_string(),
+                        operator: dbear_core::FilterOperator::LessThan,
+                        value: "10".to_string(),
+                        value2: String::new(),
+                        values: Vec::new(),
+                        conjunction: dbear_core::FilterConjunction::And,
+                        enabled: true,
+                    },
+                )])
+                .with_seek(vec![
+                    ("name".to_string(), Some("a".to_string())),
+                    ("id".to_string(), Some("1".to_string())),
+                ]),
+        )
+        .await
+        .expect("a filtered seek page");
+    for row in &page.rows {
+        let id = integer(&row[0]);
+        assert!(id > 1 && id < 10, "filtered seek page row id {id}");
+    }
+
+    connection.close().await.unwrap();
+    let _ = std::fs::remove_file(&path);
+}

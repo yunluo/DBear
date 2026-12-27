@@ -1156,6 +1156,9 @@ impl Connection for OdbcConnection {
         table: &str,
         page: PageRequest,
     ) -> Result<TablePage> {
+        // The keyset seek stays untranslated here: the ODBC gateway spans engines whose tuple
+        // comparison and parameter styles differ (Access, MySQL, SQL Server over ODBC, ...), so
+        // a seek page falls back to the offset page.
         let table = self.qualify(database, table);
         let page_size = page.page_size.max(1);
         let offset = page.offset();

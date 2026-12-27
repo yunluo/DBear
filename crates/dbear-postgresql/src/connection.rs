@@ -21,7 +21,7 @@ use sqlx::{Postgres, pool::PoolConnection};
 
 use crate::helpers::{
     build_fetch_page_sql, decode_text_cell_with_type, filter_clause, format_type_decoder, qualify,
-    quote_identifier, split_qualified, split_statements,
+    quote_identifier, seek_clause, split_qualified, split_statements,
 };
 
 /// The largest number of lazily-created (non-default) per-database pools kept alive at once.
@@ -840,15 +840,23 @@ impl Connection for PostgresConnection {
         let columns = self.columns(database, table).await?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let qualified = qualify(&schema, &bare);
-        let (where_clause, binds) = filter_clause(&page.filter, &columns);
+        let (filter_where, mut binds) = filter_clause(&page.filter, &columns);
+        let filter_binds = binds.clone();
+        let seek = seek_clause(&page.seek, &columns, &mut binds);
+        let where_clause = match (filter_where.is_empty(), seek.is_empty()) {
+            (false, false) => format!("{filter_where} AND {seek}"),
+            (false, true) => filter_where.clone(),
+            (true, false) => format!(" WHERE {seek}"),
+            (true, true) => String::new(),
+        };
 
         let total_rows = if page.skip_total {
             None
         } else {
             self.scalar_i64(
                 database,
-                &format!("SELECT count(*) FROM {qualified}{where_clause}"),
-                &binds,
+                &format!("SELECT count(*) FROM {qualified}{filter_where}"),
+                &filter_binds,
             )
             .await
             .ok()

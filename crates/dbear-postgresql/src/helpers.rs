@@ -360,11 +360,20 @@ pub(crate) fn build_fetch_page_sql(
     // the first page whenever the planner does not pick the key's index scan.
     let order = order_clause(page, Some(TABLE_ALIAS));
 
-    format!(
-        "SELECT {projection} FROM {qualified} AS {TABLE_ALIAS}{where_clause}{order} LIMIT {} OFFSET {}",
-        page.page_size,
-        page.offset()
-    )
+    if page.seek.is_empty() {
+        format!(
+            "SELECT {projection} FROM {qualified} AS {TABLE_ALIAS}{where_clause}{order} LIMIT {} OFFSET {}",
+            page.page_size,
+            page.offset()
+        )
+    } else {
+        // A keyset page needs no OFFSET: the seek predicate positions it (a deep page no longer
+        // scans every row before it).
+        format!(
+            "SELECT {projection} FROM {qualified} AS {TABLE_ALIAS}{where_clause}{order} LIMIT {}",
+            page.page_size
+        )
+    }
 }
 
 /// The `ORDER BY` clause for a page, or an empty string when unsorted. When `qualifier` is
@@ -374,7 +383,7 @@ pub(crate) fn order_clause(page: &PageRequest, qualifier: Option<&str>) -> Strin
     if page.order_by.is_empty() {
         return String::new();
     }
-    let terms = page
+    let mut terms = page
         .order_by
         .iter()
         .map(|sort| {
@@ -385,9 +394,49 @@ pub(crate) fn order_clause(page: &PageRequest, qualifier: Option<&str>) -> Strin
             };
             format!("{target} {}", if sort.descending { "DESC" } else { "ASC" })
         })
+        .collect::<Vec<_>>();
+    // A keyset page's tuple comparison needs a total order: the seek columns that are not
+    // already sort columns (the primary-key tie-breakers) join the ORDER BY ascending.
+    for column in page.tie_breaker_columns() {
+        let column = quote_identifier(column);
+        let target = match qualifier {
+            Some(q) => format!("{q}.{column}"),
+            None => column,
+        };
+        terms.push(format!("{target} ASC"));
+    }
+    format!(" ORDER BY {}", terms.join(", "))
+}
+
+/// The keyset predicate `(c1, c2) > (CAST($n AS t1), …)` for a seek page, appending its binds
+/// with each value cast to its column's type (the same placeholder scheme the filter uses).
+/// Empty when there is no seek key or any seek value is `NULL` (the grid falls back to the
+/// offset page for NULL keys, so the tuple comparison stays total).
+pub(crate) fn seek_clause(
+    seek: &[(String, Option<String>)],
+    columns: &[ColumnInfo],
+    values: &mut Vec<String>,
+) -> String {
+    if seek.is_empty() || seek.iter().any(|(_, value)| value.is_none()) {
+        return String::new();
+    }
+    let left = seek
+        .iter()
+        .map(|(column, _)| quote_identifier(column))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(" ORDER BY {terms}")
+    let right = seek
+        .iter()
+        .map(|(column, value)| {
+            cast_placeholder(
+                values,
+                value.clone().unwrap_or_default(),
+                column_type(columns, column),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("({left}) > ({right})")
 }
 
 /// Translate the filter tree into a `WHERE` fragment plus its ordered bind values. Every value is

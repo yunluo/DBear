@@ -456,7 +456,7 @@ pub(crate) fn order_clause(page: &PageRequest) -> String {
     if page.order_by.is_empty() {
         return String::new();
     }
-    let terms = page
+    let mut terms = page
         .order_by
         .iter()
         .map(|sort| {
@@ -466,9 +466,46 @@ pub(crate) fn order_clause(page: &PageRequest) -> String {
                 if sort.descending { "DESC" } else { "ASC" }
             )
         })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(" ORDER BY {terms}")
+        .collect::<Vec<_>>();
+    // A keyset page's chained comparison needs a total order: the seek columns that are not
+    // already sort columns (the primary-key tie-breakers) join the ORDER BY ascending.
+    for column in page.tie_breaker_columns() {
+        terms.push(format!("{} ASC", quote_identifier(column)));
+    }
+    format!(" ORDER BY {}", terms.join(", "))
+}
+
+/// The keyset predicate for SQL Server, which has no tuple comparison: the chained form
+/// `(c1 > @P1 OR (c1 = @P1 AND c2 > @P2))`, appending its `@Pn` params. Empty when there is no
+/// seek key or any seek value is `NULL` (the grid falls back to the offset page), so the
+/// comparison stays total.
+pub(crate) fn seek_clause(
+    seek: &[(String, Option<String>)],
+    params: &mut Vec<Option<String>>,
+) -> String {
+    if seek.is_empty() || seek.iter().any(|(_, value)| value.is_none()) {
+        return String::new();
+    }
+    let mut placeholders: Vec<(String, String)> = Vec::with_capacity(seek.len());
+    for (column, value) in seek {
+        let placeholder = format!("@P{}", params.len() + 1);
+        params.push(value.clone());
+        placeholders.push((quote_identifier(column), placeholder));
+    }
+    let mut inner = {
+        let (column, placeholder) = placeholders.last().expect("non-empty seek");
+        format!("{column} > {placeholder}")
+    };
+    for level in (0..placeholders.len() - 1).rev() {
+        let (column, placeholder) = &placeholders[level];
+        let equals = placeholders[..=level]
+            .iter()
+            .map(|(column, placeholder)| format!("{column} = {placeholder}"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        inner = format!("{column} > {placeholder} OR ({equals} AND ({inner}))");
+    }
+    format!("({inner})")
 }
 
 /// Translate the filter tree into a `WHERE` fragment plus its ordered bind values.

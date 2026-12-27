@@ -794,6 +794,13 @@ pub struct PageRequest {
     /// A streaming walk that only needs the rows can skip the engine's `COUNT(*)`. The default
     /// keeps the total available for the grid's status bar.
     pub skip_total: bool,
+    /// Keyset-paging seek key: the previous page's last row's `ORDER BY`-relevant values, as
+    /// `(column, value)` pairs in the same order the driver builds its keyset predicate from
+    /// (the sort columns followed by the primary-key tie-breakers). A non-empty seek turns the
+    /// page into `WHERE <key tuple> > <seek values>` (`LIMIT` without an `OFFSET`), so a deep
+    /// page no longer scans every row before it. Empty (or absent on engines whose dialect does
+    /// not build a keyset predicate) keeps the offset page.
+    pub seek: Vec<(String, Option<String>)>,
 }
 
 impl PageRequest {
@@ -805,12 +812,35 @@ impl PageRequest {
             order_by: Vec::new(),
             filter: Vec::new(),
             skip_total: false,
+            seek: Vec::new(),
         }
     }
 
     pub fn with_order_by(mut self, order_by: Vec<SortColumn>) -> Self {
         self.order_by = order_by;
         self
+    }
+
+    /// Turn the page into a keyset read starting just after the previous page's last row
+    /// (the grid passes the sort columns plus the primary-key tie-breakers, values taken from
+    /// that row).
+    pub fn with_seek(mut self, seek: Vec<(String, Option<String>)>) -> Self {
+        self.seek = seek;
+        self
+    }
+
+    /// The keyset tie-breaker columns: the seek columns that are not already sort columns (the
+    /// primary key), in seek order. A keyset page's tuple comparison needs a total order, so a
+    /// driver appends these, ascending, to the `ORDER BY`.
+    pub fn tie_breaker_columns(&self) -> Vec<&str> {
+        if self.seek.is_empty() {
+            return Vec::new();
+        }
+        self.seek
+            .iter()
+            .map(|(column, _)| column.as_str())
+            .filter(|column| !self.order_by.iter().any(|sort| &sort.column == column))
+            .collect()
     }
 
     /// Skip the `COUNT(*)` a normal page uses for its status line.

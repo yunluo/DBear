@@ -467,6 +467,43 @@ fn run_query(connection: &OracleRawConnection, sql: &str, statement: &str) -> Re
     })
 }
 
+/// The keyset predicate for Oracle, which has no tuple comparison: the chained form
+/// `(c1 > :1 OR (c1 = :1 AND c2 > :2))`, appending typed binds the way the key clauses do.
+/// Empty when there is no seek key or any seek value is `NULL` (the grid falls back to the
+/// offset page), so the comparison stays total.
+fn oracle_seek_clause(
+    seek: &[(String, Option<String>)],
+    columns: &[ColumnInfo],
+    binds: &mut Vec<OracleBind>,
+) -> String {
+    if seek.is_empty() || seek.iter().any(|(_, value)| value.is_none()) {
+        return String::new();
+    }
+    let mut placeholders: Vec<(String, String)> = Vec::with_capacity(seek.len());
+    for (column, value) in seek {
+        let data_type = column_type(columns, column);
+        push_bind(binds, value.clone().unwrap_or_default().as_str(), data_type);
+        placeholders.push((
+            quote_identifier(column),
+            bind_expression(binds.len(), data_type),
+        ));
+    }
+    let mut inner = {
+        let (column, expression) = placeholders.last().expect("non-empty seek");
+        format!("{column} > {expression}")
+    };
+    for level in (0..placeholders.len() - 1).rev() {
+        let (column, expression) = &placeholders[level];
+        let equals = placeholders[..=level]
+            .iter()
+            .map(|(column, expression)| format!("{column} = {expression}"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        inner = format!("{column} > {expression} OR ({equals} AND ({inner}))");
+    }
+    format!("({inner})")
+}
+
 /// The `WHERE` fragment for a set of key columns, appending binds (a `None` key becomes `IS NULL`).
 fn key_clause(
     keys: &[(String, Option<String>)],
@@ -884,13 +921,13 @@ impl Connection for OracleConnection {
         let columns = self.columns(database, table).await?;
         let (schema, bare) = self.resolve(table);
         let qualified = qualify(&schema, &bare);
-        let (where_clause, binds) = filter_clause(&page.filter, &columns);
+        let (filter_where, binds) = filter_clause(&page.filter, &columns);
 
         let total_rows = if page.skip_total {
             None
         } else {
             self.scalar_i64(
-                &format!("SELECT count(*) FROM {qualified}{where_clause}"),
+                &format!("SELECT count(*) FROM {qualified}{filter_where}"),
                 binds.clone(),
             )
             .await
@@ -900,10 +937,22 @@ impl Connection for OracleConnection {
 
         let page_size = page.page_size.max(1);
         let offset = page.offset();
-        let filter_sql = where_clause.clone();
-        let page_binds = binds.clone();
+        let mut page_binds = binds.clone();
+        let seek_sql = oracle_seek_clause(&page.seek, &columns, &mut page_binds);
+        let filter_sql = match (filter_where.is_empty(), seek_sql.is_empty()) {
+            (false, false) => format!("{filter_where} AND {seek_sql}"),
+            (false, true) => filter_where.clone(),
+            (true, false) => format!(" WHERE {seek_sql}"),
+            (true, true) => String::new(),
+        };
         let columns_for_order = columns.clone();
-        let explicit_order = order_clause(&page.order_by);
+        // A keyset page's chained comparison needs a total order: the seek columns that are not
+        // already sort columns (the primary-key tie-breakers) join the ORDER BY ascending.
+        let mut explicit_order = order_clause(&page.order_by);
+        for column in page.tie_breaker_columns() {
+            explicit_order.push_str(&format!(", {} ASC", quote_identifier(column)));
+        }
+        let page_seek = !page.seek.is_empty();
 
         let (rows, row_keys) = self
             .with_conn(move |connection| {
@@ -936,10 +985,19 @@ impl Connection for OracleConnection {
                 } else {
                     select_list
                 };
-                let sql = format!(
-                    "SELECT {select_columns} FROM {qualified}{filter_sql}{explicit_order} \
-                     OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
-                );
+                let sql = if page_seek {
+                    // A keyset page needs no OFFSET: the seek predicate positions it (a deep
+                    // page no longer scans every row before it).
+                    format!(
+                        "SELECT {select_columns} FROM {qualified}{filter_sql}{explicit_order} \
+                         FETCH NEXT {page_size} ROWS ONLY"
+                    )
+                } else {
+                    format!(
+                        "SELECT {select_columns} FROM {qualified}{filter_sql}{explicit_order} \
+                         OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+                    )
+                };
                 let refs = value_refs(&page_binds);
                 let cursor = connection.query(&sql, &refs).map_err(map_query_error)?;
                 let mut rows = Vec::new();

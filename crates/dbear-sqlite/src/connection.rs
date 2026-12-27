@@ -496,26 +496,43 @@ impl Connection for SqliteConnection {
     ) -> Result<TablePage> {
         let columns = self.columns(database, table).await?;
         let qualified = quote_identifier(table);
-        let (where_clause, binds) = filter_clause(&page.filter);
+        let (filter_where, filter_binds) = filter_clause(&page.filter);
+        let mut binds = filter_binds.clone();
+        let seek_clause = seek_clause(&page.seek, &mut binds);
+        let where_clause = match (filter_where.is_empty(), seek_clause.is_empty()) {
+            (false, false) => format!("{filter_where} AND {seek_clause}"),
+            (false, true) => filter_where.clone(),
+            (true, false) => format!(" WHERE {seek_clause}"),
+            (true, true) => String::new(),
+        };
         let order = order_clause(&page);
 
         let total_rows = if page.skip_total {
             None
         } else {
             self.scalar_u64(
-                format!("SELECT COUNT(*) FROM {qualified}{where_clause}"),
-                &binds,
+                format!("SELECT COUNT(*) FROM {qualified}{filter_where}"),
+                &filter_binds,
             )
             .await
             .ok()
         };
 
-        let sql = format!("SELECT * FROM {qualified}{where_clause}{order} LIMIT ? OFFSET ?");
+        let sql = if page.seek.is_empty() {
+            format!("SELECT * FROM {qualified}{where_clause}{order} LIMIT ? OFFSET ?")
+        } else {
+            // A keyset page needs no OFFSET: the seek predicate positions it (a deep page no
+            // longer scans every row before it).
+            format!("SELECT * FROM {qualified}{where_clause}{order} LIMIT ?")
+        };
         let mut query = sqlx::query(AssertSqlSafe(sql));
         for bind in &binds {
             query = query.bind(bind.clone());
         }
-        query = query.bind(page.page_size as i64).bind(page.offset() as i64);
+        query = query.bind(page.page_size as i64);
+        if page.seek.is_empty() {
+            query = query.bind(page.offset() as i64);
+        }
         let mut stream = query.fetch(&self.pool);
         let mut decoded = Vec::new();
         while let Some(row) = stream.try_next().await.map_err(map_query_error)? {
@@ -1763,7 +1780,7 @@ fn order_clause(page: &PageRequest) -> String {
     if page.order_by.is_empty() {
         return String::new();
     }
-    let terms = page
+    let mut terms = page
         .order_by
         .iter()
         .map(|sort| {
@@ -1773,9 +1790,32 @@ fn order_clause(page: &PageRequest) -> String {
                 if sort.descending { "DESC" } else { "ASC" }
             )
         })
+        .collect::<Vec<_>>();
+    // A keyset page's tuple comparison needs a total order: the seek columns that are not
+    // already sort columns (the primary-key tie-breakers) join the ORDER BY ascending.
+    for column in page.tie_breaker_columns() {
+        terms.push(format!("{} ASC", quote_identifier(column)));
+    }
+    format!(" ORDER BY {}", terms.join(", "))
+}
+
+/// The keyset predicate `(c1, c2) > (?, ?)` for a seek page, appending its binds. Empty when
+/// there is no seek key. The grid never sends `NULL` seek values (it falls back to the offset
+/// page), so the tuple comparison stays total.
+fn seek_clause(seek: &[(String, Option<String>)], binds: &mut Vec<String>) -> String {
+    if seek.is_empty() || seek.iter().any(|(_, value)| value.is_none()) {
+        return String::new();
+    }
+    let columns = seek
+        .iter()
+        .map(|(column, _)| quote_identifier(column))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(" ORDER BY {terms}")
+    let placeholders = vec!["?"; seek.len()].join(", ");
+    for (_, value) in seek {
+        binds.push(value.clone().unwrap_or_default());
+    }
+    format!("({columns}) > ({placeholders})")
 }
 
 fn filter_clause(filter: &[FilterNode]) -> (String, Vec<String>) {
