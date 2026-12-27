@@ -2494,10 +2494,18 @@ impl TableDesignView {
         event: &MouseMoveEvent,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.field_selecting
-            || event.pressed_button != Some(MouseButton::Left)
-            || row >= self.schema.columns.len()
-        {
+        if !self.field_selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // A drag released outside the designer never reaches its mouse-up listener; drop the
+            // stale press so a later pointer move cannot keep extending the field selection.
+            self.field_selecting = false;
+            self.field_cell_press = None;
+            self.field_cell_dragged = false;
+            return;
+        }
+        if row >= self.schema.columns.len() {
             return;
         }
         let mut changed = false;

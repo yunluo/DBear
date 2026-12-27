@@ -808,14 +808,17 @@ impl GridView {
             // A header control (funnel/sort badge) can stop mouse-up propagation before the grid's
             // own mouse-up listener clears the press. Once the left button is no longer held, a
             // plain pointer move must drop that stale press instead of turning it into a drag.
-            self.column_header_drag = None;
+            if self.column_header_drag.take().is_some() {
+                cx.notify();
+            }
             return;
         }
         // Scope the borrow so the insert-position lookup can read the grid again.
-        let (current, reorder) = {
+        let (current, reorder, moved_now) = {
             let Some(drag) = self.column_header_drag.as_mut() else {
                 return;
             };
+            let mut moved_now = false;
             if !drag.moved {
                 let dx = (f32::from(event.position.x) - drag.start_x).abs();
                 let dy = (f32::from(event.position.y) - drag.start_y).abs();
@@ -823,8 +826,9 @@ impl GridView {
                     return;
                 }
                 drag.moved = true;
+                moved_now = true;
             }
-            (drag.insert_at, drag.reorder)
+            (drag.insert_at, drag.reorder, moved_now)
         };
         let over_panel = self.grouping.open
             && self.grouping.panel_bounds.borrow().as_ref().is_some_and(
@@ -834,7 +838,7 @@ impl GridView {
                     x >= *left && x <= *right && y >= *top && y <= *bottom
                 },
             );
-        let mut changed = false;
+        let mut changed = moved_now;
         if let Some(drag) = self.column_header_drag.as_mut()
             && drag.grouping_drop != over_panel
         {
