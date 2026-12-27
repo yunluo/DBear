@@ -967,6 +967,15 @@ struct SettingsFile {
     /// The release tag the user asked the automatic check not to report again ("忽略此版本").
     #[serde(default)]
     update_ignored_version: String,
+    /// The connection tree's persisted filter text (DBeaver's `filterText`).
+    #[serde(default)]
+    navigator_filter_text: String,
+    /// The connection tree's filter scope: `"connection"`, `"container"` or `"object"`.
+    #[serde(default)]
+    navigator_filter_type: String,
+    /// Whether the connection tree lists connected connections only.
+    #[serde(default)]
+    navigator_filter_connected: bool,
     /// Version 11's 运行 keystroke. Read so an upgrade keeps it (folded into `shortcuts`), never
     /// written.
     #[serde(default, skip_serializing)]
@@ -1357,6 +1366,15 @@ pub struct AppSettings {
     pub update_auto_check: bool,
     /// Release tag the automatic update check stays quiet about ("忽略此版本").
     pub update_ignored_version: String,
+    /// The connection tree's persisted filter text (DBeaver `NavigatorStatePersister`'s
+    /// `filterText`, restored across restarts).
+    pub navigator_filter_text: String,
+    /// The connection tree's filter scope: `"connection"`, `"container"` or `"object"` (DBeaver's
+    /// `filterType`; the object scope matches tables, procedures and the like).
+    pub navigator_filter_type: String,
+    /// Whether the connection tree lists connected connections only
+    /// (DBeaver's "Show connected only" filter toggle).
+    pub navigator_filter_connected: bool,
 }
 
 impl Default for AppSettings {
@@ -1444,6 +1462,9 @@ impl Default for AppSettings {
             update_repo_url: default_update_repo_url(),
             update_auto_check: true,
             update_ignored_version: String::new(),
+            navigator_filter_text: String::new(),
+            navigator_filter_type: String::new(),
+            navigator_filter_connected: false,
         }
     }
 }
@@ -1947,6 +1968,9 @@ impl ConfigStore {
             update_repo_url: normalize_update_repo_url(&file.update_repo_url),
             update_auto_check: file.update_auto_check,
             update_ignored_version: file.update_ignored_version.trim().to_string(),
+            navigator_filter_text: file.navigator_filter_text,
+            navigator_filter_type: file.navigator_filter_type,
+            navigator_filter_connected: file.navigator_filter_connected,
         })
     }
 
@@ -2036,6 +2060,9 @@ impl ConfigStore {
             update_repo_url: normalize_update_repo_url(&settings.update_repo_url),
             update_auto_check: settings.update_auto_check,
             update_ignored_version: settings.update_ignored_version.trim().to_string(),
+            navigator_filter_text: settings.navigator_filter_text.clone(),
+            navigator_filter_type: settings.navigator_filter_type.clone(),
+            navigator_filter_connected: settings.navigator_filter_connected,
             run_shortcut: None,
             run_selected_shortcut: None,
         };

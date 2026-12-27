@@ -3034,6 +3034,69 @@ const MAIN_TABS: [(MainTab, &str, &str); 6] = [
     (MainTab::Ai, "icons/zap.svg", "main.ai"),
 ];
 
+/// The connection tree filter's scope (DBeaver's `DatabaseNavigatorTreeFilterObjectType`, which
+/// the filter box's leftmost button cycles through). The scope decides which rows the search text
+/// can match: only connections, only containers (库/模式/目录), or objects (表/列/函数/…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(super) enum TreeFilterType {
+    /// Match connection rows by name (DBeaver's "Filter connections by name").
+    Connection,
+    /// Match catalog/database/schema rows by name (DBeaver's "Filter catalogs, databases or
+    /// schemas by name").
+    Container,
+    /// Match data objects (tables, procedures, users, …) by name — the default scope (DBeaver's
+    /// "Filter objects (tables, procedures, users, etc.) by name").
+    #[default]
+    Object,
+}
+
+impl TreeFilterType {
+    /// The next scope in the cycle button's order.
+    fn next(self) -> Self {
+        match self {
+            TreeFilterType::Connection => TreeFilterType::Container,
+            TreeFilterType::Container => TreeFilterType::Object,
+            TreeFilterType::Object => TreeFilterType::Connection,
+        }
+    }
+
+    /// The persisted settings token for this scope.
+    fn key(self) -> &'static str {
+        match self {
+            TreeFilterType::Connection => "connection",
+            TreeFilterType::Container => "container",
+            TreeFilterType::Object => "object",
+        }
+    }
+
+    /// The scope a persisted settings token names; unknown tokens fall back to the default.
+    fn from_key(key: &str) -> Self {
+        match key {
+            "connection" => TreeFilterType::Connection,
+            "container" => TreeFilterType::Container,
+            _ => TreeFilterType::Object,
+        }
+    }
+
+    fn placeholder_key(self) -> &'static str {
+        match self {
+            TreeFilterType::Connection => "navigator.filter.connection",
+            TreeFilterType::Container => "navigator.filter.container",
+            TreeFilterType::Object => "navigator.filter.object",
+        }
+    }
+
+    /// The cycler button's icon for this scope (DBeaver's FILTER_CONNECTIONS / FILTER_CONTAINERS /
+    /// FILTER_OBJECTS, swapped in by `NavigatorHandlerFilterObjectType.updateElement`).
+    fn icon(self) -> &'static str {
+        match self {
+            TreeFilterType::Connection => "icons/filter_connections.svg",
+            TreeFilterType::Container => "icons/filter_containers.svg",
+            TreeFilterType::Object => "icons/filter_objects.svg",
+        }
+    }
+}
+
 /// Default and clamp widths of the drag-resizable side panes.
 pub(super) const SIDEBAR_DEFAULT_WIDTH: f32 = 260.0;
 pub(super) const SIDEBAR_MIN_WIDTH: f32 = 150.0;
@@ -3497,8 +3560,20 @@ pub struct AppView {
     tree_pane: Entity<TreePane>,
     /// The connection tree's search text and its field. Typing filters the tree to matching
     /// connections, databases, schemas and tables (see `sidebar::snapshot_connections`).
+    /// Keystrokes reach the snapshot through the 200ms debounce (DBeaver's `FilteredTree`
+    /// refresh job); the pending job's id lives in `tree_search_job`.
     tree_search: String,
     tree_search_input: Entity<TextInput>,
+    tree_search_job: usize,
+    /// The tree filter's scope (DBeaver's `DatabaseNavigatorTreeFilterObjectType`): which rows the
+    /// search text matches — connections, containers (库/模式) or objects (表/函数/…).
+    tree_filter_type: TreeFilterType,
+    /// Whether the tree lists connected connections only (DBeaver's "Show connected only" toggle).
+    tree_filter_connected: bool,
+    /// Connections whose last attempt failed: their driver mark gains the red error overlay
+    /// (DBeaver's `OVER_ERROR`) until the next attempt succeeds. Keyed by profile id — indexes
+    /// shift whenever the connection list changes.
+    failed_connections: BTreeSet<String>,
     main_tab: MainTab,
     /// The executed statements of this session, newest first (DBeaver's Query Manager log).
     query_history: Vec<QueryHistoryEntry>,
@@ -5155,15 +5230,23 @@ impl AppView {
                     }))
                 })
             },
-            tree_search: String::new(),
+            tree_search: settings.navigator_filter_text.clone(),
+            tree_search_job: 0,
+            tree_filter_type: TreeFilterType::from_key(&settings.navigator_filter_type),
+            tree_filter_connected: settings.navigator_filter_connected,
+            failed_connections: BTreeSet::new(),
             tree_search_input: {
                 let weak = app.clone();
+                let restored = settings.navigator_filter_text.clone();
+                let placeholder =
+                    t!(TreeFilterType::from_key(&settings.navigator_filter_type).placeholder_key())
+                        .to_string();
                 cx.new(move |cx| {
                     TextInput::new(
                         Theme::dark(),
-                        "",
+                        restored,
                         TextInputOptions {
-                            placeholder: t!("sidebar.search").to_string().into(),
+                            placeholder: placeholder.into(),
                             icon: Some("icons/search.svg"),
                             clearable: true,
                             ..Default::default()
@@ -6153,6 +6236,9 @@ impl AppView {
             update_repo_url: self.update_repo_url.clone(),
             update_auto_check: self.update_auto_check,
             update_ignored_version: self.update_ignored_version.clone(),
+            navigator_filter_text: self.tree_search.clone(),
+            navigator_filter_type: self.tree_filter_type.key().to_string(),
+            navigator_filter_connected: self.tree_filter_connected,
         }
     }
 
@@ -6815,6 +6901,10 @@ impl AppView {
         // while it is active an opened database's tables are read even when that database is
         // collapsed (a hit expands it), so those are hashed then too.
         self.tree_search.hash(&mut hasher);
+        // The filter scope/connected toggle decide which rows survive the search, so they are part
+        // of what the snapshot shows (DBeaver's filterType / filterShowConnected).
+        self.tree_filter_type.hash(&mut hasher);
+        self.tree_filter_connected.hash(&mut hasher);
         let searching = !self.tree_search.trim().is_empty();
         // Environment colours change the tree node/subtree backgrounds, so a colour edit must
         // invalidate the cached tree even when nothing else about the connection changed.
@@ -8045,23 +8135,17 @@ fn chevron_spacer() -> AnyElement {
 /// A connection icon, drawn from the driver's descriptor: the engine's mark as a white glyph on a
 /// solid badge. The badge keeps the mark legible on a tinted — environment-coloured — row, which a
 /// bare glyph would blend into.
-fn tree_driver_icon(
-    icon: &'static str,
-    style: DriverIconStyle,
-    badge: u32,
-    connected: bool,
-) -> AnyElement {
+fn tree_driver_icon(icon: &'static str, style: DriverIconStyle, badge: u32) -> AnyElement {
     // DBeaver's navigator shows each driver's full-colour brand mark regardless of the
-    // connection state; the mark is what identifies the engine.
+    // connection state; the mark is what identifies the engine, and the state is carried by the
+    // corner overlay (绿勾/红叉) instead of recolouring the mark.
     if style == DriverIconStyle::FullColor {
         return tree_img(icon).into_any_element();
     }
     let block = match style {
         DriverIconStyle::FullColor => unreachable!(),
-        // Brand marks keep the engine colour only while the connection is open; a closed one uses
-        // the status badge colour (grey) instead of staying colourful.
-        DriverIconStyle::Brand(brand) if connected => brand,
-        DriverIconStyle::Brand(_) | DriverIconStyle::SolidBadge | DriverIconStyle::Plain => badge,
+        DriverIconStyle::Brand(brand) => brand,
+        DriverIconStyle::SolidBadge | DriverIconStyle::Plain => badge,
     };
     div()
         .flex()

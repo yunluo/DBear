@@ -544,6 +544,18 @@ impl Render for SidebarHost {
         let locate_app = self.app.clone();
         let collapse_app = self.app.clone();
         let collapse_sidebar_app = self.app.clone();
+        // The filter box's own controls (DBeaver's `createFilterControls` toolbar): the "show
+        // connected only" toggle and the object-type cycler.
+        let filter_connected_app = self.app.clone();
+        let filter_type_app = self.app.clone();
+        let (filter_connected, filter_type) = match self.app.upgrade() {
+            Some(app) => {
+                let app = app.read(cx);
+                (app.tree_filter_connected, app.tree_filter_type)
+            }
+            None => (false, TreeFilterType::default()),
+        };
+        let filter_type_icon = filter_type.icon();
 
         div()
             .id("sidebar-column")
@@ -659,9 +671,88 @@ impl Render for SidebarHost {
                             .flex()
                             .flex_row()
                             .items_center()
+                            .gap_0p5()
                             .w_full()
                             .h(px(24.0))
-                            .child(div().flex_1().min_w(px(0.0)).h_full().child(search)),
+                            .child(div().flex_1().min_w(px(0.0)).h_full().child(search))
+                            // DBeaver's "Show connected only" toggle
+                            // (`NavigatorHandlerConnectionFilter`): the funnel mark swaps to the
+                            // checked variant while active.
+                            .child(
+                                div()
+                                    .id("sidebar-filter-connected")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(20.0))
+                                    .h_full()
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .when(filter_connected, |style| {
+                                        style.bg(rgb(theme.button_hover_bg))
+                                    })
+                                    .when(!filter_connected, |style| {
+                                        style.hover(move |style| {
+                                            style.bg(rgb(theme.button_hover_bg))
+                                        })
+                                    })
+                                    .on_click(move |_event, _window, cx| {
+                                        if let Some(app) = filter_connected_app.upgrade() {
+                                            app.update(cx, |app, cx| {
+                                                app.toggle_tree_filter_connected(cx)
+                                            });
+                                        }
+                                    })
+                                    .tooltip(ui::text_tooltip(
+                                        t!(if filter_connected {
+                                            "navigator.filter.show_all"
+                                        } else {
+                                            "navigator.filter.show_connected"
+                                        })
+                                        .to_string(),
+                                    ))
+                                    .child(
+                                        img(if filter_connected {
+                                            "icons/filter_connected.svg"
+                                        } else {
+                                            "icons/filter_all.svg"
+                                        })
+                                        .w(px(14.0))
+                                        .h(px(14.0))
+                                        .flex_none(),
+                                    ),
+                            )
+                            // DBeaver's filter-object-type cycler
+                            // (`NavigatorHandlerFilterObjectType`): each click moves the scope on
+                            // connections ▸ containers ▸ objects, swapping the icon and the
+                            // placeholder.
+                            .child(
+                                div()
+                                    .id("sidebar-filter-type")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(20.0))
+                                    .h_full()
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                                    .on_click(move |_event, _window, cx| {
+                                        if let Some(app) = filter_type_app.upgrade() {
+                                            app.update(cx, |app, cx| {
+                                                app.cycle_tree_filter_type(cx)
+                                            });
+                                        }
+                                    })
+                                    .tooltip(ui::text_tooltip(format!(
+                                        "{} ({})",
+                                        t!(filter_type.placeholder_key()),
+                                        t!("navigator.filter.cycle_hint")
+                                    )))
+                                    .child(
+                                        img(filter_type_icon).w(px(14.0)).h(px(14.0)).flex_none(),
+                                    ),
+                            ),
                     ),
             )
             .child(self.render_split(cx))

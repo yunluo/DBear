@@ -355,6 +355,22 @@ impl AssetSource for Assets {
             "icons/events.svg" => Some(include_bytes!("../assets/icons/events.svg")),
             "icons/chevron-right.svg" => Some(include_bytes!("../assets/icons/chevron-right.svg")),
             "icons/chevron-down.svg" => Some(include_bytes!("../assets/icons/chevron-down.svg")),
+            // DBeaver navigator overlays and filter-toolbar marks (copied verbatim).
+            "icons/over_success.svg" => Some(include_bytes!("../assets/icons/over_success.svg")),
+            "icons/over_error.svg" => Some(include_bytes!("../assets/icons/over_error.svg")),
+            "icons/filter_all.svg" => Some(include_bytes!("../assets/icons/filter_all.svg")),
+            "icons/filter_connected.svg" => {
+                Some(include_bytes!("../assets/icons/filter_connected.svg"))
+            }
+            "icons/filter_connections.svg" => {
+                Some(include_bytes!("../assets/icons/filter_connections.svg"))
+            }
+            "icons/filter_containers.svg" => {
+                Some(include_bytes!("../assets/icons/filter_containers.svg"))
+            }
+            "icons/filter_objects.svg" => {
+                Some(include_bytes!("../assets/icons/filter_objects.svg"))
+            }
             "icons/arrow-up.svg" => Some(include_bytes!("../assets/icons/arrow-up.svg")),
             "icons/arrow-down.svg" => Some(include_bytes!("../assets/icons/arrow-down.svg")),
             "icons/update.svg" => Some(include_bytes!("../assets/icons/update.svg")),

@@ -661,7 +661,7 @@ impl AppView {
                         this.toggle_export_connection(index, cx);
                     }))
                     .child(checkbox_box(selected, theme))
-                    .child(tree_driver_icon(icon.0, icon.1, theme.text_muted, false))
+                    .child(tree_driver_icon(icon.0, icon.1, theme.text_muted))
                     .child(
                         div()
                             .flex_1()

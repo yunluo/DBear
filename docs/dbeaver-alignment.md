@@ -47,7 +47,15 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | Redis 命名空间树 | 键前缀命名空间文件夹 | ✅ | KeyValue 能力驱动 |
 | 树内搜索 | 树搜索(高亮、强制展开、命中库/连接/表/备注) | ✅ | |
 | 树多选 + 批量右键 | 多选(Ctrl/Shift)+ 组菜单 | ✅ | |
-| 导航树对象大小 | 表/视图/物化视图行右侧灰字显示总大小(各引擎自己的口径:PG `pg_total_relation_size`、MySQL data+index、SQLServer 全索引页、Oracle 表段、SQLite `dbstat`);随后台 `table_statuses` 加载补齐 (`9503a56`) | ✅ | 跨引擎数字不可横向比较;PG 分区父表显示 0 |
+| 导航树对象大小 | 表/视图/物化视图行右侧**统计条**:50px 边框内按兄弟最大值比例填充 + 右对齐格式化大小,悬停提示磁盘对象大小(对齐 26.x `StatisticsNavigatorNodeRenderer.drawObjectStatistics`,条/框色用主题 border ≈ `statisticsFrameColor`);各引擎口径:PG `pg_total_relation_size`、MySQL data+index、SQLServer 全索引页、Oracle 表段、SQLite `dbstat`;随后台 `table_statuses` 加载补齐 (`9503a56`) | ✅ | 跨引擎数字不可横向比较;PG 分区父表显示 0;兄弟最大值随快照预计算(`table_max_size`) |
+| 连接状态角标 | 驱动标右下 9px 角标:已连接绿勾(`OVER_SUCCESS`)/连接失败红叉(`OVER_ERROR`,下一次尝试即清);驱动标恒全彩不再随断开变灰(26.x `DBNModel.getStateOverlayImage` + `DriverIconStyle` 注释既定方向) | ✅ | 断开无角标;连接中为行尾 spinner |
+| 连接行主机提示 | 行右缘斜体灰字 `host:port`(`DataSourceUtils` + `NAVIGATOR_SHOW_CONNECTION_HOST_NAME`),用户备注移入 tooltip;无地址的文件库回退显示备注 | ✅ | |
+| 连接 tooltip | 逐行显示 名称/主机/数据库/用户/备注/只读(`navigator_provider_element_tooltip_datasource_*`) | ✅ | `ui::lines_tooltip` 多行组件 |
+| 连接环境色 | 行背景=连接色、选中行 3px 直角描边(`TreeBackgroundColorPainter`,方角化)、子树仅左缘 3px 竖条(`DefaultNavigatorNodeRenderer`),替换 Navicat 式整子树淡彩底 | ✅ | |
+| 库/模式行加粗 | database/schema 行 SEMIBOLD(`treeAndTableFontBold` 经 `DBNUtils.isDefaultElement`) | ✅ | |
+| 过滤框范围与开关 | 过滤框右侧两钮:「仅显示已连接」开关(`NavigatorHandlerConnectionFilter`,图标 filter_all↔filter_connected)+ 对象范围循环钮(`NavigatorHandlerFilterObjectType`:连接▸目录▸对象,图标与占位提示随档位切换);连接范围只列连接行、容器范围止步库/模式行、对象范围保持逐对象匹配 | ✅ | `DatabaseNavigatorTree.TreeFilter.isMatchingNeeded` 三档机械翻译;settings 持久化 `navigator_filter_text/type/connected`(`NavigatorStatePersister`) |
+| 搜索防抖与多词 | 200ms 防抖(`FilteredTree` 刷新任务默认值;Esc 立即清空);查询按空白/`\|`/`,` 拆词 OR 匹配(`TextMatcherExt`);保留 `.` 限定名穿透与备注匹配 | ✅ | |
+| F4 打开对象 | 树上下文 F4=打开(与 Enter 同为 `tree.open`) | ✅ | DBeaver F4=`org.jkiss.dbeaver.core.object.open` |
 | 拖拽整理(组/连接) | 连接拖入组、组排序 | ✅ | |
 | 展开/收起状态记忆 | 会话恢复(`expanded_connections`/`expanded_databases` + `restore_session`) | ✅ | |
 | 表/视图/函数对象列表 | 表/视图/函数主页签(带列布局、字段筛选) | ✅ | DBeaver 无此栏,DBear 保留 Navicat 风格;`9fbcdf5` 起不再固定为常驻页签,从连接树双击库进入 |

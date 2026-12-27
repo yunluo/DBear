@@ -3,6 +3,9 @@ use dbear_core::DatabaseInfo;
 use super::objects::ObjectLeafKind;
 use super::*;
 
+/// The tree search's debounce delay (DBeaver's `FilteredTree` refresh job default).
+const TREE_SEARCH_DELAY_MS: u64 = 200;
+
 /// Where the active tab sits in the connection tree, resolved by
 /// [`AppView::active_tab_target`] for the locate action.
 struct ActiveTabTarget {
@@ -88,25 +91,73 @@ impl AppView {
         Some((connection_index, database_index))
     }
 
-    /// Set the connection tree's search text. The tree filters what is already loaded — its
-    /// connections, databases, schemas and tables (a table matches its bare name,
-    /// `schema.table` and `database.schema.table`) — and never issues a catalog query of its own:
-    /// a database has to be opened (which loads its objects) before its tables are searchable.
+    /// Queue the connection tree's search text through the 200ms debounce (DBeaver's
+    /// `FilteredTree` refresh job, `DatabaseNavigatorTree.doCreateRefreshJob`): the tree filters
+    /// what is already loaded — its connections, databases, schemas and tables (a table matches
+    /// its bare name, `schema.table` and `database.schema.table`) — and never issues a catalog
+    /// query of its own: a database has to be opened (which loads its objects) before its tables
+    /// are searchable. Each keystroke supersedes the previous pending job.
     pub(super) fn set_tree_search(&mut self, text: String, cx: &mut Context<'_, Self>) {
         if self.tree_search == text {
             return;
         }
+        self.tree_search_job = self.tree_search_job.wrapping_add(1);
+        let job = self.tree_search_job;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(TREE_SEARCH_DELAY_MS))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.tree_search_job != job {
+                    return;
+                }
+                view.apply_tree_search(text, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Apply the queued search text right now: rebuild the snapshot inputs and persist the text
+    /// (DBeaver's `NavigatorStatePersister` keeps `filterText` across restarts).
+    fn apply_tree_search(&mut self, text: String, cx: &mut Context<'_, Self>) {
+        if self.tree_search == text {
+            return;
+        }
         self.tree_search = text;
+        self.schedule_settings_save(cx);
         self.tree_pane.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
-    /// Clear the tree search (Esc, or the field's clear button once it has reported `""`), showing
-    /// the whole tree again.
+    /// Clear the tree search (Esc, or the field's clear button once it has reported `""`),
+    /// showing the whole tree again. Clearing is immediate — no debounce — so Esc never leaves a
+    /// filtered tree for 200ms.
     pub(super) fn clear_tree_search(&mut self, cx: &mut Context<'_, Self>) {
+        self.tree_search_job = self.tree_search_job.wrapping_add(1);
         self.tree_search.clear();
-        self.tree_search_input
-            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.schedule_settings_save(cx);
+        self.tree_pane.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// Cycle the tree filter's scope (the filter box's leftmost button, DBeaver's
+    /// `NavigatorHandlerFilterObjectType`): connections ▸ containers ▸ objects.
+    pub(super) fn cycle_tree_filter_type(&mut self, cx: &mut Context<'_, Self>) {
+        self.tree_filter_type = self.tree_filter_type.next();
+        let placeholder = t!(self.tree_filter_type.placeholder_key()).to_string();
+        self.tree_search_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, cx);
+        });
+        self.schedule_settings_save(cx);
+        self.tree_pane.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// Toggle the "仅显示已连接" filter (the filter box's second button, DBeaver's
+    /// `NavigatorHandlerConnectionFilter`).
+    pub(super) fn toggle_tree_filter_connected(&mut self, cx: &mut Context<'_, Self>) {
+        self.tree_filter_connected = !self.tree_filter_connected;
+        self.schedule_settings_save(cx);
         self.tree_pane.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
@@ -824,6 +875,9 @@ impl AppView {
         let Some(profile) = self.connections.get(index).map(|node| node.profile.clone()) else {
             return;
         };
+        // A new attempt clears the previous failure's red overlay (DBeaver's state reverts from
+        // INVALID to whatever the attempt makes of it).
+        self.failed_connections.remove(&profile.id);
         let password = self
             .connections
             .get(index)
@@ -903,8 +957,10 @@ impl AppView {
                         }
 
                         // A failed attempt leaves nothing to keep open: drop back to the normal
-                        // closed state (grey icon) instead of a red failed one.
+                        // closed state, but keep the red overlay (DBeaver's INVALID state →
+                        // OVER_ERROR) so the tree shows the attempt failed.
                         view.disconnect(index, cx);
+                        view.failed_connections.insert(profile_id.clone());
 
                         let message = super::widgets::error_text(&error);
                         // A non-UTF-8 server error message (a GBK `lc_messages` on Chinese
@@ -1068,6 +1124,11 @@ impl AppView {
 
     pub(super) fn disconnect(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         let connection = self.connection_arc(index);
+        // An explicit close clears the previous attempt's red overlay; the failed-connect path
+        // re-sets it right after this call.
+        if let Some(node) = self.connections.get(index) {
+            self.failed_connections.remove(&node.profile.id);
+        }
 
         if let Some(node) = self.connections.get_mut(index) {
             node.status = ConnectionStatus::Disconnected;

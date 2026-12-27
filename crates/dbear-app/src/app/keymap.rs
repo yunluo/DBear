@@ -230,7 +230,7 @@ pub(super) const COMMANDS: &[Command] = &[
         &["left"],
         TreeCollapse
     ),
-    tree_command!("tree.open", "keymap.tree.open", &["enter"], TreeOpen),
+    tree_command!("tree.open", "keymap.tree.open", &["enter", "f4"], TreeOpen),
     tree_command!("tree.rename", "keymap.tree.rename", &["f2"], TreeRename),
     tree_command!(
         "tree.select_all",

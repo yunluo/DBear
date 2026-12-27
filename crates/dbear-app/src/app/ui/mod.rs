@@ -144,6 +144,41 @@ pub(super) fn text_tooltip(
     }
 }
 
+/// A multi-line labelled tooltip (DBeaver's connection node tooltip,
+/// `navigator_provider_element_tooltip_datasource_*`): one `label  value` row per line, muted
+/// labels over plain values.
+pub(super) fn lines_tooltip(
+    theme: crate::theme::Theme,
+    lines: Vec<(String, String)>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |_, cx| {
+        let lines = lines.clone();
+        cx.new(|_| {
+            gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(lines.iter().map(|(label, value)| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(label.clone()),
+                            )
+                            .child(div().min_w(px(0.0)).truncate().child(value.clone()))
+                    }))
+                    .into_any_element()
+            })
+        })
+        .into()
+    }
+}
+
 /// A dialog push button; `primary` selects the default (accent-bordered) variant.
 pub(super) fn dialog_button(
     id: impl Into<SharedString>,

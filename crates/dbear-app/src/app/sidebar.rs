@@ -8,6 +8,9 @@ use super::*;
 use gpui::HitboxBehavior;
 use gpui_kit::component::Sizable;
 
+/// The object-size statistics bar's width in px (DBeaver's `PERCENT_FILL_WIDTH`).
+const STATISTICS_BAR_WIDTH: f32 = 50.0;
+
 /// The connection status shown by a tree row, reduced to what rendering needs.
 enum TreeStatus {
     Connected,
@@ -52,6 +55,17 @@ pub(super) struct TreeConnection {
     expanded: bool,
     /// The connection's environment colour, tinting this connection's whole subtree (参考 Navicat).
     color: Option<ConnectionColor>,
+    /// The `host:port` shown in muted italics at the row's right edge (DBeaver's connection host
+    /// hint); `None` for file-based engines without an address.
+    host_hint: Option<String>,
+    /// Whether the last connect attempt failed: the driver mark gains the red error overlay
+    /// (DBeaver's `OVER_ERROR`) until the next attempt.
+    failed: bool,
+    /// The tooltip's connection coordinates (DBeaver's
+    /// `navigator_provider_element_tooltip_datasource_*` lines).
+    user: Option<String>,
+    database: Option<String>,
+    read_only: bool,
     databases: Loadable<Vec<TreeDatabase>>,
     /// The connection's user remark, shown muted after its name (参考数据库备注).
     remark: Option<String>,
@@ -84,6 +98,9 @@ struct TreeDatabase {
     /// snapshot clones stay cheap and the render path probes the map directly. Empty until the
     /// background `table_statuses` pass ends.
     table_sizes: std::rc::Rc<std::collections::HashMap<String, u64>>,
+    /// The largest size in `table_sizes`; the statistics bar fills each row's bar proportionally
+    /// against it (DBeaver's `ObjectStatistics` sibling maximum).
+    table_max_size: u64,
     /// Whether this snapshot was filtered by the tree's search box. While it is, only 表/视图
     /// categories are drawn, and only when they hold a matching object.
     searching: bool,
@@ -291,9 +308,14 @@ fn tree_search_query(text: &str) -> Option<String> {
 }
 
 /// Whether a name contains the search query. `query` is already lower-cased by
-/// [`tree_search_query`]; the name is folded here.
+/// [`tree_search_query`]; the name is folded here. The query's words (split on whitespace, `|` and
+/// `,` — DBeaver's `TextMatcherExt`) are an OR: any one of them hitting matches the name.
 fn tree_search_matches(query: &str, name: &str) -> bool {
-    name.to_lowercase().contains(query)
+    let name = name.to_lowercase();
+    query
+        .split([' ', '|', ','])
+        .filter(|word| !word.is_empty())
+        .any(|word| name.contains(word))
 }
 
 /// Whether a table row matches the search: its bare name, its schema-qualified catalog name
@@ -458,6 +480,10 @@ fn backup_tree_id(connection_index: usize, database_index: usize, backup: &TreeB
 /// too, so the located node is not an empty row); `None` snapshots the tree exactly as it is saved.
 fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnection> {
     let searching = search.is_some();
+    // The filter box's scope (DBeaver's filterType) decides which rows the text can match; the
+    // "仅显示已连接" toggle drops closed connections outright (DBeaver's filterShowConnected).
+    let filter_type = app.tree_filter_type;
+    let connected_only = app.tree_filter_connected;
     // A matched group lists the connections directly inside it, even when their own names (and
     // databases) do not match; a connection also matches its group-qualified name.
     let (group_paths, matched_group_connections) = match search {
@@ -479,6 +505,9 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 ConnectionStatus::Connecting => TreeStatus::Connecting,
                 ConnectionStatus::Disconnected => TreeStatus::Disconnected,
             };
+            if connected_only && !matches!(status, TreeStatus::Connected) {
+                return None;
+            }
             let key_value = app.driver_supports(index, DriverCapability::KeyValue);
             let name = node.profile.name.clone();
             let remark = app.connection_remark(&node.profile.id);
@@ -488,52 +517,60 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
             let group_matched = search.is_some_and(|query| {
                 group_path.is_some_and(|path| !path.is_empty() && tree_search_matches(query, path))
             });
-            // The connection's own name (or its `group.connection` form) matched: its databases
-            // stay as the match's direct children.
-            let connection_matches = search.is_some_and(|query| {
-                tree_search_matches(query, &name)
+            // The connection's own name (or its `group.connection` form) matched: in the
+            // connections scope the row itself is the result. In the containers/objects scopes a
+            // connection row only stays as the parent chain of what matched below it (DBeaver's
+            // `isMatchingNeeded` types).
+            let query = search.unwrap_or_default();
+            let connection_matches = searching
+                && filter_type == TreeFilterType::Connection
+                && (tree_search_matches(query, &name)
                     || remark.is_some_and(|text| tree_search_matches(query, text))
-                    || (!group_matched
-                        && qualified_connection_matches(query, &name, group_path))
-            });
+                    || (!group_matched && qualified_connection_matches(query, &name, group_path)));
             // The connection is a direct child of a matched group: it stays as the located group's
             // child, without opening to databases that did not match on their own.
             let in_matched_group =
                 searching && matched_group_connections.contains(&node.profile.id);
-            let databases = match &node.databases {
-                Loadable::Idle => Loadable::Idle,
-                Loadable::Loading => Loadable::Loading,
-                Loadable::Failed(error) => Loadable::Failed(error.clone()),
-                Loadable::Loaded(databases) => Loadable::Loaded(
-                    databases
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(database_index, database)| {
-                            let remark = app.database_remark(&node.profile.id, &database.name);
-                            let empty_table_remarks = BTreeMap::new();
-                            let table_remarks = app
-                                .database_table_remarks(&node.profile.id, &database.name)
-                                .unwrap_or(&empty_table_remarks);
-                            snapshot_database(
-                                database,
-                                database_index,
-                                remark,
-                                table_remarks,
-                                search,
-                                key_value,
-                                connection_matches,
-                            )
-                        })
-                        .collect::<Vec<TreeDatabase>>(),
-                ),
+            // The connections scope lists connection rows only (DBeaver's connection filter never
+            // reaches the children), so the databases are not part of that snapshot at all.
+            let connection_scope = searching && filter_type == TreeFilterType::Connection;
+            let databases = if connection_scope {
+                Loadable::Idle
+            } else {
+                match &node.databases {
+                    Loadable::Idle => Loadable::Idle,
+                    Loadable::Loading => Loadable::Loading,
+                    Loadable::Failed(error) => Loadable::Failed(error.clone()),
+                    Loadable::Loaded(databases) => Loadable::Loaded(
+                        databases
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(database_index, database)| {
+                                let remark = app.database_remark(&node.profile.id, &database.name);
+                                let empty_table_remarks = BTreeMap::new();
+                                let table_remarks = app
+                                    .database_table_remarks(&node.profile.id, &database.name)
+                                    .unwrap_or(&empty_table_remarks);
+                                snapshot_database(
+                                    database,
+                                    database_index,
+                                    remark,
+                                    table_remarks,
+                                    search,
+                                    key_value,
+                                    filter_type,
+                                    connection_matches,
+                                )
+                            })
+                            .collect::<Vec<TreeDatabase>>(),
+                    ),
+                }
             };
             // A connection with no database left under it is not part of the filtered tree — unless
             // its own name or its group matched, which keeps it as the located node.
-            if searching
-                && !connection_matches
-                && !in_matched_group
-                && !matches!(&databases, Loadable::Loaded(databases) if !databases.is_empty())
-            {
+            let databases_kept =
+                matches!(&databases, Loadable::Loaded(databases) if !databases.is_empty());
+            if searching && !connection_matches && !in_matched_group && !databases_kept {
                 return None;
             }
             let descriptor = app
@@ -585,13 +622,24 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 oracle_open,
                 oracle_catalogs,
                 status,
-                expanded: if searching {
-                    connection_matches
-                        || matches!(&databases, Loadable::Loaded(databases) if !databases.is_empty())
+                expanded: if connection_scope {
+                    // A connections-scope hit is the row itself; its children are never part of
+                    // the filtered tree (DBeaver's connection filter stops at the connection).
+                    false
+                } else if searching {
+                    connection_matches || databases_kept
                 } else {
                     node.expanded
                 },
                 color: app.connection_color(index),
+                // DBeaver's host hint (`DataSourceUtils.getTargetDataSourceValue`): the address
+                // the row's muted italic text shows (NAVIGATOR_SHOW_CONNECTION_HOST_NAME).
+                host_hint: (!node.profile.host.is_empty())
+                    .then(|| format!("{}:{}", node.profile.host, node.profile.port)),
+                failed: app.failed_connections.contains(&node.profile.id),
+                user: (!node.profile.username.is_empty()).then(|| node.profile.username.clone()),
+                database: node.profile.database.clone(),
+                read_only: node.profile.settings.read_only,
                 databases,
                 remark: remark.map(str::to_string),
                 saved_queries: app
@@ -641,7 +689,8 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
 /// One database of the snapshot. While the tree is filtered this returns `None` when neither the
 /// database, one of its schemas/namespaces nor one of its tables matches; a kept node only carries
 /// what survived and is expanded down to the match. `parent_matched` is a matching connection,
-/// whose immediate children stay visible so the located connection is not an empty row.
+/// whose immediate children stay visible so the located connection is not an empty row. In the
+/// containers scope the row itself is the match: nothing below the database is carried.
 fn snapshot_database(
     database: &DatabaseNode,
     index: usize,
@@ -649,6 +698,7 @@ fn snapshot_database(
     table_remarks: &BTreeMap<String, String>,
     search: Option<&str>,
     key_value: bool,
+    filter_type: TreeFilterType,
     parent_matched: bool,
 ) -> Option<TreeDatabase> {
     let searching = search.is_some();
@@ -656,6 +706,32 @@ fn snapshot_database(
     let database_matches = searching
         && (tree_search_matches(query, &database.name)
             || remark.is_some_and(|text| tree_search_matches(query, text)));
+
+    // The containers scope stops at the database row (DBeaver's container filter matches
+    // catalogs/databases/schemas, not the objects inside): a hit keeps the bare row, expanded.
+    if searching && filter_type == TreeFilterType::Container {
+        if !database_matches && !parent_matched {
+            return None;
+        }
+        return Some(TreeDatabase {
+            index,
+            name: database.name.clone(),
+            remark: remark.map(str::to_string),
+            opened: database.opened,
+            expanded: database_matches,
+            categories: database.categories.clone(),
+            schema_categories: database.schema_categories.clone(),
+            tables: Loadable::Idle,
+            routines: Loadable::Idle,
+            sequences: Loadable::Idle,
+            schemas: Vec::new(),
+            expanded_schemas: BTreeSet::new(),
+            namespaces: Loadable::Idle,
+            table_sizes: std::rc::Rc::new(std::collections::HashMap::new()),
+            table_max_size: 0,
+            searching: false,
+        });
+    }
 
     // Leaf tables are read when the database is expanded, and while searching for an opened
     // database even if it is collapsed: opening it already loaded the objects, and a hit expands
@@ -866,7 +942,9 @@ fn snapshot_database(
 
     // The size column of the navigator (DBeaver's object size): the loaded statuses' totals,
     // flattened to `name -> bytes` so the per-row lookup is a hash probe. Empty until the
-    // background `table_statuses` pass finishes; rows simply grow their size once it lands.
+    // background `table_statuses` pass finishes; rows simply grow their size once it lands. The
+    // siblings' maximum rides along, so the row's statistics bar (DBeaver's
+    // `StatisticsNavigatorNodeRenderer`) can fill proportionally without a per-frame rescan.
     let table_sizes = std::rc::Rc::new(match &database.table_statuses {
         Loadable::Loaded(statuses) => statuses
             .iter()
@@ -874,6 +952,7 @@ fn snapshot_database(
             .collect(),
         _ => std::collections::HashMap::new(),
     });
+    let table_max_size = table_sizes.values().copied().max().unwrap_or(0);
 
     Some(TreeDatabase {
         index,
@@ -890,6 +969,7 @@ fn snapshot_database(
         expanded_schemas,
         namespaces,
         table_sizes,
+        table_max_size,
         searching,
     })
 }
@@ -1724,16 +1804,12 @@ impl TreePane {
         let menu_app = self.app.clone();
         let drag_app = self.app.clone();
         let drag_id = connection.id.clone();
-        // The environment colour is painted on the node itself, so it is visible even while the
-        // connection is closed (no children to tint). A selected row uses the tree's strong
-        // selection fill so it does not get lost in the tint; the colour stays visible through
-        // the accent strip on its left edge.
-        let node_tint = connection.color.map(|color| rgba(color.tint(theme, 0x66)));
-        let node_hover = connection.color.map(|color| rgba(color.tint(theme, 0x80)));
-        let node_accent = connection
-            .color
-            .filter(|_| selected)
-            .map(|color| color.accent(theme));
+        // DBeaver's connection colour paints the row itself (`getBackground`), and a selected or
+        // hovered coloured row gains a 3px outline in the same colour
+        // (`TreeBackgroundColorPainter`, squared to match the app's Windows 10 corners). The
+        // subtree keeps only the thin left strip.
+        let node_fill = connection.color.map(|color| rgb(color.accent(theme)));
+        let node_hover = connection.color.map(|color| rgba(color.tint(theme, 0x4d)));
         let row = div()
             .id(SharedString::from(conn_id.clone()))
             .flex()
@@ -1747,7 +1823,7 @@ impl TreePane {
             .relative()
             .cursor_pointer()
             .overflow_hidden()
-            .when_some(node_tint, |style, bg| style.bg(bg))
+            .when_some(node_fill.filter(|_| !selected), |style, bg| style.bg(bg))
             .when(selected, move |style| {
                 style
                     .bg(rgb(theme.tree_active_bg))
@@ -1848,12 +1924,34 @@ impl TreePane {
             } else {
                 chevron_spacer()
             })
-            .child(tree_driver_icon(
-                connection.icon,
-                connection.icon_style,
-                badge,
-                connected,
-            ))
+            // The driver mark with DBeaver's state overlay at its lower-right corner
+            // (`DBNModel.getStateOverlayImage`): a green check while connected, a red cross after
+            // a failed attempt, nothing while closed (9px marks, drawn at their native size).
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(tree_driver_icon(
+                        connection.icon,
+                        connection.icon_style,
+                        badge,
+                    ))
+                    .when(connected || connection.failed, |mark| {
+                        mark.child(
+                            img(if connected {
+                                "icons/over_success.svg"
+                            } else {
+                                "icons/over_error.svg"
+                            })
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .flex_none()
+                            .absolute()
+                            .bottom(px(-2.0))
+                            .right(px(-4.0)),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -1869,7 +1967,10 @@ impl TreePane {
                             .whitespace_nowrap()
                             .child(connection.name.clone()),
                     )
-                    .when_some(connection.remark.as_ref(), |label, remark| {
+                    // DBeaver's host hint (`StatisticsNavigatorNodeRenderer.paintNodeDetails`
+                    // with NAVIGATOR_SHOW_CONNECTION_HOST_NAME): the address in muted italics at
+                    // the row's right edge. The user remark lives in the tooltip.
+                    .when_some(connection.host_hint.as_ref(), |label, hint| {
                         label.child(
                             div()
                                 .flex_1()
@@ -1881,8 +1982,26 @@ impl TreePane {
                                     theme.text_muted
                                 }))
                                 .when(selected, |el| el.opacity(0.8))
-                                .child(format!("({remark})")),
+                                .italic()
+                                .child(hint.clone()),
                         )
+                    })
+                    .when(connection.host_hint.is_none(), |label| {
+                        label.when_some(connection.remark.as_ref(), |label, remark| {
+                            label.child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_color(rgb(if selected {
+                                        theme.tree_active_text
+                                    } else {
+                                        theme.text_muted
+                                    }))
+                                    .when(selected, |el| el.opacity(0.8))
+                                    .child(format!("({remark})")),
+                            )
+                        })
                     }),
             )
             .when(matches!(connection.status, TreeStatus::Connecting), |row| {
@@ -1912,29 +2031,52 @@ impl TreePane {
                     ))
                 },
             )
-            .when_some(connection.remark.clone(), |row, remark| {
-                row.tooltip(ui::text_tooltip(format!("{} ({remark})", connection.name)))
+            // DBeaver's connection tooltip (`navigator_provider_element_tooltip_datasource_*`):
+            // the connection's coordinates, one labelled line each.
+            .tooltip({
+                let mut lines = vec![(t!("tooltip.name").to_string(), connection.name.clone())];
+                if let Some(hint) = &connection.host_hint {
+                    lines.push((t!("tooltip.host").to_string(), hint.clone()));
+                }
+                if let Some(database) = &connection.database {
+                    lines.push((t!("tooltip.database").to_string(), database.clone()));
+                }
+                if let Some(user) = &connection.user {
+                    lines.push((t!("tooltip.user").to_string(), user.clone()));
+                }
+                if let Some(remark) = &connection.remark {
+                    lines.push((t!("tooltip.remark").to_string(), remark.clone()));
+                }
+                if connection.read_only {
+                    lines.push((
+                        t!("tooltip.read_only").to_string(),
+                        t!("common.yes").to_string(),
+                    ));
+                }
+                ui::lines_tooltip(theme, lines)
             })
-            // Keep the environment colour readable on the selected row as a thin left strip.
-            .when_some(node_accent, |row, color| {
-                row.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .bottom(px(0.0))
-                        .w(px(3.0))
-                        .bg(rgb(color)),
-                )
-            });
+            // The selected coloured row gains the 3px outline in its own colour
+            // (`TreeBackgroundColorPainter`).
+            .when_some(
+                connection
+                    .color
+                    .filter(|_| selected)
+                    .map(|color| color.accent(theme)),
+                |row, color| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .border_1()
+                            .border_color(rgb(color)),
+                    )
+                },
+            );
 
-        // A connection's environment colour paints a tint behind the connection and every row
-        // under it, so the environment is visible at a glance (参考 Navicat). Rows keep their own
-        // hover/selection background, which paints over this tint.
-        let mut body = div().flex().flex_col().w_full();
-        if let Some(color) = connection.color {
-            body = body.bg(rgba(color.tint(theme, 0x33)));
-        }
+        let body = div().flex().flex_col().w_full();
         let nav_id = format!("conn-{index}");
         let toggle_id = nav_id.clone();
         let body = body.child(self.nav_row(
@@ -1946,7 +2088,20 @@ impl TreePane {
             ),
         ));
 
-        let mut sub = div().flex().flex_col().w_full();
+        // The subtree's left strip carries the connection colour down its rows (DBeaver's
+        // `DefaultNavigatorNodeRenderer` draws the 3px line left of every child row's icon).
+        let mut sub = div().flex().flex_col().w_full().relative();
+        if let Some(color) = connection.color {
+            sub = sub.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(3.0))
+                    .bg(rgb(color.accent(theme))),
+            );
+        }
 
         if connection.expanded {
             if connection.oracle {
@@ -2672,9 +2827,13 @@ impl TreePane {
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .child(
+                        // DBeaver bolds the default catalog/schema rows
+                        // (`treeAndTableFontBold` via `DBNUtils.isDefaultElement`); every
+                        // database row is one here.
                         div()
                             .flex_none()
                             .whitespace_nowrap()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(database.name.clone()),
                     )
                     .when_some(database.remark.as_ref(), |label, remark| {
@@ -3146,7 +3305,12 @@ impl TreePane {
                     .child(tree_chevron(expanded, theme.chevron)),
             )
             .child(tree_img("icons/dbeaver/schema.svg"))
-            .child(div().child(schema.to_string()));
+            // DBeaver bolds default schema rows (`treeAndTableFontBold`).
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(schema.to_string()),
+            );
         let toggle_name = schema.to_string();
         let open_name = schema.to_string();
         let toggle_app = self.app.clone();
@@ -3542,6 +3706,7 @@ impl TreePane {
                                 indent + 18.0,
                                 table,
                                 Self::nav_table_size(sizes, table),
+                                database.table_max_size,
                                 cx,
                             );
                             // Enter opens the table's data grid, like a double-click.
@@ -3937,6 +4102,7 @@ impl TreePane {
         indent: f32,
         table: &TreeTable,
         size: Option<u64>,
+        max_size: u64,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -4121,11 +4287,21 @@ impl TreePane {
                         .child(format!("({remark})")),
                 )
             })
-            // DBeaver's object-size column: the table's on-disk size as muted digits pinned to
-            // the row's right edge, once the engine reports one (SQLite's dbstat, PG's
-            // pg_total_relation_size, MySQL's data+index). The id lets the tests assert the
-            // badge drew for a table whose engine reports one.
+            // DBeaver's object-size column (StatisticsNavigatorNodeRenderer.drawObjectStatistics):
+            // a 50px frame whose fill is the object's share of the largest sibling's size, with
+            // the formatted size right-aligned inside it (磁盘对象大小 tooltip). Drawn once the
+            // engine reports a size (SQLite's dbstat, PG's pg_total_relation_size, MySQL's
+            // data+index); the id lets the tests assert the badge drew for such a table.
             .when_some(size, |row, size| {
+                let percent = if max_size == 0 {
+                    0
+                } else {
+                    ((size * 100 / max_size) as f32).ceil() as i32
+                };
+                let fill = (percent.clamp(0, 100) as f32 / 100.0 * (STATISTICS_BAR_WIDTH - 3.0))
+                    .ceil()
+                    .max(1.0);
+                let tooltip_size = size;
                 row.child(
                     div()
                         .id(SharedString::from(format!(
@@ -4134,15 +4310,46 @@ impl TreePane {
                         )))
                         .flex_none()
                         .ml_auto()
-                        .text_size(px(11.0))
-                        .text_color(rgb(if selected {
-                            theme.tree_active_text
-                        } else {
-                            theme.text_muted
-                        }))
-                        .when(selected, |el| el.opacity(0.7))
-                        .whitespace_nowrap()
-                        .child(human_size(size)),
+                        .relative()
+                        .w(px(STATISTICS_BAR_WIDTH))
+                        .h_full()
+                        .tooltip(ui::text_tooltip(t!(
+                            "tooltip.object_size",
+                            size = tooltip_size
+                        )))
+                        // The frame (statisticsFrameColor ≈ the theme's border line).
+                        .border_1()
+                        .border_color(rgb(theme.border))
+                        // The proportional fill, inset 2px horizontally and 3px vertically.
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(2.0))
+                                .top(px(3.0))
+                                .bottom(px(3.0))
+                                .w(px(fill))
+                                .bg(rgb(theme.border)),
+                        )
+                        // The formatted size, right-aligned over the bar (selected rows use the
+                        // selection foreground, per DBeaver's drawText branch).
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(2.0))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .text_size(px(11.0))
+                                .text_color(rgb(if selected {
+                                    theme.tree_active_text
+                                } else {
+                                    theme.text_muted
+                                }))
+                                .when(selected, |el| el.opacity(0.7))
+                                .whitespace_nowrap()
+                                .child(human_size(size)),
+                        ),
                 )
             })
             .when_some(table.remark.clone(), |row, remark| {
@@ -5475,10 +5682,10 @@ pub(super) fn tree_marquee_element(
 mod nav_tests {
     use super::{
         BTreeMap, BTreeSet, Category, CategoryExpansion, ConnectionGroup, DatabaseNode, GroupEntry,
-        Loadable, NavRow, TableTreeDetails, TreePane, TreeTable, collect_connection_group_paths,
-        collect_matched_group_connections, group_in_search, nav_parent,
-        qualified_connection_matches, search_result_target, snapshot_database,
-        table_search_matches, tree_search_query, typeahead_target,
+        Loadable, NavRow, TableTreeDetails, TreeFilterType, TreePane, TreeTable,
+        collect_connection_group_paths, collect_matched_group_connections, group_in_search,
+        nav_parent, qualified_connection_matches, search_result_target, snapshot_database,
+        table_search_matches, tree_search_matches, tree_search_query, typeahead_target,
     };
 
     fn table(name: &str, kind: dbear_core::ObjectKind) -> dbear_core::TableInfo {
@@ -5828,6 +6035,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -5872,7 +6080,8 @@ mod nav_tests {
                 &BTreeMap::new(),
                 Some(&query),
                 false,
-                false
+                TreeFilterType::Object,
+                false,
             )
             .is_none()
         );
@@ -5889,7 +6098,8 @@ mod nav_tests {
                 &BTreeMap::new(),
                 Some(&query),
                 false,
-                false
+                TreeFilterType::Object,
+                false,
             )
             .is_none()
         );
@@ -5904,6 +6114,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -5929,7 +6140,8 @@ mod nav_tests {
                 &BTreeMap::new(),
                 Some(&query),
                 false,
-                false
+                TreeFilterType::Object,
+                false,
             )
             .is_none()
         );
@@ -5943,6 +6155,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -5966,6 +6179,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -6000,6 +6214,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -6025,6 +6240,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -6050,6 +6266,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -6083,8 +6300,17 @@ mod nav_tests {
         let mut database = database;
         // The objects are read when the database is expanded.
         database.expanded = true;
-        let snapshot = snapshot_database(&database, 0, None, &BTreeMap::new(), None, false, false)
-            .expect("a database");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            &BTreeMap::new(),
+            None,
+            false,
+            TreeFilterType::Object,
+            false,
+        )
+        .expect("a database");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -6143,8 +6369,17 @@ mod nav_tests {
         database
             .table_details
             .insert("public.users".to_string(), details);
-        let snapshot = snapshot_database(&database, 0, None, &BTreeMap::new(), None, false, false)
-            .expect("a database");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            &BTreeMap::new(),
+            None,
+            false,
+            TreeFilterType::Object,
+            false,
+        )
+        .expect("a database");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -6179,8 +6414,17 @@ mod nav_tests {
                 ..CategoryExpansion::default()
             },
         );
-        let snapshot = snapshot_database(&database, 0, None, &BTreeMap::new(), None, false, false)
-            .expect("a database");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            &BTreeMap::new(),
+            None,
+            false,
+            TreeFilterType::Object,
+            false,
+        )
+        .expect("a database");
         assert!(snapshot.categories_for(Some("public")).tables);
         assert!(!snapshot.categories_for(Some("sales")).tables);
         assert!(!snapshot.categories_for(None).tables);
@@ -6206,7 +6450,8 @@ mod nav_tests {
                 &BTreeMap::new(),
                 Some(&query),
                 false,
-                false
+                TreeFilterType::Object,
+                false,
             )
             .is_none()
         );
@@ -6220,6 +6465,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("a match");
@@ -6243,7 +6489,8 @@ mod nav_tests {
                 &BTreeMap::new(),
                 Some(&query),
                 false,
-                false
+                TreeFilterType::Object,
+                false,
             )
             .is_none()
         );
@@ -6254,6 +6501,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             true,
         )
         .expect("a child of a matched connection");
@@ -6280,6 +6528,7 @@ mod nav_tests {
             &BTreeMap::new(),
             Some(&query),
             false,
+            TreeFilterType::Object,
             false,
         )
         .expect("remark should match");
@@ -6299,7 +6548,8 @@ mod nav_tests {
                 &BTreeMap::new(),
                 Some(&unrelated),
                 false,
-                false
+                TreeFilterType::Object,
+                false,
             )
             .is_none()
         );
@@ -6315,8 +6565,17 @@ mod nav_tests {
         let mut remarks = BTreeMap::new();
         remarks.insert("public.users".to_string(), "客户主表".to_string());
         let query = tree_search_query("客户主表").unwrap();
-        let snapshot = snapshot_database(&database, 0, None, &remarks, Some(&query), false, false)
-            .expect("the table remark should match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            &remarks,
+            Some(&query),
+            false,
+            TreeFilterType::Object,
+            false,
+        )
+        .expect("the table remark should match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -6329,7 +6588,68 @@ mod nav_tests {
         other.insert("public.orders".to_string(), "客户主表".to_string());
         let query = tree_search_query("客户主表").unwrap();
         assert!(
-            snapshot_database(&database, 0, None, &other, Some(&query), false, false).is_none()
+            snapshot_database(
+                &database,
+                0,
+                None,
+                &other,
+                Some(&query),
+                false,
+                TreeFilterType::Object,
+                false,
+            )
+            .is_none()
+        );
+    }
+
+    // The filter box's words (split on whitespace, `|`, `,` — DBeaver's `TextMatcherExt`) are an
+    // OR: any one of them hitting matches the name.
+    #[test]
+    fn a_multiword_search_matches_any_word() {
+        let query = tree_search_query("train fix").unwrap();
+        assert!(tree_search_matches(&query, "train_lessons"));
+        assert!(tree_search_matches(&query, "badge_fix"));
+        assert!(!tree_search_matches(&query, "orders"));
+    }
+
+    // The containers scope stops at the database row (DBeaver's container filter): a name hit
+    // keeps the bare row, expanded, with nothing loaded below it.
+    #[test]
+    fn the_containers_scope_keeps_only_the_database_row() {
+        let database = database(
+            "shop",
+            vec![table("public.users", dbear_core::ObjectKind::Table)],
+            &["public"],
+        );
+        let query = tree_search_query("shop").unwrap();
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            &BTreeMap::new(),
+            Some(&query),
+            false,
+            TreeFilterType::Container,
+            false,
+        )
+        .expect("the database name matches");
+        assert!(snapshot.expanded);
+        assert!(matches!(snapshot.tables, Loadable::Idle));
+        assert!(snapshot.schemas.is_empty());
+
+        let query = tree_search_query("orders").unwrap();
+        assert!(
+            snapshot_database(
+                &database,
+                0,
+                None,
+                &BTreeMap::new(),
+                Some(&query),
+                false,
+                TreeFilterType::Container,
+                false,
+            )
+            .is_none()
         );
     }
 }
