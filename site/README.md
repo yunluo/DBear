@@ -16,8 +16,8 @@ features:
     details: Built with Rust + GPUI. No Electron, no runtime, ~10 MB download.
   - title: Familiar by design
     details: Connection tree, data grid, row form and dialogs follow Navicat.
-  - title: Eight engines + ODBC
-    details: MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, SQLite, Redis and ODBC.
+  - title: Nine engines + ODBC
+    details: MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, SQLite, Redis, Access and ODBC.
   - title: SQL editor
     details: Highlighting, completion, Format SQL, Explain, saved and group queries.
   - title: Backup & restore
