@@ -11,15 +11,13 @@ const t = (en, cn) => (zh.value ? cn : en)
 const ENGINE_LABELS = {
   mysql: 'MySQL',
   postgresql: 'PostgreSQL',
-  clickhouse: 'ClickHouse',
   oracle: 'Oracle',
   sqlite: 'SQLite',
 }
-const ENGINE_ORDER = ['mysql', 'postgresql', 'clickhouse', 'oracle', 'sqlite']
+const ENGINE_ORDER = ['mysql', 'postgresql', 'oracle', 'sqlite']
 const ENGINE_COLORS = {
   mysql: '#0891b2',
   postgresql: '#3b82f6',
-  clickhouse: '#ca8a04',
   oracle: '#dc2626',
   sqlite: '#64748b',
 }
