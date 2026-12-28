@@ -12,6 +12,11 @@
 #
 # Every third-party action is pinned to a commit SHA (with its release in a comment), so a moved
 # tag or a compromised maintainer account cannot change what the release job executes.
+#
+# Compile time: the release build is the long pole (fat LTO + `codegen-units = 1`), so nothing may
+# wait for it. The `audit` and `test` gates only block publication, and run in parallel with `build`.
+# A manual run from `main` saves the cargo caches (rust-cache saves on every ref, including tags),
+# so priming it before tagging makes the tag's build reuse the whole dependency tree.
 name: Release
 
 on:
@@ -44,8 +49,12 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+      # The prebuilt binary: `cargo install cargo-audit --locked` compiled the tool and its own crate
+      # tree from source on every run, which took longer than the audit it exists to perform.
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-audit
       - name: Audit the Windows release dependency graph
         run: |
           python3 .github/scripts/windows_audit_lock.py Cargo.lock "$RUNNER_TEMP/windows-audit.lock"
@@ -74,7 +83,8 @@ jobs:
             -p dbear-tunnel -p dbear-export -p dbear-import -p dbear-backup
   build:
     name: Build ${{ matrix.target }}
-    needs: [test, audit]
+    # Deliberately not gated on `audit`/`test`: the LTO link is the longest step of the run and must
+    # not queue behind the gates. They gate `release`, which needs all three.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -97,6 +107,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
+          # A run that dies later (packaging, publishing, a required gate) still leaves this job's
+          # compiled dependencies in the cache, so the retry does not rebuild them.
+          cache-on-failure: true
 
       # Release builds compile GPUI's HLSL shaders, which needs `fxc.exe` from the Windows SDK.
       # Point the build script at it explicitly (the Windows SDK is installed on the runner).
@@ -153,7 +166,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [build, test, audit]
     # Only publish for version tags; a manual run just produces the downloadable artifacts.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
