@@ -14,7 +14,6 @@ DBear ships native drivers plus one generic ODBC driver, all behind the same UI.
 | **Oracle** | 19c+ (19c / 21c / 26ai tested) | Schemas, tables, views, functions / procedures / packages / triggers, users and roles, designer and backup. Connect with a service name, SID or TNS alias. |
 | **SQLite** | SQLite 3.x | A single database file. No server accounts, routines or events. |
 | **Redis** | 2.8+ (streams 5.0+, ACL 6.0+) | Numbered databases, key namespaces, strings, hashes, lists, sets, sorted sets and streams. Every key opens its own page with TTL and memory. |
-| **MongoDB** | 3.6+ | Databases, collections and documents. One document is one grid row, `_id` is the key, and the row form has a JSON view. |
 | **ODBC** | Depends on the installed driver | Any installed ODBC driver; the table designer is disabled because a generic driver cannot reproduce indexes and options faithfully. |
 
 Version notes:
@@ -24,7 +23,6 @@ Version notes:
   minimum; 2012/2014 can browse, query and edit.
   (`ALTER TABLE … MODIFY COMMENT`). Older servers can still be browsed, queried and exported.
 - **Redis** works over RESP2 from 2.8, so that is the floor; streams need 5.0 and ACLs need 6.0.
-- **MongoDB** 3.6 is the first release with `OP_MSG` and sessions, which the driver uses.
 - **MySQL** 5.1 / **MariaDB** 10.0 are the oldest protocol versions the driver handles; newer
   MySQL 8.x/9.x and MariaDB 11.x are supported.
 
@@ -35,7 +33,6 @@ The generic ODBC driver is a fallback for engines without a native Rust driver �
 - **Schema engines** — SQL Server, PostgreSQL and Oracle show database → schema → tables / views / functions / queries / backups.
 - **Schema-less engines** — MySQL, MariaDB and SQLite go straight from database to objects.
 - **Redis** replaces SQL categories with namespace folders, and a database row itself is the all-keys view.
-- **MongoDB** names objects **collections** and replaces the SQL designer with a collection dialog.
 
 ## Capability-driven UI
 
@@ -46,6 +43,6 @@ The Users, Functions, Backup and designer tabs only appear when the connected dr
 
 ## Connection fields
 
-Each driver declares its own connection form. The General page carries the standard host / port / user / password fields, and the engine adds what it needs: Oracle's service name, SID or TNS alias; SQL Server authentication and application name; SQLite's file path and encryption mode; Redis's key limit; MongoDB's auth database.
+Each driver declares its own connection form. The General page carries the standard host / port / user / password fields, and the engine adds what it needs: Oracle's service name, SID or TNS alias; SQL Server authentication and application name; SQLite's file path and encryption mode; Redis's key limit.
 
 See [Connections](./connections.html) for the form, TLS and tunnel pages, and [Table designer](./table-designer.html) for the per-engine designer tabs.

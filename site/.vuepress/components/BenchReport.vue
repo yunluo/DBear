@@ -12,16 +12,14 @@ const ENGINE_LABELS = {
   mysql: 'MySQL',
   postgresql: 'PostgreSQL',
   clickhouse: 'ClickHouse',
-  mongodb: 'MongoDB',
   oracle: 'Oracle',
   sqlite: 'SQLite',
 }
-const ENGINE_ORDER = ['mysql', 'postgresql', 'clickhouse', 'mongodb', 'oracle', 'sqlite']
+const ENGINE_ORDER = ['mysql', 'postgresql', 'clickhouse', 'oracle', 'sqlite']
 const ENGINE_COLORS = {
   mysql: '#0891b2',
   postgresql: '#3b82f6',
   clickhouse: '#ca8a04',
-  mongodb: '#16a34a',
   oracle: '#dc2626',
   sqlite: '#64748b',
 }

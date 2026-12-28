@@ -27,7 +27,7 @@ The **Info Log** tab shows object and record counts, live messages, elapsed time
 
 ## Scope
 
-Backup and restore cover MySQL/MariaDB, PostgreSQL, SQL Server, Oracle and SQLite. Redis and MongoDB do not offer `.dbbak` backup in this version.
+Backup and restore cover MySQL/MariaDB, PostgreSQL, SQL Server, Oracle and SQLite. Redis does not offer `.dbbak` backup in this version.
 
 Take a backup before a large import or a destructive table change. Because the file contains both structure and data, it can seed a fresh database or move a schema between environments.
 
