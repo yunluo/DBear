@@ -2061,7 +2061,7 @@ impl AppView {
         .detach();
     }
 
-    /// The left navigation: 常规, 数据, 编辑器, 快捷键, 表格 and 关于.
+    /// The left navigation: 常规, 数据, 编辑器, SQL 模板, 安全, 快捷键, 表格, AI, 更新 and 关于.
     fn options_nav(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         div()
@@ -2205,9 +2205,9 @@ impl AppView {
     }
 
     /// The 关于 page: app identity, feature highlights, supported engines, build information and
-    /// project links. The online update check lives on the 更新 page; a shortcut here starts it
-    /// and jumps there.
-    fn options_about_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// project links. The online update check stays on the 更新 page (and the Help menu), so the
+    /// version and its check are not repeated here.
+    fn options_about_body(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
         fn open_directory(path: &std::path::Path) {
             #[cfg(target_os = "windows")]
             {
@@ -2389,14 +2389,6 @@ impl AppView {
         };
         let build_card = settings_card(theme)
             .child(setting_row(
-                "about-build-version",
-                theme,
-                t!("about.build.version").to_string(),
-                None,
-                value(APP_VERSION.to_string()),
-                true,
-            ))
-            .child(setting_row(
                 "about-build-channel",
                 theme,
                 t!("about.build.channel").to_string(),
@@ -2481,21 +2473,6 @@ impl AppView {
             );
 
         let links_card = settings_card(theme)
-            .child(setting_row(
-                "about-check-update",
-                theme,
-                t!("about.check_update").to_string(),
-                None,
-                ui::button(
-                    "about-check-update-button",
-                    t!("options.update.check_now").to_string(),
-                    ButtonKind::Normal,
-                    theme,
-                    cx.listener(|this, _event, _window, cx| this.open_update_page_and_check(cx)),
-                )
-                .into_any_element(),
-                true,
-            ))
             .child(Self::about_link_row(
                 theme,
                 "about-repo",

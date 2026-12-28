@@ -102,9 +102,9 @@ Click a screenshot to view it full size.
 - **Redis** — browse standalone, Sentinel and Cluster servers by namespace; every key opens on its
   own page (RAW / JSON for strings, editable tables for collections), the key list offers New Key,
   Set TTL, Rename and Delete, and the query editor completes Redis commands and keys.
-- **Options** — light / dark / system themes, English / 简体中文 / 繁體中文 / 日本語 /
-  한국어 / Русский, rebindable shortcuts, editor font / line numbers / word wrap / Ctrl + wheel
-  zoom, session restore, single-click mode and grid display options, plus a built-in update check
+- **Options** — light / dark / system themes, English / 简体中文, rebindable shortcuts, editor
+  font / line numbers / word wrap / Ctrl + wheel zoom, session restore, single-click mode and grid
+  display options, plus a built-in update check
   (Help → Check For Update ...) that downloads the portable release, verifies its SHA-256 against
   the release's `checksums.txt` and installs it in place on restart; the Options page can point the
   check at GitHub or at a mirror.

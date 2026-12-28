@@ -1089,12 +1089,6 @@ impl AppView {
         self.start_update_check(UpdateTrigger::Options, repo_url, cx);
     }
 
-    /// 关于 → 检查更新: jump to the 更新 page and check the staged repository.
-    pub(super) fn open_update_page_and_check(&mut self, cx: &mut Context<'_, Self>) {
-        self.options_section = OptionsSection::Update;
-        self.check_for_updates_from_options(cx);
-    }
-
     /// The download flow state when it belongs to the release `version`.
     pub(super) fn update_download_for(&self, version: &str) -> Option<&UpdateDownload> {
         (self.update_download.version() == Some(version)).then_some(&self.update_download)
