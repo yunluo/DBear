@@ -1,14 +1,32 @@
 # Changelog
 
-English | [简体中文](CHANGELOG_zh.md) | [Русский](CHANGELOG_ru.md)
+English | [简体中文](CHANGELOG_zh.md)
 
 All notable changes to DBear are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 UI labels are quoted as the app shows them, so this file quotes the English strings;
-[`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
-Russian ones.
+[`CHANGELOG_zh.md`](CHANGELOG_zh.md) quotes the 简体中文 ones.
+
+## [0.1.38] - 2026-12-28
+
+### Changed
+
+- Options dialog trimmed. 关于 drops the build-version row and the 检查更新 button
+  that duplicated the 更新 page (the only place an update starts), along with the
+  locale keys nothing referenced any more. The 快捷键 page loses its one-entry
+  鼠标 group — Ctrl+滚轮缩放 now sits on 编辑器 beside 面板缩放 — and 表格 no
+  longer repeats the value viewer's 自动应用 / 自动格式化 switches, which stay in
+  the value viewer's own menu.
+- Docs site and READMEs match the shipped engine set: the MongoDB and ClickHouse
+  descriptions are gone (engines table, guides, benchmark chart), Access gains its
+  engine row, version note, tree shape and connection fields, and both READMEs
+  describe the built-in updater and list English / 简体中文 as the only languages.
+
+### Fixed
+
+- The changelog header no longer links to the removed Russian translation.
 
 ## [0.1.37] - 2026-12-28
 
