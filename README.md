@@ -102,16 +102,12 @@ Click a screenshot to view it full size.
 - **Redis** — browse standalone, Sentinel and Cluster servers by namespace; every key opens on its
   own page (RAW / JSON for strings, editable tables for collections), the key list offers New Key,
   Set TTL, Rename and Delete, and the query editor completes Redis commands and keys.
-  tables/views, page / filter / sort / export a read-only grid (no unique row key), run SQL over a
-  pinned session, import rows into an existing table, and create/redesign a table's fields,
-  defaults and comments.
-- **MongoDB** — browse databases and collections, page and edit documents in the normal grid and
-  row form (embedded documents open as JSON), and run JSON commands (`find`, `aggregate`, `count`,
-  any `runCommand`) in query tabs.
 - **Options** — light / dark / system themes, English / 简体中文 / 繁體中文 / 日本語 /
   한국어 / Русский, rebindable shortcuts, editor font / line numbers / word wrap / Ctrl + wheel
-  zoom, session restore, single-click mode and grid display options. Builds are replaced manually;
-  the app has no online updater.
+  zoom, session restore, single-click mode and grid display options, plus a built-in update check
+  (Help → Check For Update ...) that downloads the portable release, verifies its SHA-256 against
+  the release's `checksums.txt` and installs it in place on restart; the Options page can point the
+  check at GitHub or at a mirror.
 
 ## Build from source
 
@@ -147,12 +143,10 @@ cargo run -p dbear-app
 - `crates/dbear-postgresql` — PostgreSQL driver.
 - `crates/dbear-oracle` — Oracle driver (Oracle's pure-Rust `oracledb` thin driver, no Instant
   Client).
-- `crates/dbear-redis` — Redis driver (standalone / Sentinel / Cluster); see
-  `docs/redis-driver.md`.
-- `crates/dbear-mongodb` — MongoDB driver (collections as tables, documents as rows, JSON
-  commands in the query tab); see `docs/mongodb-driver.md`.
+- `crates/dbear-redis` — Redis driver (standalone / Sentinel / Cluster).
 - `crates/dbear-tunnel` — shared SSH / SOCKS5 / HTTP tunnel used by the network drivers.
 - `crates/dbear-odbc` — generic ODBC driver (DB2, Dameng, ...).
+- `crates/dbear-access` — Microsoft Access (`.mdb` / `.accdb`) through the system ACE ODBC driver.
 - `crates/dbear-backup` — the `.dbbak` backup container.
 - `crates/dbear-export` — table-data exporters (`.xlsx` / `.csv` / `.sql` / `.txt`).
 - `crates/dbear-import` — Excel / CSV / TXT source readers.

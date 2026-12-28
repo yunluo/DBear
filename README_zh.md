@@ -96,11 +96,10 @@ DBeaver，连接树、对象列表、工具栏和弹窗都与你熟悉的操作�
 - **Redis** —— 按命名空间浏览单机、Sentinel 和集群服务器；每个键有独立页面（字符串提供
   RAW / JSON，集合提供可编辑表格），键列表支持新建键、设置 TTL、重命名和删除；查询编辑器支持
   Redis 命令与键名补全。
-- **MongoDB** —— 浏览数据库与集合，用现有网格和行表单分页、编辑文档（嵌套文档以 JSON 打开），
-  查询页直接运行 JSON 命令（`find`、`aggregate`、`count` 以及任意 `runCommand`）。
 - **选项与更新** —— 浅色 / 深色 / 跟随系统主题，英文 / 简体中文 / 繁體中文 / 日本語 / 한국어 /
   Русский，可自定义快捷键，编辑器字体 / 行号 / 自动换行 / Ctrl + 滚轮缩放，启动时恢复会话，
-  单击打开模式，网格显示选项，以及内置自动更新。
+  单击打开模式，网格显示选项，以及内置在线更新（帮助 → 检查更新...）：下载便携版发布包、按发布
+  附带的 `checksums.txt` 校验 SHA-256，重启时就地安装；选项页可把检查指向 GitHub 或镜像。
 
 ## 从源码构建
 
@@ -134,11 +133,10 @@ cargo run -p dbear-app
 - `crates/dbear-sqlserver` —— SQL Server 驱动。
 - `crates/dbear-postgresql` —— PostgreSQL 驱动。
 - `crates/dbear-oracle` —— Oracle 驱动（Oracle 官方纯 Rust `oracledb` thin 驱动，无需 Instant Client）。
-- `crates/dbear-redis` —— Redis 驱动（单机 / Sentinel / 集群），详见 `docs/redis-driver.md`。
-- `crates/dbear-mongodb` —— MongoDB 驱动（集合即表、文档即行，查询页跑 JSON 命令），详见
-  `docs/mongodb-driver.md`。
+- `crates/dbear-redis` —— Redis 驱动（单机 / Sentinel / 集群）。
 - `crates/dbear-tunnel` —— 共享的 SSH / SOCKS5 / HTTP 隧道，供网络驱动复用。
 - `crates/dbear-odbc` —— 通用 ODBC 驱动（DB2、达梦 等）。
+- `crates/dbear-access` —— Microsoft Access（`.mdb` / `.accdb`），经系统 ACE ODBC 驱动。
 - `crates/dbear-backup` —— `.dbbak` 备份容器。
 - `crates/dbear-export` —— 表数据导出器（`.xlsx` / `.csv` / `.sql` / `.txt`）。
 - `crates/dbear-import` —— Excel / CSV / TXT 源文件读取。
