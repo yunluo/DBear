@@ -30,16 +30,26 @@ env:
 jobs:
   # Refuse to build a release whose locked dependency graph carries a known RUSTSEC advisory.
   # Cargo.lock is committed and every archive is built with `--locked`, so this is exactly the
-  # crate set that ships.
+  # crate set that ships. Cargo.lock is target-independent (it also resolves the Linux/macOS/WASM
+  # side of cross-platform crates and optional features the release never builds), so the audit
+  # runs against a copy pruned to the packages of the Windows release build: an advisory in code
+  # that is not compiled into DBear.exe must not block the release, while everything that does
+  # ship is still covered.
   audit:
     name: Dependency audit
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
-      - name: Audit the lock file
-        run: cargo audit --file Cargo.lock
+      - name: Audit the Windows release dependency graph
+        run: |
+          python3 .github/scripts/windows_audit_lock.py Cargo.lock "$RUNNER_TEMP/windows-audit.lock"
+          cargo audit --file "$RUNNER_TEMP/windows-audit.lock"
 
   # Gate the release on the engine crates' tests: they need no GUI system libraries and cover the
   # drivers, configuration/secrets, export/import and the tunnel.
