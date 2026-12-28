@@ -760,8 +760,6 @@ impl AppView {
         self.options_grid_calc_column_width_by_values = self.grid_calc_column_width_by_values;
         self.set_options_grid_max_column_def_width(self.grid_max_column_def_width.to_string(), cx);
         self.set_options_grid_value_max_text_kb(self.grid_value_max_text_kb.to_string(), cx);
-        self.options_grid_value_auto_apply = self.grid_value_auto_apply;
-        self.options_grid_value_auto_format = self.grid_value_auto_format;
         self.options_shortcuts = self.shortcuts.clone();
         self.options_preserve_object_search = self.preserve_object_search;
         self.options_restore_session = self.restore_session;
@@ -1664,8 +1662,6 @@ impl AppView {
                 kb.clamp(min, max)
             };
         }
-        self.grid_value_auto_apply = self.options_grid_value_auto_apply;
-        self.grid_value_auto_format = self.options_grid_value_auto_format;
         self.shortcuts = self.options_shortcuts.clone();
         self.preserve_object_search = self.options_preserve_object_search;
         self.restore_session = self.options_restore_session;
@@ -2662,34 +2658,7 @@ impl AppView {
             .w_full()
             .flex_1()
             .min_h(px(0.0))
-            .overflow_y_scroll()
-            .child(section_label(
-                theme,
-                t!("options.shortcuts.mouse").to_string(),
-            ))
-            .child(
-                settings_card(theme).child(
-                    toggle_row(
-                        theme,
-                        "options-ui-ctrl-wheel-zoom",
-                        t!("options.shortcuts.ctrl_wheel_zoom").to_string(),
-                        Some(t!("options.shortcuts.ctrl_wheel_zoom_hint").to_string()),
-                        self.options_ui_ctrl_wheel_zoom,
-                        false,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
-                            t!("options.shortcuts.ctrl_wheel_zoom").to_string(),
-                            cx,
-                        ),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_ui_ctrl_wheel_zoom = !this.options_ui_ctrl_wheel_zoom;
-                        cx.notify();
-                    })),
-                ),
-            );
+            .overflow_y_scroll();
         let mut any = false;
         for group in keymap::CommandGroup::ALL {
             let commands: Vec<(usize, &'static keymap::Command)> = keymap::COMMANDS
@@ -4142,24 +4111,6 @@ impl AppView {
                     self.copy_label_menu(t!("options.grid.value_max_text_kb").to_string(), cx),
                 ),
             )
-            .child(self.grid_toggle_row(
-                theme,
-                "options-grid-value-auto-apply",
-                t!("grid.value.auto_apply").to_string(),
-                t!("options.grid.value_auto_apply_hint").to_string(),
-                self.options_grid_value_auto_apply,
-                |app, value| app.options_grid_value_auto_apply = value,
-                cx,
-            ))
-            .child(self.grid_toggle_row(
-                theme,
-                "options-grid-value-auto-format",
-                t!("grid.value.auto_format").to_string(),
-                t!("options.grid.value_auto_format_hint").to_string(),
-                self.options_grid_value_auto_format,
-                |app, value| app.options_grid_value_auto_format = value,
-                cx,
-            ))
             .child(section_label(
                 theme,
                 t!("options.grid.boolean_style_section").to_string(),
@@ -4672,6 +4623,28 @@ impl AppView {
                             },
                         )),
                     )
+                    // The panel/grid zoom is the same gesture with the other scope, so it sits next
+                    // to the editor's own toggle instead of in a one-row Mouse section on 快捷键.
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-ui-ctrl-wheel-zoom",
+                            t!("options.editor.panel_zoom").to_string(),
+                            Some(t!("options.editor.panel_zoom_hint").to_string()),
+                            self.options_ui_ctrl_wheel_zoom,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(t!("options.editor.panel_zoom").to_string(), cx),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_ui_ctrl_wheel_zoom = !this.options_ui_ctrl_wheel_zoom;
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         toggle_row(
                             theme,
@@ -4822,8 +4795,6 @@ impl AppView {
                     };
                     applied != self.grid_value_max_text_kb
                 })
-            || self.options_grid_value_auto_apply != self.grid_value_auto_apply
-            || self.options_grid_value_auto_format != self.grid_value_auto_format
             || self.options_shortcuts != self.shortcuts
             || self.options_preserve_object_search != self.preserve_object_search
             || self.options_restore_session != self.restore_session
@@ -4943,8 +4914,6 @@ impl AppView {
                         dbear_config::DEFAULT_VALUE_MAX_TEXT_KB.to_string(),
                         cx,
                     );
-                    this.options_grid_value_auto_apply = true;
-                    this.options_grid_value_auto_format = false;
                     this.options_shortcuts.clear();
                     this.options_preserve_object_search = true;
                     this.options_restore_session = true;

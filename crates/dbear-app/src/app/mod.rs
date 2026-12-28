@@ -4075,9 +4075,6 @@ pub struct AppView {
     /// The staged 表格 page value-viewer text limit (as typed), applied on OK.
     options_grid_value_max_text_kb: String,
     options_grid_value_max_text_kb_input: Option<Entity<TextInput>>,
-    /// The staged 表格 page value-viewer switches (自动应用值 / 自动格式化), applied on OK.
-    options_grid_value_auto_apply: bool,
-    options_grid_value_auto_format: bool,
     /// The staged 常规 page toggle (keep the object search across tab switches), applied on OK.
     options_preserve_object_search: bool,
     /// The staged 常规 page toggle (restore the session at the next start), applied on OK.
@@ -5448,8 +5445,6 @@ impl AppView {
             options_grid_max_column_def_width_input: None,
             options_grid_value_max_text_kb: settings.grid_value_max_text_kb.to_string(),
             options_grid_value_max_text_kb_input: None,
-            options_grid_value_auto_apply: settings.grid_value_auto_apply,
-            options_grid_value_auto_format: settings.grid_value_auto_format,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
