@@ -152,6 +152,7 @@ MySQL / SQLServer / SQLite / Redis / Access 七种数据库。DBeaver 是插件�
 | Chat Completions / Responses API 兼容 | OpenAI 兼容 `chat/completions` 与 `responses` 两种接口;设置页可选 自动/Chat/Responses,自动模式在端点不支持时回退;SSE 流式与非流式 JSON 均支持 | ✅ | 对齐 DBeaver `OpenAIClientChat`/`OpenAIClientResponses` + `OpenAiAPIStreamConsumer`;API Key 存加密 `secrets.json` |
 | 本地 MCP 服务(给 Agent 调用) | `Options → AI 助手 → 本地 MCP 服务`:默认关闭,仅 `127.0.0.1` + Bearer token(加密保存),Streamable HTTP `POST /mcp` JSON-RPC 2.0,另提供 `DBear.exe mcp` stdio 桥;设置页复制 stdio/HTTP 配置 | ✅ | 对齐 DBeaver 本地 MCP 能力概念;`mcp.rs`;工具:`list_connections`/`list_databases`/`list_tables`/`describe_table`/`propose_sql` |
 | Agent 安全边界 | 无 SQL 执行/写入/删除工具;`propose_sql` 仅把 SQL 文本填入新查询页签并返回 `executed: false`;单元测试断言工具目录无执行类工具 | ✅ | `docs/ai-mcp.md`;连接需在 DBear 中打开(不静默后台连库);提示词明确禁止声称执行 |
+| HTTP 代理(标准环境变量) | AI 助手请求与在线更新检查/下载自动走代理环境变量:https 目标读 `https_proxy`/`HTTPS_PROXY`、http 目标读 `http_proxy`/`HTTP_PROXY`,两者都回退 `all_proxy`/`ALL_PROXY`;`NO_PROXY` 支持精确主机/后缀(`.example.com`/`example.com`)/端口限定/`*` 与 IPv6 字面量;代理地址仅接受 `http://[user:pass@]host[:port]`(Basic 认证),非 http scheme 或非法值静默直连,代理拒绝 CONNECT 时错误信息带状态码 | ✅ | 对齐 DBeaver 26.0.2 JVM 系统代理能力(`java.net.useSystemProxies` Native provider 读取系统/环境变量代理)的等价实现:`http_io.rs` 在 TCP 连接层统一接入,https 走 CONNECT 隧道(证书仍对目标域名校验)、http 改写绝对请求行,调用方(AI/更新)零改动;DBeaver 连接级 SOCKS 代理(`GlobalProxySelector`)不涉及(dbear 驱动原生直连不走 HTTP) |
 
 ## 4.2 看板 / 结果图表 / 实例监控
 

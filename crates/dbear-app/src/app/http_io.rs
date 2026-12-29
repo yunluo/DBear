@@ -1,16 +1,20 @@
-//! Minimal HTTP/1.1 client used by the AI assistant.
+//! Minimal HTTP/1.1 client used by the AI assistant and the update checker.
 //!
 //! The project builds offline and already links `rustls` / `tokio-rustls` / `webpki-roots`
 //! through the database drivers, so the provider client speaks HTTP/1.1 directly instead of
 //! pulling another high-level HTTP crate into the tree. It supports `http://` and `https://`,
 //! `Content-Length` and `Transfer-Encoding: chunked` bodies, and reading SSE lines while the
-//! response is still streaming.
+//! response is still streaming. HTTP proxies configured through the standard environment
+//! variables (`https_proxy` / `HTTPS_PROXY` / `http_proxy` / `HTTP_PROXY` / `ALL_PROXY`,
+//! with `NO_PROXY` exceptions) are used transparently: plain HTTP requests carry absolute
+//! request lines and HTTPS goes through a CONNECT tunnel.
 
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use base64::Engine as _;
 use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
 };
@@ -226,6 +230,192 @@ impl AsyncWrite for NetStream {
     }
 }
 
+/// An HTTP proxy resolved from the environment for one request.
+struct ProxyConfig {
+    host: String,
+    port: u16,
+    /// Ready `Basic …` value for the `Proxy-Authorization` header, from a
+    /// `http://user:pass@proxy` URL.
+    auth_header: Option<String>,
+}
+
+impl ProxyConfig {
+    /// `host:port` with IPv6 literals bracketed, for error messages.
+    fn display(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// Parse a `http://[user:pass@]host[:port]` proxy URL. Any other scheme (for example
+/// `socks5://`) is rejected so the caller falls back to a direct connection.
+fn parse_proxy(raw: &str) -> Result<ProxyConfig, ()> {
+    let text = raw.trim();
+    if text.len() < "http://".len() || !text[..7].eq_ignore_ascii_case("http://") {
+        return Err(());
+    }
+    let rest = &text[7..];
+    if rest.is_empty() {
+        return Err(());
+    }
+    // Credentials end at the last `@`; the authority itself never carries one.
+    let (userinfo, authority) = match rest.rsplit_once('@') {
+        Some((userinfo, authority)) if !authority.is_empty() => (Some(userinfo), authority),
+        _ => (None, rest),
+    };
+    let (host, port) = parse_proxy_authority(authority)?;
+    let auth_header = userinfo.map(|info| {
+        let (user, pass) = info.split_once(':').unwrap_or((info, ""));
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"))
+        )
+    });
+    Ok(ProxyConfig {
+        host,
+        port,
+        auth_header,
+    })
+}
+
+/// Parse the `host[:port]` authority of a proxy URL; an omitted port means 80.
+fn parse_proxy_authority(authority: &str) -> Result<(String, u16), ()> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        // IPv6 literal: `[::1]:8080`.
+        let Some((host, tail)) = rest.split_once(']') else {
+            return Err(());
+        };
+        if host.is_empty() {
+            return Err(());
+        }
+        let port = match tail.strip_prefix(':') {
+            Some(port) => port.parse::<u16>().map_err(|_| ())?,
+            None if tail.is_empty() => 80,
+            None => return Err(()),
+        };
+        if port == 0 {
+            return Err(());
+        }
+        return Ok((host.to_string(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => {
+            if host.is_empty() {
+                return Err(());
+            }
+            let port = port.parse::<u16>().map_err(|_| ())?;
+            if port == 0 {
+                return Err(());
+            }
+            Ok((host.to_string(), port))
+        }
+        None if authority.is_empty() => Err(()),
+        None => Ok((authority.to_string(), 80)),
+    }
+}
+
+/// Match a `NO_PROXY` entry list: `*`, exact hosts (case-insensitive), `example.com`
+/// suffix forms (a leading dot is optional) and optional `:port` qualifications.
+fn no_proxy_matches(host: &str, port: u16, raw: &str) -> bool {
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry == "*" {
+            return true;
+        }
+        if entry.is_empty() {
+            continue;
+        }
+        let (pattern, pattern_port) = proxy_entry_pattern(entry);
+        if let Some(pattern_port) = pattern_port {
+            if pattern_port != port {
+                continue;
+            }
+        }
+        let pattern = pattern.strip_prefix('.').unwrap_or(pattern);
+        let host_bytes = host.as_bytes();
+        let pattern_bytes = pattern.as_bytes();
+        if host_bytes.eq_ignore_ascii_case(pattern_bytes) {
+            return true;
+        }
+        // Suffix match on a dot boundary: `example.com` matches `sub.example.com`
+        // but not `notexample.com`.
+        if host_bytes.len() > pattern_bytes.len()
+            && host_bytes[host_bytes.len() - pattern_bytes.len() - 1] == b'.'
+            && host_bytes[host_bytes.len() - pattern_bytes.len()..]
+                .eq_ignore_ascii_case(pattern_bytes)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Split a `NO_PROXY` entry into its host pattern and optional port. A bare IPv6 literal
+/// (several colons, no brackets) is a host, not `host:port`.
+fn proxy_entry_pattern(entry: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = entry.strip_prefix('[') {
+        if let Some((v6, tail)) = rest.split_once(']') {
+            let port = tail
+                .strip_prefix(':')
+                .and_then(|text| text.parse::<u16>().ok());
+            match (port, tail.is_empty() || port.is_some()) {
+                (Some(port), true) => return (v6, Some(port)),
+                (None, true) => return (v6, None),
+                _ => (),
+            }
+        }
+        return (entry, None);
+    }
+    if entry.matches(':').count() > 1 {
+        return (entry, None);
+    }
+    if let Some((host, port_text)) = entry.rsplit_once(':') {
+        if let Ok(port) = port_text.parse::<u16>() {
+            if !host.is_empty() {
+                return (host, Some(port));
+            }
+        }
+    }
+    (entry, None)
+}
+
+/// Resolve the HTTP proxy for a target from the environment. `lookup` abstracts
+/// `std::env::var` so tests can inject variables; scheme-specific variables win over
+/// `ALL_PROXY`, lowercase spellings over uppercase (the curl convention). A value that
+/// is not an `http://` proxy is skipped — the request connects directly.
+fn proxy_for(
+    host: &str,
+    port: u16,
+    https: bool,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<ProxyConfig> {
+    if let Some(raw) = lookup("NO_PROXY").or_else(|| lookup("no_proxy")) {
+        if no_proxy_matches(host, port, &raw) {
+            return None;
+        }
+    }
+    let names: &[&str] = if https {
+        &["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
+    } else {
+        &["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
+    };
+    let raw = names.iter().find_map(|name| lookup(name))?;
+    parse_proxy(&raw).ok()
+}
+
+/// [`proxy_for`] against the real process environment; an empty value counts as unset.
+fn proxy_for_env(url: &ParsedUrl) -> Option<ProxyConfig> {
+    let read = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    };
+    proxy_for(&url.host, url.port, url.https, read)
+}
+
 fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
     let built = CONFIG.get_or_init(|| {
@@ -245,15 +435,109 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     built.clone()
 }
 
-async fn connect(url: &ParsedUrl, timeout: Duration) -> Result<NetStream, String> {
-    let tcp = tokio::time::timeout(timeout, TcpStream::connect((url.host.as_str(), url.port)))
+/// Connect a raw TCP stream to `host:port` under `timeout`; `display` names the peer in
+/// error messages.
+async fn tcp_connect(
+    host: &str,
+    port: u16,
+    display: &str,
+    timeout: Duration,
+) -> Result<TcpStream, String> {
+    let tcp = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
         .await
-        .map_err(|_| format!("connection to {} timed out", url.host_header))?
-        .map_err(|error| format!("cannot connect to {}: {error}", url.host_header))?;
+        .map_err(|_| format!("connection to {display} timed out"))?
+        .map_err(|error| format!("cannot connect to {display}: {error}"))?;
     let _ = tcp.set_nodelay(true);
-    if !url.https {
-        return Ok(NetStream::Plain(tcp));
+    Ok(tcp)
+}
+
+/// Open a CONNECT tunnel to `url` through `proxy` over an already-connected TCP stream.
+/// Returns the stream with the tunnel established; TLS (if any) runs on top afterwards.
+async fn tunnel_via_proxy(
+    proxy: &ProxyConfig,
+    url: &ParsedUrl,
+    mut tcp: TcpStream,
+    timeout: Duration,
+) -> Result<TcpStream, String> {
+    // CONNECT always names the target with an explicit port.
+    let authority = if url.host.contains(':') {
+        format!("[{}]:{}", url.host, url.port)
+    } else {
+        format!("{}:{}", url.host, url.port)
+    };
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if let Some(auth) = &proxy.auth_header {
+        request.push_str("Proxy-Authorization: ");
+        request.push_str(auth);
+        request.push_str("\r\n");
     }
+    request.push_str("\r\n");
+    let display = proxy.display();
+    tokio::time::timeout(timeout, async {
+        tcp.write_all(request.as_bytes())
+            .await
+            .map_err(|error| format!("cannot write the CONNECT request: {error}"))?;
+        tcp.flush()
+            .await
+            .map_err(|error| format!("cannot flush the CONNECT request: {error}"))
+    })
+    .await
+    .map_err(|_| format!("sending the CONNECT request to {display} timed out"))??;
+    let status = tokio::time::timeout(timeout, read_connect_status(&mut tcp))
+        .await
+        .map_err(|_| format!("waiting for the CONNECT reply from {display} timed out"))??;
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "the proxy {display} refused the tunnel to {}: HTTP {status}",
+            url.host_header
+        ));
+    }
+    Ok(tcp)
+}
+
+/// Read a CONNECT reply head byte by byte (so no buffered tunnel bytes are swallowed)
+/// and return its status code.
+async fn read_connect_status(tcp: &mut TcpStream) -> Result<u16, String> {
+    let mut head = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    loop {
+        tcp.read_exact(&mut byte)
+            .await
+            .map_err(|error| format!("cannot read the CONNECT reply: {error}"))?;
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
+            break;
+        }
+        if head.len() > 16 * 1024 {
+            return Err("the CONNECT reply is too large".to_string());
+        }
+    }
+    let text = String::from_utf8_lossy(&head);
+    let Some(status_text) = text.split_whitespace().nth(1) else {
+        return Err("the CONNECT reply has no status code".to_string());
+    };
+    status_text
+        .parse::<u16>()
+        .map_err(|_| "the CONNECT reply has an invalid status code".to_string())
+}
+
+async fn connect(
+    url: &ParsedUrl,
+    timeout: Duration,
+) -> Result<(NetStream, Option<ProxyConfig>), String> {
+    let proxy = proxy_for_env(url);
+    let (host, port, display) = match &proxy {
+        Some(proxy) => (proxy.host.as_str(), proxy.port, proxy.display()),
+        None => (url.host.as_str(), url.port, url.host_header.clone()),
+    };
+    let tcp = tcp_connect(host, port, &display, timeout).await?;
+    if !url.https {
+        return Ok((NetStream::Plain(tcp), proxy));
+    }
+    let tcp = match &proxy {
+        Some(proxy) => tunnel_via_proxy(proxy, url, tcp, timeout).await?,
+        None => tcp,
+    };
     let config = tls_config()?;
     let connector = tokio_rustls::TlsConnector::from(config);
     let domain = rustls::pki_types::ServerName::try_from(url.host.clone())
@@ -262,7 +546,7 @@ async fn connect(url: &ParsedUrl, timeout: Duration) -> Result<NetStream, String
         .await
         .map_err(|_| format!("TLS handshake with {} timed out", url.host_header))?
         .map_err(|error| format!("TLS handshake with {} failed: {error}", url.host_header))?;
-    Ok(NetStream::Tls(Box::new(stream)))
+    Ok((NetStream::Tls(Box::new(stream)), proxy))
 }
 
 /// Send an HTTP/1.1 request and parse the response head. The body remains available for
@@ -276,10 +560,16 @@ pub(crate) async fn request(
     connect_timeout: Duration,
     response_timeout: Duration,
 ) -> Result<HttpResponse, String> {
-    let mut stream = connect(url, connect_timeout).await?;
+    let (mut stream, proxy) = connect(url, connect_timeout).await?;
+    // Through an HTTP proxy a plain-HTTP request line must carry the absolute URI; direct
+    // connections and CONNECT tunnels (already in place for TLS) keep the origin form.
+    let target = match (&proxy, url.https) {
+        (Some(_), false) => format!("http://{}{}", url.host_header, url.path),
+        _ => url.path.clone(),
+    };
     let mut head = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
-        url.path, url.host_header
+        "{method} {target} HTTP/1.1\r\nHost: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        url.host_header
     );
     for (name, value) in headers {
         head.push_str(name);
@@ -697,5 +987,250 @@ mod tests {
         assert!(parse_url("api.openai.com/v1").is_err());
         assert!(parse_url("ftp://example.com").is_err());
         assert!(parse_url("https://example.com:99999").is_err());
+    }
+
+    mod proxy {
+        use super::*;
+
+        fn lookup<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+            move |name: &str| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            }
+        }
+
+        #[test]
+        fn parses_proxy_urls_with_credentials_and_ports() {
+            let proxy = parse_proxy("http://proxy.local:8080").expect("proxy");
+            assert_eq!(proxy.host, "proxy.local");
+            assert_eq!(proxy.port, 8080);
+            assert_eq!(proxy.auth_header, None);
+
+            let proxy = parse_proxy("http://user:pass@proxy.local").expect("proxy");
+            assert_eq!(proxy.port, 80);
+            assert_eq!(proxy.auth_header.as_deref(), Some("Basic dXNlcjpwYXNz"));
+
+            let proxy = parse_proxy("http://user@proxy.local:3128").expect("proxy");
+            assert_eq!(proxy.auth_header.as_deref(), Some("Basic dXNlcjo="));
+
+            let proxy = parse_proxy("http://[::1]:8899").expect("proxy");
+            assert_eq!(proxy.host, "::1");
+            assert_eq!(proxy.port, 8899);
+
+            assert!(parse_proxy("socks5://proxy.local:1080").is_err());
+            assert!(parse_proxy("proxy.local:8080").is_err());
+            assert!(parse_proxy("http://").is_err());
+            assert!(parse_proxy("http://proxy.local:0").is_err());
+            assert!(parse_proxy("http://proxy.local:word").is_err());
+        }
+
+        #[test]
+        fn no_proxy_entries_match_exact_hosts_suffixes_and_ports() {
+            assert!(no_proxy_matches("localhost", 80, "*"));
+            assert!(no_proxy_matches("localhost", 80, "localhost,example.com"));
+            assert!(no_proxy_matches("LOCALHOST", 80, "localhost"));
+            assert!(no_proxy_matches("a.example.com", 443, ".example.com"));
+            assert!(no_proxy_matches("example.com", 443, "example.com"));
+            assert!(no_proxy_matches("sub.example.com", 443, "example.com"));
+            assert!(no_proxy_matches("example.com", 8080, "example.com:8080"));
+            assert!(!no_proxy_matches("example.com", 80, "example.com:8080"));
+            assert!(!no_proxy_matches("notexample.com", 80, "example.com"));
+            assert!(!no_proxy_matches("example.com", 80, "  "));
+            assert!(no_proxy_matches("::1", 80, "::1,localhost"));
+        }
+
+        #[test]
+        fn proxy_selection_prefers_scheme_variables_and_honours_no_proxy() {
+            let read = lookup(&[("HTTPS_PROXY", "http://a:1"), ("all_proxy", "http://b:2")]);
+            let proxy = proxy_for("example.com", 443, true, read).expect("https proxy");
+            assert_eq!(proxy.host, "a");
+
+            let read = lookup(&[("all_proxy", "http://b:2")]);
+            let proxy = proxy_for("example.com", 443, true, read).expect("all proxy");
+            assert_eq!(proxy.host, "b");
+
+            let read = lookup(&[("HTTP_PROXY", "http://c:3"), ("ALL_PROXY", "http://b:2")]);
+            let proxy = proxy_for("example.com", 80, false, read).expect("http proxy");
+            assert_eq!(proxy.host, "c");
+
+            let read = lookup(&[("HTTPS_PROXY", "http://a:1"), ("NO_PROXY", "example.com")]);
+            assert!(proxy_for("example.com", 443, true, read).is_none());
+            assert!(
+                proxy_for(
+                    "other.com",
+                    443,
+                    true,
+                    lookup(&[("HTTPS_PROXY", "http://a:1"), ("NO_PROXY", "example.com")])
+                )
+                .is_some()
+            );
+
+            // A non-`http` proxy URL (for example `socks5://`) is skipped: direct connection.
+            assert!(
+                proxy_for(
+                    "example.com",
+                    443,
+                    true,
+                    lookup(&[("HTTPS_PROXY", "socks5://x:1080")])
+                )
+                .is_none()
+            );
+        }
+
+        #[tokio::test]
+        async fn plain_http_requests_go_through_the_proxy_with_an_absolute_line() {
+            let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("proxy listener");
+            let proxy_port = proxy_listener.local_addr().expect("addr").port();
+
+            let proxy_server = tokio::spawn(async move {
+                let (mut sock, _) = proxy_listener.accept().await.expect("accept");
+                let request_line = read_one_line(&mut sock).await;
+                // Drain the remaining request head.
+                loop {
+                    let line = read_one_line(&mut sock).await;
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nhi",
+                )
+                .await
+                .expect("reply");
+                request_line
+            });
+
+            // SAFETY: single-threaded test; no other test in this binary reads proxy variables.
+            unsafe {
+                std::env::set_var("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+            }
+            let url = parse_url("http://example.com/files?a=1").expect("url");
+            let response = request(
+                "GET",
+                &url,
+                &[],
+                &[],
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .expect("proxied request");
+            let body = response.text(1024).await.expect("body");
+            // SAFETY: see above.
+            unsafe {
+                std::env::remove_var("HTTP_PROXY");
+            }
+            let request_line = proxy_server.await.expect("proxy task");
+
+            assert_eq!(body, "hi");
+            assert_eq!(
+                request_line.trim_end(),
+                "GET http://example.com/files?a=1 HTTP/1.1"
+            );
+        }
+
+        #[tokio::test]
+        async fn connect_tunnels_send_the_authority_and_proxy_credentials() {
+            for credentials in [None, Some(("user", "pass"))] {
+                let auth_header = credentials.map(|(user, pass)| {
+                    format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"))
+                    )
+                });
+                let proxy = ProxyConfig {
+                    host: "proxy.local".to_string(),
+                    port: 8080,
+                    auth_header: auth_header.clone(),
+                };
+
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("listener");
+                let port = listener.local_addr().expect("addr").port();
+                let server = tokio::spawn(async move {
+                    let (mut sock, _) = listener.accept().await.expect("accept");
+                    let request_line = read_one_line(&mut sock).await;
+                    let mut saw_auth: Option<String> = None;
+                    loop {
+                        let line = read_one_line(&mut sock).await;
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(value) = line
+                            .strip_prefix("Proxy-Authorization:")
+                            .map(str::trim)
+                            .map(str::to_string)
+                        {
+                            saw_auth = Some(value);
+                        }
+                    }
+                    sock.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .await
+                        .expect("reply");
+                    (request_line, saw_auth)
+                });
+
+                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .expect("tcp");
+                let url = parse_url("https://example.com:8443/v1").expect("url");
+                let tunnelled =
+                    tunnel_via_proxy(&proxy, &url, tcp, std::time::Duration::from_secs(5)).await;
+                let (request_line, saw_auth) = server.await.expect("server task");
+                assert!(tunnelled.is_ok(), "tunnel must be established");
+                assert_eq!(request_line.trim_end(), "CONNECT example.com:8443 HTTP/1.1");
+                assert_eq!(saw_auth, auth_header);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_proxy_refusal_surfaces_the_status_code() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener");
+            let port = listener.local_addr().expect("addr").port();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                loop {
+                    let line = read_one_line(&mut sock).await;
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                sock.write_all(b"HTTP/1.1 403 Denied\r\n\r\n")
+                    .await
+                    .expect("reply");
+            });
+
+            let proxy = parse_proxy("http://127.0.0.1:1").expect("proxy");
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("tcp");
+            let url = parse_url("https://example.com:8443/v1").expect("url");
+            let error = tunnel_via_proxy(&proxy, &url, tcp, std::time::Duration::from_secs(5))
+                .await
+                .expect_err("the proxy refusal must fail the tunnel");
+            assert!(
+                error.contains("403"),
+                "error must carry the status: {error}"
+            );
+        }
+
+        async fn read_one_line(sock: &mut tokio::net::TcpStream) -> String {
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                sock.read_exact(&mut byte).await.expect("read line");
+                line.push(byte[0]);
+                if line.ends_with(b"\r\n") || line.ends_with(b"\n") {
+                    break;
+                }
+            }
+            String::from_utf8_lossy(&line).into_owned()
+        }
     }
 }
