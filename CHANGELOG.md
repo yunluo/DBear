@@ -9,6 +9,18 @@ All notable changes to DBear are documented in this file. The format is based on
 UI labels are quoted as the app shows them, so this file quotes the English strings;
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) quotes the 简体中文 ones.
 
+## [0.1.39] - 2026-12-29
+
+### Added
+
+- System proxy support. AI assistant requests and update checks/downloads read the
+  proxy environment variables — `https_proxy` / `HTTPS_PROXY` for https targets and
+  `http_proxy` / `HTTP_PROXY` for http ones, falling back to `ALL_PROXY`; `NO_PROXY`
+  excludes hosts with `*`, exact/suffix host names and `host:port` forms. A proxy is
+  configured as `http://user:pass@host:port` (Basic auth); values with another scheme
+  or an invalid shape are ignored and the request connects directly. HTTPS goes
+  through a CONNECT tunnel and keeps validating the target certificate.
+
 ## [0.1.38] - 2026-12-28
 
 ### Changed

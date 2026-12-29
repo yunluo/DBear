@@ -6,6 +6,16 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.39] - 2026-12-29
+
+### 新增
+
+- 系统代理支持。AI 助手请求与检查更新/下载自动读取代理环境变量：https 目标用
+  `https_proxy`/`HTTPS_PROXY`、http 目标用 `http_proxy`/`HTTP_PROXY`，都没有时回退
+  `ALL_PROXY`；`NO_PROXY` 排除指定主机（支持 `*`、精确/后缀主机名与 `host:port`）。
+  代理地址形如 `http://user:pass@host:port`（Basic 认证）；非 http scheme 或格式
+  不合法的值忽略并直连。HTTPS 走 CONNECT 隧道，证书仍对目标域名校验。
+
 ## [0.1.38] - 2026-12-28
 
 ### 变更
