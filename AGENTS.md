@@ -12,7 +12,7 @@ D:\Python_Work\ref\dbeaver 这里是dbeaver 源代码,后续开发本项目的�
 - `dbear-core` 禁 sqlx / GPUI / OS 依赖;UI 只依赖 core trait;新代码进对应 `src/app/` 子模块(不进 mod.rs),共享 chrome 进 `src/app/ui/`。
 - UI:优先 gpui-kit 组件;颜色一律 `rgb(theme.x)`;浮层/弹出面板用 `ui::popup_panel`;外层容器画框则输入 `bare: true`;快捷键进 keymap.rs 不硬编码;SQL 语言工作用 sqlparser+sqlformat 不自研;配置只用 `ConfigStore`,**密码永不入 profile**。
 - 每次代码改动收尾:`cargo fmt --all` → checkout 还原 fmt 噪声文件(`app/resources.rs`、`dbear-config/src/resources.rs`、`ui/text_input.rs`)→ `cargo build`(debug)→ `cargo test --workspace`,零警告。
-- 版本变更时 CHANGELOG.md 与 CHANGELOG_zh.md 同 commit 双语各记一段(一行一条用户可见结果)。
+- 版本变更时 CHANGELOG.md 与 CHANGELOG_zh.md 同 commit 双语各记一段(一行一条用户可见结果)。 
 - commit 英文主题夹中文术语;多行 message 用 `git commit -F <文件>`(cmd 多行 -m 会截断);push origin(gitee)与 github 分开跑。
 - 测试绝不写真实 `%APPDATA%\dbear\config`(用 `with_root`/`DBEAR_CONFIG_DIR` 隔离;fixture 的 connections.json 在目录**根**、`{"version":2,"profiles":[…]}` 包装);secrets.json / secret.key 内容不碰。
 - 勿写连库的端到端 gpui 测试(测试调度器见真 tokio 线程即 panic);UI 眼验交用户手动;自动化截图用 PrintWindow(PW_RENDERFULLCONTENT),合成输入无效。

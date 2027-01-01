@@ -254,15 +254,11 @@ impl ConfigStore {
     }
 
     /// Move a script file or folder into `target_rel_dir` (`""` = scripts root).
-    pub fn move_script_entry(
-        &self,
-        rel_path: &str,
-        target_rel_dir: &str,
-    ) -> ConfigResult<PathBuf> {
+    pub fn move_script_entry(&self, rel_path: &str, target_rel_dir: &str) -> ConfigResult<PathBuf> {
         let source = self.script_dir_path(rel_path);
-        let name = source.file_name().ok_or_else(|| {
-            ConfigError::Io(std::io::Error::other("empty script path"))
-        })?;
+        let name = source
+            .file_name()
+            .ok_or_else(|| ConfigError::Io(std::io::Error::other("empty script path")))?;
         let target = self.script_dir_path(target_rel_dir).join(name);
         self.ensure_unique(&target)?;
         fs::rename(&source, &target)?;
@@ -308,15 +304,16 @@ mod tests {
     fn resources_round_trip() {
         let (store, _root) = store_in("resources-round-trip");
         let mut file = ResourcesFile::default();
-        file.bookmarks.push(ResourceNode::Bookmark(ResourceBookmark {
-            id: file.next_id,
-            name: "orders".into(),
-            connection_id: "conn-1".into(),
-            database: "shop".into(),
-            schema: String::new(),
-            table: "orders".into(),
-            is_view: false,
-        }));
+        file.bookmarks
+            .push(ResourceNode::Bookmark(ResourceBookmark {
+                id: file.next_id,
+                name: "orders".into(),
+                connection_id: "conn-1".into(),
+                database: "shop".into(),
+                schema: String::new(),
+                table: "orders".into(),
+                is_view: false,
+            }));
         file.next_id += 1;
         file.pane.height = 300.0;
         store.save_resources(&file).expect("save");
@@ -386,7 +383,9 @@ mod tests {
             .expect("move");
         assert!(target.exists());
         // rename a folder
-        let folder = store.rename_script_entry("归档", "历史").expect("rename dir");
+        let folder = store
+            .rename_script_entry("归档", "历史")
+            .expect("rename dir");
         assert!(folder.is_dir());
         // delete a folder recursively
         store.delete_script_entry("报表").expect("delete dir");

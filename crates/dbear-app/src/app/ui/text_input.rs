@@ -11,13 +11,15 @@
 
 use std::rc::Rc;
 
+use gpui::AnyElement;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription, Window,
     div, prelude::*, px, rgb,
 };
-use gpui::AnyElement;
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Position, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, Position, Textarea, TextareaState,
+};
 use gpui_kit::component::{FocusableExt, Sizable, Size};
 
 use crate::theme::Theme;
@@ -369,24 +371,28 @@ impl TextInput {
         };
 
         match &state {
-            InnerState::Input(state) => self
-                .subscriptions
-                .push(cx.subscribe(state, |this, state, event: &InputEvent, cx| {
+            InnerState::Input(state) => self.subscriptions.push(cx.subscribe(
+                state,
+                |this, state, event: &InputEvent, cx| {
                     let value = state.read(cx).value().to_string();
                     this.record_event(value, event, cx);
-                })),
-            InnerState::Textarea(state) => self
-                .subscriptions
-                .push(cx.subscribe(state, |this, state, event: &InputEvent, cx| {
+                },
+            )),
+            InnerState::Textarea(state) => self.subscriptions.push(cx.subscribe(
+                state,
+                |this, state, event: &InputEvent, cx| {
                     let value = state.read(cx).value().to_string();
                     this.record_event(value, event, cx);
-                })),
+                },
+            )),
         }
 
         // Forward focus from our own handle to the inner state.
         self.subscriptions
-            .push(cx.on_focus(&self.focus, window, |this, window, cx| {
-                match this.state.clone() {
+            .push(cx.on_focus(
+                &self.focus,
+                window,
+                |this, window, cx| match this.state.clone() {
                     Some(InnerState::Input(state)) => {
                         state.update(cx, |state, cx| state.focus(window, cx))
                     }
@@ -394,8 +400,8 @@ impl TextInput {
                         state.update(cx, |state, cx| state.focus(window, cx))
                     }
                     None => {}
-                }
-            }));
+                },
+            ));
 
         self.state = Some(state);
         // Callers often focus the wrapper right after creating it, before its lazy inner state
